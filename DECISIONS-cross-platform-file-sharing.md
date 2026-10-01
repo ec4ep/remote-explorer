@@ -30,6 +30,7 @@
 | **D8** | `Music` ~10 GB có cần lên Ubuntu? | **Cần cả 3 máy.** Chấp nhận lần sync đầu chậm (~1 giờ+ qua proxy). | Mỗi sync item chọn **2 hoặc 3** máy. Cần truyền theo chunk, resume được, có giới hạn băng thông. Lần sync đầu dung lượng lớn không được làm nghẽn việc sync tài liệu. |
 | **D9** | Xem cây thư mục từ xa làm được gì? | **Xem cây + metadata, tải lẻ 1 file, tạo sync item từ cây.** **Không** xóa/đổi tên/upload từ xa. | Phạm vi browse giới hạn trong các thư mục gốc mà từng máy tự cho phép, và **chỉ cấu hình được ngay trên máy đó**. |
 | **D10** | Stack công nghệ? | **Rust core + Kotlin Android.** | Một core Rust dùng chung cho agent Ubuntu/Windows, relay và Android (nhúng qua JNI/UniFFI). UI Android viết bằng Kotlin. Lưu ý: `tokio-tungstenite` không tự đi qua HTTP proxy, phải tự viết bước CONNECT (R6). |
+| **D11** | Remote repo đặt ở đâu? (Q5, phần repo) | **Không push lên git server của công ty.** Remote là **GitHub cá nhân**, chủ dự án tự cấu hình push sau. | Agent chỉ commit local, không tự thêm remote hay push. Trước lần push đầu phải chốt repo private hay public, vì `docs/discovery/` có hostname proxy, IP nội bộ và IP egress của công ty. Phần CI của Q5 vẫn mở. |
 
 ## 3. Mặc định do agent đề xuất, chủ dự án đã chấp nhận
 
@@ -70,3 +71,4 @@
 | Ngày | Thay đổi |
 |---|---|
 | 2026-10-01 | Tạo file sau phỏng vấn. D5 được thay bằng D5'. D7 được chốt sau khi làm rõ dung lượng relay và yêu cầu thẻ của Oracle. |
+| 2026-10-01 | Thêm D11 (remote repo) theo câu trả lời của chủ dự án ở phiên đầu Phase 1. |
