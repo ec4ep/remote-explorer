@@ -34,9 +34,19 @@ API `websockets` 16.1.1 được đối chiếu với mã nguồn đã cài (`as
 | Phép đo | Kết quả |
 |---|---|
 | Smoke 65 giây, heartbeat 20 giây | Mở kết nối mất 0.64 s, TLSv1.3, echo 217 ms, 3/3 pong, RTT ~217 ms. Proxy lấy từ `https_proxy` (`proxy.hcm.fpt.vn:80`) |
-| Soak 30 phút, heartbeat 20 giây | ĐANG CHẠY. Số liệu thô: `ws-soak-public-echo-test-20261001.{txt,json}` |
+| Soak 30 phút, heartbeat bằng ping mỗi 20 giây | 3 phiên, 2 lần rớt, cả hai đều ở **612.7 s**. Lỗi là `ConnectionClosedError` (không có close frame), nối lại sau ~6 s. 85/87 pong, RTT 207/209/253 ms (min/trung vị/max). Số liệu thô: `ws-soak-public-echo-test-20261001.{txt,json}` |
+| Soak 12.5 phút, heartbeat bằng text echo mỗi 20 giây | Vẫn rớt ở **607.5 s**, cùng loại lỗi, nối lại sau ~5 s. 35/36 echo, RTT 203/215/219 ms. Số liệu thô: `ws-soak-public-echo-text-test-20261001.{txt,json}` |
 
-Nếu soak bị rớt thì chưa phân biệt được lỗi do proxy hay do server công khai. Phép đo quyết định là soak tới relay Oracle (mục 3).
+**Kết luận:** mỗi kết nối trên đường này bị giới hạn cứng khoảng **10 phút**, kể cả khi dữ liệu đi lại liên tục.
+- Trang của echo server chỉ ghi "Connections timeout after 10 minutes of inactivity" (<https://websocket.org/tools/websocket-echo-server>). Nhưng heartbeat bằng text vẫn bị cắt, nên có hai khả năng: server thực ra cắt theo tuổi kết nối, hoặc proxy (Squid/Skyhigh) giới hạn tuổi của tunnel CONNECT.
+- Soak ≥30 phút tới relay Oracle (mục 3.2) sẽ phân định, vì server đó của mình và không có giới hạn này.
+
+Dù bên nào cắt, thiết kế (ADR-004) phải coi mất kết nối định kỳ là chuyện bình thường:
+- reconnect nhanh (mở lại đo được ~0.5 s);
+- message idempotent (I4);
+- file truyền theo chunk và resume được (D8).
+
+Nếu là proxy cắt thì nên cân nhắc mở sẵn kết nối mới trước mốc 10 phút rồi mới đóng kết nối cũ.
 
 ## 3. Relay Oracle (chưa làm)
 
@@ -106,7 +116,7 @@ Phiên bản lấy từ `Cargo.lock`: tokio 1.53.1, tokio-rustls 0.26.6, rustls 
 - [ ] Q1: probe trên máy 26.04 thật (chủ dự án chạy, lệnh đã gửi trong phiên).
 - [ ] Q4: home region Oracle.
 - [ ] CONNECT tới IP Oracle trên 443/8443 có qua được Skyhigh không, và có bị chặn sau vài ngày không.
-- [ ] Tunnel sống tối đa bao lâu. Cần ≥30 phút với relay Oracle, lý tưởng là 24 giờ.
+- [ ] Giới hạn ~10 phút mỗi kết nối (mục 2.2) do echo server hay do proxy? Phân định bằng soak ≥30 phút tới relay Oracle, lý tưởng là 24 giờ. Nếu do proxy thì đề xuất rủi ro mới **R12**, chờ chủ dự án xác nhận rồi mới chép vào DECISIONS.
 - [ ] Q2: upload qua proxy (chờ đồng ý).
 - [x] Nơi build Rust: host `test` (mục 4).
 
@@ -117,10 +127,9 @@ Phiên bản lấy từ `Cargo.lock`: tokio 1.53.1, tokio-rustls 0.26.6, rustls 
   - Build Rust ngay trên host `test` (chủ dự án chọn).
 - Task đã xong: tài liệu gốc `8d25f4b`, D11 `79368b9`, relay-echo + cloud-init `b481886`, client Rust `06cdcd4`, heartbeat text `ec48060`. Client Rust đã chạy qua proxy và dưới `systemd --user` (mục 4).
 - Task kế tiếp:
-  1. Ghi kết quả 2 soak tới echo công khai (mục 2.2).
-  2. Khi có VM: đo relay Oracle theo mục 3.2, cả bằng `measure.py` lẫn `rust-proxy-ws --pin-sha256`.
-  3. Chạy lại client Rust dưới `systemd --user` trên máy 26.04.
-- File thay đổi và working tree: `01-proxy-findings.md` (mục 1: unit `systemd --user` có thấy `/etc/environment`) và file này. Số liệu thô của soak chưa commit. Cloud-init thật nằm **ngoài repo** ở `/root/.local/state/relay-echo-spike/`, chứa private key tạm.
+  1. Khi có VM: đo relay Oracle theo mục 3.2, cả bằng `measure.py` lẫn `rust-proxy-ws --pin-sha256`. Soak ≥30 phút để phân định giới hạn 10 phút.
+  2. Chạy lại client Rust dưới `systemd --user` trên máy 26.04.
+- File thay đổi và working tree: `01-proxy-findings.md` (mục 1: unit `systemd --user` có thấy `/etc/environment`) và file này. Số liệu thô của 2 soak đã commit. Cloud-init thật nằm **ngoài repo** ở `/root/.local/state/relay-echo-spike/`, chứa private key tạm.
 - Verify đã chạy:
   - `measure.py`: 5 ca cục bộ (mục 2.1) và smoke qua proxy, đều đúng kỳ vọng.
   - `rust-proxy-ws`: các ca R1–R7 và S1–S4 (mục 4), đều đúng kỳ vọng.
@@ -131,5 +140,5 @@ Phiên bản lấy từ `Cargo.lock`: tokio 1.53.1, tokio-rustls 0.26.6, rustls 
   - Q1: probe trên máy thật.
   - Q2: upload.
   - R8–R11 chưa được xác nhận.
-  - Tunnel tới echo công khai bị cắt ở mốc 612.7 s: đang phân xử (mục 2.2).
+  - Giới hạn ~10 phút mỗi kết nối, kể cả với heartbeat bằng text: chưa rõ do server hay do proxy (mục 2.2).
   - Commit đang ký `danhdc4 <danhdc4@fpt.com>`.

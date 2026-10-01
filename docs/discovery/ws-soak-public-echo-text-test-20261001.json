@@ -1,0 +1,83 @@
+{
+  "target": "wss://echo.websocket.org",
+  "proxy": "http://proxy.hcm.fpt.vn:80",
+  "heartbeat": "text",
+  "interval_s": 20.0,
+  "duration_s": 750.0,
+  "started": "2026-10-01T11:37:55Z",
+  "sessions": [
+    {
+      "start": "2026-10-01T11:37:55Z",
+      "open_s": 0.523,
+      "pings": 30,
+      "pongs": 29,
+      "rtt_ms": [
+        215.2,
+        217.2,
+        214.6,
+        215.3,
+        214.5,
+        214.9,
+        214.9,
+        216.5,
+        214.9,
+        215.2,
+        219.0,
+        217.9,
+        217.3,
+        216.7,
+        215.7,
+        215.3,
+        215.2,
+        216.3,
+        215.6,
+        215.0,
+        214.7,
+        214.5,
+        214.8,
+        214.9,
+        215.2,
+        216.0,
+        215.8,
+        215.7,
+        214.7
+      ],
+      "cert_sha256": "bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a",
+      "reason": "ConnectionClosedError: no close frame received or sent",
+      "end": "2026-10-01T11:48:03Z",
+      "lifetime_s": 607.5
+    },
+    {
+      "start": "2026-10-01T11:48:08Z",
+      "open_s": 0.435,
+      "pings": 6,
+      "pongs": 6,
+      "rtt_ms": [
+        203.2,
+        204.9,
+        202.8,
+        204.8,
+        203.0,
+        202.5
+      ],
+      "cert_sha256": "bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a",
+      "reason": "duration reached",
+      "end": "2026-10-01T11:50:15Z",
+      "lifetime_s": 127.3
+    }
+  ],
+  "download": null,
+  "upload": null,
+  "summary": {
+    "sessions": 2,
+    "drops": 1,
+    "pings": 36,
+    "pongs": 35,
+    "longest_session_s": 607.5,
+    "rtt_ms_min_median_max": [
+      202.5,
+      215.2,
+      219.0
+    ]
+  }
+}

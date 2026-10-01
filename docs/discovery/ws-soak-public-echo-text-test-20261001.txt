@@ -1,0 +1,9 @@
+2026-10-01T11:37:55Z target wss://echo.websocket.org, proxy http://proxy.hcm.fpt.vn:80, text heartbeat every 20.0 s, duration 750.0 s
+2026-10-01T11:37:56Z open in 0.523 s, TLSv1.3 TLS_AES_256_GCM_SHA384, cert sha256 bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a
+2026-10-01T11:37:56Z echo ok in 218 ms
+2026-10-01T11:42:59Z alive 304 s, ping #15 rtt 216 ms
+2026-10-01T11:48:03Z session end after 607.5 s: ConnectionClosedError: no close frame received or sent
+2026-10-01T11:48:08Z open in 0.435 s, TLSv1.3 TLS_AES_256_GCM_SHA384, cert sha256 bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a
+2026-10-01T11:48:08Z echo ok in 205 ms
+2026-10-01T11:50:15Z session end after 127.3 s: duration reached
+2026-10-01T11:50:15Z SUMMARY sessions=2 drops=1 pings=36 pongs=35 longest_session_s=607.5 rtt_ms_min_median_max=[202.5, 215.2, 219.0]

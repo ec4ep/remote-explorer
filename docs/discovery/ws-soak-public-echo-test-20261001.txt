@@ -1,0 +1,14 @@
+2026-10-01T11:10:28Z target wss://echo.websocket.org, proxy http://proxy.hcm.fpt.vn:80, interval 20.0 s, duration 1800.0 s
+2026-10-01T11:10:28Z open in 0.349 s, TLSv1.3 TLS_AES_256_GCM_SHA384, cert sha256 bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a
+2026-10-01T11:10:28Z echo ok in 219 ms
+2026-10-01T11:15:32Z alive 304 s, ping #15 rtt 217 ms
+2026-10-01T11:20:40Z session end after 612.7 s: ConnectionClosedError: no close frame received or sent
+2026-10-01T11:20:46Z open in 0.602 s, TLSv1.3 TLS_AES_256_GCM_SHA384, cert sha256 bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a
+2026-10-01T11:20:46Z echo ok in 215 ms
+2026-10-01T11:25:49Z alive 304 s, ping #15 rtt 213 ms
+2026-10-01T11:30:58Z session end after 612.7 s: ConnectionClosedError: no close frame received or sent
+2026-10-01T11:31:04Z open in 0.594 s, TLSv1.3 TLS_AES_256_GCM_SHA384, cert sha256 bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a
+2026-10-01T11:31:04Z echo ok in 211 ms
+2026-10-01T11:36:07Z alive 304 s, ping #15 rtt 211 ms
+2026-10-01T11:40:20Z session end after 557.0 s: duration reached
+2026-10-01T11:40:20Z SUMMARY sessions=3 drops=2 pings=87 pongs=85 longest_session_s=612.7 rtt_ms_min_median_max=[206.9, 209.1, 253.3]
