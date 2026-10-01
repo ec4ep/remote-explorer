@@ -1,0 +1,137 @@
+{
+  "host": "test",
+  "os": "Linux-6.8.0-139-generic-x86_64-with-glibc2.39",
+  "python": "3.10.14",
+  "proxy": "http://proxy.hcm.fpt.vn:80",
+  "env": {
+    "no_proxy": "localhost,127.0.0.1,search,opensearch,mysql,kafka,broker,schema-registry,.local,datahub-gms,datahub-mcp.fpt.net,catalog.fpt.net",
+    "https_proxy": "http://proxy.hcm.fpt.vn:80",
+    "NO_PROXY": "localhost,127.0.0.1,search,opensearch,mysql,kafka,broker,schema-registry,.local,datahub-gms,datahub-mcp.fpt.net,catalog.fpt.net",
+    "http_proxy": "http://proxy.hcm.fpt.vn:80"
+  },
+  "started": "2026-10-01 16:49:44 +0700"
+}
+
+--long: idle gaps [10, 20, 30, 60, 120]s and 15s heartbeats for 300s on each echo server (~6 min)...
+
+[direct] direct             https://api.ipify.org/                                     FAIL: TimeoutError: timed out
+                            {"ms": 24028, "egress_ip": null}
+[direct] direct             https://github.com/                                        FAIL: TimeoutError: timed out
+                            {"ms": 8012}
+[direct] tcp-ports          tcp 185.213.174.105:22067 (syncthing relay)                FAIL: TimeoutError: timed out
+                            {"ms": 8010}
+[direct] tcp-ports          tcp 217.197.116.187:22067 (syncthing relay)                FAIL: TimeoutError: timed out
+                            {"ms": 8010}
+[direct] tcp-ports          tcp portquiz.net:22 (ssh/sftp)                             FAIL: TimeoutError: timed out
+                            {"ms": 8012}
+[direct] tcp-ports          tcp portquiz.net:22000 (syncthing sync)                    FAIL: TimeoutError: timed out
+                            {"ms": 8011}
+[direct] tcp-ports          tcp portquiz.net:443 (https)                               FAIL: TimeoutError: timed out
+                            {"ms": 8011}
+[direct] tcp-ports          tcp portquiz.net:80 (http)                                 FAIL: TimeoutError: timed out
+                            {"ms": 8012}
+[direct] udp                udp STUN DERP-hkg 103.6.84.152:3478                        BLOCKED (no STUN reply)
+                            {"mapped": {"103.6.84.152:3478": "FAIL: TimeoutError"}, "ms": 3004}
+[direct] udp                udp STUN DERP-sin 172.237.72.43:3478                       BLOCKED (no STUN reply)
+                            {"mapped": {"172.237.72.43:3478": "FAIL: TimeoutError"}, "ms": 3003}
+[direct] udp                udp STUN DERP-tok 172.238.6.180:3478                       BLOCKED (no STUN reply)
+                            {"mapped": {"172.238.6.180:3478": "FAIL: TimeoutError"}, "ms": 3003}
+[direct] udp                udp STUN stun.l.google.com:19302, stun.cloudflare.com:3478 BLOCKED (no STUN reply)
+                            {"mapped": {"stun.l.google.com:19302": "FAIL: TimeoutError", "stun.cloudflare.com:3478": "FAIL: TimeoutError"}, "ms": 6027}
+[proxy ] baseline           https://github.com/                                        OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Sectigo Limited, CN=Sectigo Public Server Authentication CA DV E36", "http": "HTTP/1.1 200 OK", "ms": 291}
+[proxy ] baseline           https://objects.githubusercontent.com/                     OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YR1", "http": "HTTP/1.1 404 Not Found", "ms": 286}
+[proxy ] cloud-storage      https://api.dropboxapi.com/2/check/user                    OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=DigiCert Inc, CN=DigiCert Global G3 TLS ECC SHA384 2020 CA1", "http": "HTTP/1.1 400 Bad Request", "ms": 959}
+[proxy ] cloud-storage      https://graph.microsoft.com/v1.0/me                        OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=DigiCert Inc, CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1", "http": "HTTP/1.1 401 Unauthorized", "ms": 370}
+[proxy ] cloud-storage      https://www.googleapis.com/drive/v3/about                  OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Google Trust Services, CN=WR2", "http": "HTTP/1.1 401 Unauthorized", "ms": 430}
+[proxy ] cloudflare         https://api.cloudflare.com/client/v4/                      OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Google Trust Services, CN=WE1", "http": "HTTP/1.1 400 Bad Request", "ms": 590}
+[proxy ] dev-tooling        https://index.crates.io/config.json                        OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=GlobalSign nv-sa, CN=GlobalSign Atlas R3 DV TLS CA 2025 Q4", "http": "HTTP/1.1 200 OK", "ms": 324}
+[proxy ] dev-tooling        https://proxy.golang.org/                                  OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Google Trust Services, CN=WR2", "http": "HTTP/1.1 200 OK", "ms": 170}
+[proxy ] dev-tooling        https://pypi.org/simple/                                   OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=GlobalSign nv-sa, CN=GlobalSign Atlas R3 DV TLS CA 2025 Q4", "http": "HTTP/1.1 200 OK", "ms": 225}
+[proxy ] dev-tooling        https://registry.npmjs.org/                                OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Google Trust Services, CN=WE1", "http": "HTTP/1.1 200 OK", "ms": 262}
+[proxy ] egress-ip          https://api.ipify.org/                                     OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Google Trust Services, CN=WE1", "http": "HTTP/1.1 200 OK", "ms": 519, "egress_ip": "42.113.52.189"}
+[proxy ] ip-literal         https://1.1.1.1/                                           OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=SSL Corp, CN=SSL.com SSL Intermediate CA ECC R2", "http": "HTTP/1.1 301 Moved Permanently", "ms": 260}
+[proxy ] proxy              plain GET http://example.com/                              OK
+                            {"http": "HTTP/1.1 200 OK", "server": "cloudflare", "proxy_via": "1.1 118.70.7.99 (Skyhigh Secure Web Gateway 12.2.15.52151), 1.1 Squid-Cache (squid/3.5.20)", "x_cache": "MISS from Squid-Cache", "ms": 291}
+[proxy ] proxy              plain GET http://neverssl.com/                             FAIL: TimeoutError: timed out
+                            {"ms": 8027}
+[proxy ] syncthing          https://discovery.syncthing.net/v2/                        OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "VERIFY FAILED: self-signed certificate", "issuer": "CN=syncthing", "http": "HTTP/1.1 404 Not Found", "ms": 1273}
+[proxy ] syncthing          https://relays.syncthing.net/endpoint                      OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YR2", "http": "HTTP/1.1 200 OK", "ms": 984}
+[proxy ] syncthing          https://upgrades.syncthing.net/meta.json                   OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YR1", "http": "HTTP/1.1 200 OK", "ms": 723}
+[proxy ] tailscale          https://controlplane.tailscale.com/key?v=71                OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YE2", "http": "HTTP/1.1 200 OK", "ms": 882}
+[proxy ] tailscale          https://login.tailscale.com/derpmap/default                OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YE1", "http": "HTTP/1.1 200 OK", "ms": 1064}
+[proxy ] tailscale-derp-hkg https://derp20b.tailscale.com/derp/probe                   OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YE1", "http": "HTTP/1.1 200 OK", "ms": 260}
+[proxy ] tailscale-derp-sin https://derp3e.tailscale.com/derp/probe                    OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YE2", "http": "HTTP/1.1 200 OK", "ms": 203}
+[proxy ] tailscale-derp-tok https://derp7e.tailscale.com/derp/probe                    OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YE1", "http": "HTTP/1.1 200 OK", "ms": 333}
+[proxy ] tcp-ports          tcp 185.213.174.105:22067 (syncthing relay)                BLOCKED
+                            {"connect": "HTTP/1.1 403 Forbidden", "server": "squid/3.5.20", "proxy_via": "1.1 Squid-Cache (squid/3.5.20)", "squid_error": "ERR_ACCESS_DENIED 0", "x_cache": "MISS from Squid-Cache", "ms": 352}
+[proxy ] tcp-ports          tcp 217.197.116.187:22067 (syncthing relay)                BLOCKED
+                            {"connect": "HTTP/1.1 403 Forbidden", "server": "squid/3.5.20", "proxy_via": "1.1 Squid-Cache (squid/3.5.20)", "squid_error": "ERR_ACCESS_DENIED 0", "x_cache": "MISS from Squid-Cache", "ms": 766}
+[proxy ] tcp-ports          tcp portquiz.net:22 (ssh/sftp)                             BLOCKED
+                            {"connect": "HTTP/1.1 403 Forbidden", "server": "squid/3.5.20", "proxy_via": "1.1 Squid-Cache (squid/3.5.20)", "squid_error": "ERR_ACCESS_DENIED 0", "x_cache": "MISS from Squid-Cache", "ms": 4}
+[proxy ] tcp-ports          tcp portquiz.net:22000 (syncthing sync)                    BLOCKED
+                            {"connect": "HTTP/1.1 403 Forbidden", "server": "squid/3.5.20", "proxy_via": "1.1 Squid-Cache (squid/3.5.20)", "squid_error": "ERR_ACCESS_DENIED 0", "x_cache": "MISS from Squid-Cache", "ms": 3}
+[proxy ] tcp-ports          tcp portquiz.net:22067 (syncthing relay)                   BLOCKED
+                            {"connect": "HTTP/1.1 403 Forbidden", "server": "squid/3.5.20", "proxy_via": "1.1 Squid-Cache (squid/3.5.20)", "squid_error": "ERR_ACCESS_DENIED 0", "x_cache": "MISS from Squid-Cache", "ms": 3}
+[proxy ] tcp-ports          tcp portquiz.net:7844 (cloudflared)                        BLOCKED
+                            {"connect": "HTTP/1.1 403 Forbidden", "server": "squid/3.5.20", "proxy_via": "1.1 Squid-Cache (squid/3.5.20)", "squid_error": "ERR_ACCESS_DENIED 0", "x_cache": "MISS from Squid-Cache", "ms": 3}
+[proxy ] tcp-ports          tcp portquiz.net:80 (http)                                 BLOCKED
+                            {"connect": "HTTP/1.1 403 Forbidden", "server": "squid/3.5.20", "proxy_via": "1.1 Squid-Cache (squid/3.5.20)", "squid_error": "ERR_ACCESS_DENIED 0", "x_cache": "MISS from Squid-Cache", "ms": 4}
+[proxy ] tcp-ports          tcp portquiz.net:8080 (alt-http)                           OK
+                            {"connect": "HTTP/1.1 200 Connection established", "http": "HTTP/1.1 200 OK", "ms": 452}
+[proxy ] tcp-ports          tcp portquiz.net:8443 (alt-https)                          OK
+                            {"connect": "HTTP/1.1 200 Connection established", "http": "HTTP/1.1 200 OK", "ms": 482}
+[proxy ] throughput         download 10 MB from speed.cloudflare.com                   21.4 Mbit/s (10000000 bytes in 3.7s)
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Google Trust Services, CN=WE1", "http": "HTTP/1.1 200 OK", "ms": 3878}
+[proxy ] tls                ALPN h2 offer to controlplane.tailscale.com                OK: h2 negotiated
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YE2", "alpn": "h2", "ms": 529}
+[proxy ] tls                ALPN h2 offer to github.com                                OK: h2 negotiated
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Sectigo Limited, CN=Sectigo Public Server Authentication CA DV E36", "alpn": "h2", "ms": 188}
+[proxy ] tls                ALPN h2 offer to www.googleapis.com                        OK: h2 negotiated
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Google Trust Services, CN=WR2", "alpn": "h2", "ms": 161}
+[proxy ] websocket          wss://echo.websocket.org/                                  OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YE2", "http": "HTTP/1.1 101 Switching Protocols", "ms": 687}
+[proxy ] websocket          wss://echo.websocket.org/ heartbeat-15s                    OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YE2", "http": "HTTP/1.1 101 Switching Protocols", "heartbeat": "alive for 300s with 15s heartbeats", "ms": 305103}
+[proxy ] websocket          wss://echo.websocket.org/ idle-gaps                        OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Let's Encrypt, CN=YE2", "http": "HTTP/1.1 101 Switching Protocols", "idle": "survived every idle gap up to 120s", "ms": 242146}
+[proxy ] websocket          wss://ws.postman-echo.com/raw                              OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Amazon, CN=Amazon RSA 2048 M01", "http": "HTTP/1.1 101 Switching Protocols", "ms": 1404}
+[proxy ] websocket          wss://ws.postman-echo.com/raw heartbeat-15s                OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Amazon, CN=Amazon RSA 2048 M01", "http": "HTTP/1.1 101 Switching Protocols", "heartbeat": "alive for 300s with 15s heartbeats", "ms": 306601}
+[proxy ] websocket          wss://ws.postman-echo.com/raw idle-gaps                    OK
+                            {"connect": "HTTP/1.1 200 Connection established", "tls": "verified", "issuer": "O=Amazon, CN=Amazon RSA 2048 M01", "http": "HTTP/1.1 101 Switching Protocols", "idle": "dropped after 30s idle (last good gap 20s)", "ms": 62039}
+
+FINDINGS
+  - Proxy chain (Via header): 1.1 118.70.7.99 (Skyhigh Secure Web Gateway 12.2.15.52151), 1.1 Squid-Cache (squid/3.5.20)
+  - No TLS interception detected: 12 distinct issuers across 29 sites.
+  - Self-signed by design (not interception): https://discovery.syncthing.net/v2/.
+  - TCP ports through proxy (besides the HTTPS suite): allowed ['8080', '8443']; denied ['80', '22', '22000', '22067', '7844'].
+  - HTTP/2 (ALPN h2) through proxy: 3/3 hosts.
+  - WebSocket through proxy: wss://ws.postman-echo.com/raw OK; wss://echo.websocket.org/ OK; wss://ws.postman-echo.com/raw idle-gaps OK [dropped after 30s idle (last good gap 20s)]; wss://echo.websocket.org/ idle-gaps OK [survived every idle gap up to 120s]; wss://ws.postman-echo.com/raw heartbeat-15s OK [alive for 300s with 15s heartbeats]; wss://echo.websocket.org/ heartbeat-15s OK [alive for 300s with 15s heartbeats]
+  - Direct TCP egress (bypassing proxy): NONE - all traffic must use the proxy.
+  - UDP (direct): udp STUN stun.l.google.com:19302, stun.cloudflare.com:3478 -> BLOCKED (no STUN reply)
+  - UDP (direct): udp STUN DERP-hkg 103.6.84.152:3478 -> BLOCKED (no STUN reply)
+  - UDP (direct): udp STUN DERP-sin 172.237.72.43:3478 -> BLOCKED (no STUN reply)
+  - UDP (direct): udp STUN DERP-tok 172.238.6.180:3478 -> BLOCKED (no STUN reply)
+
+raw results -> docs/discovery/proxy-probe-long-test-20261001.json
