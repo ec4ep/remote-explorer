@@ -3,9 +3,9 @@
 - **Ngày:** 2026-10-01
 - **Máy đo:** host `test` (Ubuntu 24.04.2, cùng mạng công ty). ⚠️ Chưa phải máy Ubuntu 26.04 thật.
 - **Trạng thái:** đang làm.
+  - Client Rust qua proxy, kể cả dưới `systemd --user`: **xong** (mục 4).
   - Relay Oracle: chờ Q4 (home region) và VM.
-  - Client Rust: chờ quyết định nơi build, vì ổ đĩa host `test` gần đầy (mục 4).
-- **Code:** [`spikes/relay-echo/`](../../spikes/relay-echo/). Đây là code bỏ đi sau Phase 1, chỉ kết luận ở file này được giữ lại.
+- **Code:** [`spikes/relay-echo/`](../../spikes/relay-echo/) và [`spikes/rust-proxy-ws/`](../../spikes/rust-proxy-ws/). Đây là code bỏ đi sau Phase 1, chỉ kết luận ở file này được giữ lại.
 
 ## 1. Công cụ
 
@@ -61,13 +61,45 @@ Nếu soak bị rớt thì chưa phân biệt được lỗi do proxy hay do ser
 3. Từ host `test`, sau đó từ máy 26.04, chạy `measure.py wss://<IP>:443/<path> --cert <cert.pem> --download-bytes 50000000 --duration 1800`, rồi chạy lại với 8443. Upload chỉ chạy khi chủ dự án đồng ý (Q2).
 4. Theo dõi vài ngày xem Skyhigh có chặn hay phân loại IP relay không (R5).
 
-## 4. Client Rust (P1.1 bước 4): đang chặn
+## 4. Client Rust (P1.1 bước 4)
 
-Host `test` có `/` còn 4.0 GB (dùng 97%). Volume group `vg0` không còn dung lượng trống. Swap đã dùng 6.4/6.6 GiB. Máy đang chạy nhiều container của người khác (mssql, prometheus, airflow, fluentbit/vector…). Ước lượng toolchain Rust cộng crate và build của spike là 1.2–1.6 GB (UNVERIFIED, chưa cài để đo). Đang chờ chủ dự án chọn:
-- (A) chuyển agent sang máy 26.04;
-- (B) cài tối thiểu ở đây;
-- (C) chủ dự án tự build trên máy thật;
-- (D) giải phóng ổ đĩa trước.
+Lúc đầu host `test` chỉ còn 4.0 GB trên `/` (97%). Chủ dự án chọn build ngay trên host này. Đến lúc cài thì `/` đã còn 21 GB vì có người vừa dọn ổ.
+- **Toolchain:** rustc 1.98.1 stable, profile minimal kèm clippy và rustfmt, khoảng 620 MB. `rustup-init` khớp checksum với file `.sha256` chính thức.
+- **Build:** `target/` của spike khoảng 170 MB (profile dev, `debug = false`, build với `-j 4`).
+
+**Cách làm** (`spikes/rust-proxy-ws/src/main.rs`):
+1. Tự gửi `CONNECT host:port` tới proxy, rồi đọc response head **từng byte** để không nuốt mất byte nào của TLS phía sau.
+2. Proxy trả 200 thì chạy `tokio-rustls` (provider `ring`), rồi `tokio_tungstenite::client_async` trên chính stream đó.
+3. TLS có hai chế độ: pin SHA-256 của cert, dùng verifier riêng nhưng vẫn kiểm chữ ký handshake; hoặc `webpki-roots`.
+4. Chọn proxy theo thứ tự: `--proxy` hoặc `--direct`, rồi `https_proxy`, rồi `HTTPS_PROXY`. Có tôn trọng `no_proxy`.
+5. Heartbeat: gửi ping mỗi `--interval` giây. Pong phải về trước khi tới hạn ping kế tiếp. Giữa hai ping client vẫn đọc frame liên tục.
+
+Phiên bản lấy từ `Cargo.lock`: tokio 1.53.1, tokio-rustls 0.26.6, rustls 0.23.45, tokio-tungstenite 0.30.0, webpki-roots 1.0.9. `cargo fmt --check` và `cargo clippy --all-targets -- -D warnings` đều sạch.
+
+| Ca | Kết quả |
+|---|---|
+| R1. Cục bộ, pin đúng, đi thẳng vì `127.0.0.1` khớp `no_proxy` | 6/6 pong, exit 0 |
+| R2. Pin sai | `invalid peer certificate: ApplicationVerificationFailure`, exit 1 |
+| R3. Pin ở dạng `AA:BB:…` (fingerprint do openssl in ra) | Được chấp nhận, exit 0 |
+| R4. Không pin, server dùng cert tự ký | webpki từ chối (`CaUsedAsEndEntity`), exit 1 |
+| R5. Qua proxy lấy từ `https_proxy`, tới `wss://echo.websocket.org` | CONNECT 161 ms, TLS 222 ms (TLS 1.3), WebSocket 439 ms (HTTP 101), echo 210 ms, 3/3 pong, RTT ~209 ms |
+| R6. `--proxy` tường minh, đã xóa hết biến proxy | 2/2 pong |
+| R7. CONNECT tới cổng 80 | `HTTP/1.1 403 Forbidden X-Squid-Error: ERR_ACCESS_DENIED 0`, exit 1. Khớp với kết quả probe |
+
+### 4.1 Proxy dưới systemd
+
+| Ca | Kết quả |
+|---|---|
+| S1. Unit hệ thống tạm (`systemd-run … env`) | 0 biến proxy |
+| S2. Unit `--user` tạm, có `UnsetEnvironment=` cho các biến proxy | 0 biến proxy |
+| S3. Unit `--user`, không cấu hình gì | **Tự có** `https_proxy`; client chạy được, 2/2 pong |
+| S4. Unit `--user`, đã xóa biến proxy, dùng `--proxy` tường minh | 2/2 pong |
+
+**Nguồn gốc của S3:** symlink `/usr/lib/environment.d/99-environment.conf -> /etc/environment`. Generator `30-systemd-environment-d-generator` tự sinh các biến proxy từ file đó mà không cần session đăng nhập nào.
+- `environment.d(5)` của systemd 255 trên máy viết: "For backwards compatibility, a symlink to /etc/environment is installed, so this file is also parsed."
+- `systemd.exec(5)` viết rằng `UnsetEnvironment=` "is applied as final step … it may undo assignments from any configuration source, including assignments made through Environment=". Vì vậy S4 truyền proxy bằng tham số, đóng vai file config.
+
+**Hệ quả cho ADR:** agent Ubuntu chạy dưới `systemd --user` sẽ có proxy từ `/etc/environment` một cách ngầm định. Vẫn phải giữ quy tắc proxy tường minh (CLAUDE.md, D6): agent đọc proxy từ file config của chính nó và log ra nguồn proxy đã dùng. Trên máy 26.04 cần kiểm tra lại symlink này.
 
 ## 5. Câu hỏi còn mở
 
@@ -76,24 +108,28 @@ Host `test` có `/` còn 4.0 GB (dùng 97%). Volume group `vg0` không còn dung
 - [ ] CONNECT tới IP Oracle trên 443/8443 có qua được Skyhigh không, và có bị chặn sau vài ngày không.
 - [ ] Tunnel sống tối đa bao lâu. Cần ≥30 phút với relay Oracle, lý tưởng là 24 giờ.
 - [ ] Q2: upload qua proxy (chờ đồng ý).
-- [ ] Nơi build Rust (mục 4).
+- [x] Nơi build Rust: host `test` (mục 4).
 
-### Session note — 2026-10-01 18:20 (UTC+7) — Phase 1
-- Phạm vi và quyết định trong phiên: P1.1. Chủ dự án đã duyệt 3 việc:
+### Session note — 2026-10-01 18:45 (UTC+7) — Phase 1
+- Phạm vi và quyết định trong phiên: P1.1.
   - `git init` và commit local. Không push lên git công ty; sau này dùng GitHub cá nhân (DECISIONS **D11**).
   - Agent làm trên host `test`, chủ dự án chạy probe và spike trên máy 26.04.
-  - Cài `rustup` trên host `test`. Việc này **đang tạm dừng** vì ổ đầy 97% (mục 4).
-- Task đã xong: `8d25f4b` (tài liệu gốc), `79368b9` (D11), `b481886` (spike relay-echo + cloud-init). Đã test cục bộ và smoke qua proxy.
-- Task kế tiếp: hoàn tất soak 30 phút tới echo công khai (đang chạy) → khi có VM thì đo relay Oracle (mục 3.2) → client Rust (mục 4).
-- File thay đổi và working tree: file này, cộng `ws-soak-public-echo-test-20261001.{txt,json}` đang được ghi và chưa commit. Cloud-init thật nằm **ngoài repo** ở `/root/.local/state/relay-echo-spike/`, chứa private key tạm.
+  - Build Rust ngay trên host `test` (chủ dự án chọn).
+- Task đã xong: tài liệu gốc `8d25f4b`, D11 `79368b9`, relay-echo + cloud-init `b481886`, client Rust `06cdcd4`, heartbeat text `ec48060`. Client Rust đã chạy qua proxy và dưới `systemd --user` (mục 4).
+- Task kế tiếp:
+  1. Ghi kết quả 2 soak tới echo công khai (mục 2.2).
+  2. Khi có VM: đo relay Oracle theo mục 3.2, cả bằng `measure.py` lẫn `rust-proxy-ws --pin-sha256`.
+  3. Chạy lại client Rust dưới `systemd --user` trên máy 26.04.
+- File thay đổi và working tree: `01-proxy-findings.md` (mục 1: unit `systemd --user` có thấy `/etc/environment`) và file này. Số liệu thô của soak chưa commit. Cloud-init thật nằm **ngoài repo** ở `/root/.local/state/relay-echo-spike/`, chứa private key tạm.
 - Verify đã chạy:
-  - 5 ca cục bộ của `measure.py` (mục 2.1): đúng kỳ vọng.
-  - `measure.py wss://echo.websocket.org/ --interval 20 --duration 65` qua proxy: 3/3 pong.
-  - `make_cloud_init.sh`: YAML hợp lệ (PyYAML), file nhúng giống hệt bản gốc, guard chặn sinh lại hoạt động. `py_compile` và `bash -n` sạch.
+  - `measure.py`: 5 ca cục bộ (mục 2.1) và smoke qua proxy, đều đúng kỳ vọng.
+  - `rust-proxy-ws`: các ca R1–R7 và S1–S4 (mục 4), đều đúng kỳ vọng.
+  - `cargo fmt --check` và `cargo clippy --all-targets -- -D warnings` sạch.
+  - `make_cloud_init.sh`: YAML hợp lệ, file nhúng giống hệt bản gốc.
 - Câu hỏi, rủi ro và phê duyệt đang chờ:
-  - Q4 (home region).
-  - Chọn A/B/C/D cho Rust.
-  - Q1 (probe trên máy thật).
-  - Q2 (upload).
+  - Q4: hỏi lại bằng 2 phương án (Singapore `ap-singapore-1`, hoặc region mới quanh Singapore), vì không có region Việt Nam.
+  - Q1: probe trên máy thật.
+  - Q2: upload.
   - R8–R11 chưa được xác nhận.
-  - Commit đang ký `danhdc4 <danhdc4@fpt.com>` (cấu hình riêng repo). Nếu muốn email khác thì đổi trước lần push đầu.
+  - Tunnel tới echo công khai bị cắt ở mốc 612.7 s: đang phân xử (mục 2.2).
+  - Commit đang ký `danhdc4 <danhdc4@fpt.com>`.

@@ -10,12 +10,12 @@
 
 | Nơi | Giá trị | Ai đọc nó |
 |---|---|---|
-| Shell env (`/etc/environment`) | `http_proxy` = `https_proxy` = `http://proxy.hcm.fpt.vn:80`, có `no_proxy`/`NO_PROXY` | Shell login, phần lớn CLI. **Không có** `HTTPS_PROXY` viết hoa |
+| Shell env (`/etc/environment`) | `http_proxy` = `https_proxy` = `http://proxy.hcm.fpt.vn:80`, có `no_proxy`/`NO_PROXY` | Shell login, phần lớn CLI, và unit `systemd --user` (qua `/usr/lib/environment.d/99-environment.conf`, xem [03 mục 4](03-relay-spike.md)). **Không có** `HTTPS_PROXY` viết hoa |
 | `/etc/apt/apt.conf.d/apt.conf` | `Acquire::http(s)::proxy "http://proxy.hcm.fpt.vn:80/"` | Chỉ apt |
 | `/etc/systemd/system/docker.service.d/http-proxy.conf` | `http_proxy`, `https_proxy`, `NO_PROXY` | Chỉ Docker daemon |
 | GNOME (`org.gnome.system.proxy`) | `none` | Ứng dụng desktop GNOME |
 
-**Hệ quả:** systemd service **không kế thừa** env của shell. Agent sync chạy dưới dạng service nên phải nhận cấu hình proxy **tường minh** (file config hoặc `Environment=` trong unit), và phải tự đọc cả biến chữ thường lẫn chữ hoa.
+**Hệ quả:** service hệ thống (`systemd --system`) **không thấy** các biến này. Unit `systemd --user` thì thấy, vì generator `environment.d` đọc `/etc/environment` qua một symlink (đo ngày 2026-10-01, xem 03 mục 4). Dù vậy, agent sync vẫn phải nhận cấu hình proxy **tường minh** (file config hoặc `Environment=` trong unit) để không phụ thuộc vào một file do quản trị máy quản lý, và phải tự đọc cả biến chữ thường lẫn chữ hoa.
 
 ## 2. Kết quả đo
 
