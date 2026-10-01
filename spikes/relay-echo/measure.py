@@ -49,12 +49,12 @@ def tls_context(cert):
     return ctx
 
 
-async def echo_check(ws):
+async def echo_roundtrip(ws):
     token, started = f"echo-{time.time_ns()}", time.monotonic()
     await ws.send(token)
     while await asyncio.wait_for(ws.recv(), 10) != token:
         pass  # public echo servers may send a greeting first
-    say(f"echo ok in {(time.monotonic() - started) * 1000:.0f} ms")
+    return time.monotonic() - started
 
 
 async def transfer(ws, kind, n):
@@ -96,11 +96,14 @@ async def session(args, ctx, proxy, results, deadline):
                 results["download"] = await transfer(ws, "dl", args.download_bytes)
             if args.upload_bytes and results["upload"] is None:
                 results["upload"] = await transfer(ws, "ul", args.upload_bytes)
-            await echo_check(ws)
+            say(f"echo ok in {await echo_roundtrip(ws) * 1000:.0f} ms")
             while deadline - time.monotonic() > args.interval:
                 await asyncio.sleep(args.interval)
                 rec["pings"] += 1
-                latency = await asyncio.wait_for(await ws.ping(), args.pong_timeout)
+                if args.heartbeat == "text":
+                    latency = await echo_roundtrip(ws)
+                else:
+                    latency = await asyncio.wait_for(await ws.ping(), args.pong_timeout)
                 rec["pongs"] += 1
                 rec["rtt_ms"].append(round(latency * 1000, 1))
                 if args.verbose or rec["pongs"] % 15 == 0:
@@ -125,8 +128,8 @@ async def run(args):
         proxy = args.proxy or get_proxy(parse_uri(args.url))  # what websockets itself would pick from env
     target = re.sub(r"^(wss?://[^/]+).*$", r"\1", args.url)
     shown_proxy = re.sub(r"://[^@/]*@", "://***@", proxy) if proxy else "none (direct)"
-    say(f"target {target}, proxy {shown_proxy}, interval {args.interval} s, duration {args.duration} s")
-    results = {"target": target, "proxy": shown_proxy, "interval_s": args.interval,
+    say(f"target {target}, proxy {shown_proxy}, {args.heartbeat} heartbeat every {args.interval} s, duration {args.duration} s")
+    results = {"target": target, "proxy": shown_proxy, "heartbeat": args.heartbeat, "interval_s": args.interval,
                "duration_s": args.duration, "started": now(), "sessions": [], "download": None, "upload": None}
     ctx = tls_context(args.cert)
     deadline = time.monotonic() + args.duration
@@ -162,7 +165,9 @@ def main():
     route.add_argument("--proxy", help="explicit proxy URL (default: https_proxy/HTTPS_PROXY, honouring no_proxy)")
     route.add_argument("--direct", action="store_true", help="never use a proxy")
     ap.add_argument("--cert", help="trust only this PEM certificate (the relay's self-signed cert)")
-    ap.add_argument("--interval", type=float, default=20, help="seconds between pings (default 20)")
+    ap.add_argument("--interval", type=float, default=20, help="seconds between heartbeats (default 20)")
+    ap.add_argument("--heartbeat", choices=["ping", "text"], default="ping",
+                    help="ping frames, or small text messages echoed back (activity for servers that ignore pings)")
     ap.add_argument("--duration", type=float, default=60, help="total seconds to keep the path alive (default 60)")
     ap.add_argument("--pong-timeout", type=float, default=10)
     ap.add_argument("--open-timeout", type=float, default=20)
