@@ -55,10 +55,10 @@
   - Proxy **không** nằm trong `/etc/environment` mà chỉ ở GNOME (manual), apt, docker và snapd.
   - Đồng hồ máy chưa đồng bộ, lệch khoảng −55 s.
   - Chi tiết: [03 mục 5](03-relay-spike.md).
-- [ ] CONNECT tới **IP Oracle** (443 và 8443) có qua được Skyhigh không? Có bị gắn category hay bị chặn sau vài ngày không?
-- [ ] Băng thông **upload** qua proxy là bao nhiêu? Có giới hạn kích thước body hoặc dung lượng/ngày không?
-- [ ] Tunnel có giới hạn thời gian sống tối đa không (giờ/ngày), kể cả khi có heartbeat? Cần test ≥24 giờ.
-- [ ] Laptop có mang về nhà không? Nếu có, agent phải tự nhận biết mạng (proxy hoặc direct).
+- [x] ~~CONNECT tới IP Oracle (443 và 8443) có qua được Skyhigh không?~~ **Không cần nữa**: D13 thay relay Oracle bằng Google Drive.
+- [x] Băng thông **upload** qua proxy là bao nhiêu? Đo tới Google Drive từ máy 26.04 ngày 2026-10-02, với sự đồng ý của chủ dự án: upload 48.5–114.9 Mbit/s, download 70.1–222.6 Mbit/s, file 200 MB không bị chặn ([05 mục 3](05-drive-channel.md)). Giới hạn dung lượng theo ngày thì chưa đo.
+- [ ] Tunnel có giới hạn thời gian sống tối đa không? Kết nối tới echo server công khai bị cắt ở khoảng 10 phút, kể cả khi có heartbeat, nhưng chưa biết bên nào cắt ([03 mục 2.2](03-relay-spike.md)). Với D13 (các request HTTPS ngắn tới Drive) thì điểm này không còn quan trọng.
+- [ ] Q3: laptop có mang về nhà không? Nếu có, agent phải tự nhận biết mạng (proxy hoặc direct). Chưa hỏi chủ dự án.
 
 ## 5. Chạy lại probe
 

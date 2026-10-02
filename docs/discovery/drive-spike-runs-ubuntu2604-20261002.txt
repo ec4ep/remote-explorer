@@ -37,3 +37,21 @@ list failed: HTTP 403 b'{\n  "error": {\n    "code": 403,\n    "message": "The g
 03:43:14Z proxy: http://proxy.hcm.fpt.vn:80
 03:43:14Z access token for token-b.json in 208 ms
 03:43:14Z cleanup checked drive: 0 spike file(s) deleted
+=== D6. throughput 20 MB, chunks 8 MiB, pause+resume, owner approved Q2 on 2026-10-02
+03:46:26Z proxy: http://proxy.hcm.fpt.vn:80
+03:46:26Z access token for token-a.json in 163 ms
+03:46:28Z paused at 16777216 bytes; server reports 16777216 bytes received; resuming
+03:46:30Z upload 20000000 bytes in 3.3 s = 48.5 Mbit/s (chunks of 8388608)
+03:46:32Z download 20000000 bytes in 2.3 s = 70.1 Mbit/s; sha256 MATCH
+03:46:34Z deleted the test file
+=== D7. throughput 200 MB, chunks 32 MiB, pause+resume
+03:46:34Z proxy: http://proxy.hcm.fpt.vn:80
+03:46:34Z access token for token-a.json in 189 ms
+03:46:41Z paused at 100663296 bytes; server reports 100663296 bytes received; resuming
+03:46:49Z upload 200000000 bytes in 13.9 s = 114.9 Mbit/s (chunks of 33554432)
+03:46:56Z download 200000000 bytes in 7.2 s = 222.6 Mbit/s; sha256 MATCH
+03:46:57Z deleted the test file
+=== D8. leftovers
+03:46:57Z proxy: http://proxy.hcm.fpt.vn:80
+03:46:58Z access token for token-a.json in 193 ms
+03:46:58Z cleanup checked drive: 0 spike file(s) deleted

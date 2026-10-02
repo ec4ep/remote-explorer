@@ -2,7 +2,43 @@
 
 - **Ngày:** 2026-10-02
 - **Vì sao có file này:** Oracle từ chối đăng ký (R2 đã xảy ra). Chủ dự án chọn Google Drive cá nhân (còn trống 5 TB) thay cho relay, ghi ở DECISIONS **D13**.
-- **Trạng thái:** đã chạy spike thật trên máy 26.04 qua proxy, với project Google Cloud `cross-platform-file-sharing` (chế độ Testing) và 2 client loại "TVs and Limited Input devices", scope `drive.file`. Kết quả ở mục 3. Đang chờ Q2 để đo upload và download.
+- **Trạng thái:** **P1.1 xong, G1.1 đã duyệt (2026-10-02).** Spike đã chạy thật trên máy 26.04 qua proxy, với project `cross-platform-file-sharing` (chế độ Testing), 2 client TV và scope `drive.file`.
+
+## 0. Tóm tắt cổng G1.1
+
+**Chủ dự án đã duyệt G1.1 ngày 2026-10-02** và yêu cầu **chưa chạy P1.2**. Cùng lúc, chủ dự án đồng ý Q2: upload tối đa 300 MB dữ liệu ngẫu nhiên để đo, đã dùng 220 MB và đã xóa hết.
+
+**Kết luận về mạng và kênh truyền:**
+1. Mạng của máy 26.04 thật giống máy test. Mọi kết nối ra ngoài đi qua `proxy.hcm.fpt.vn:80` (Squid 3.5 → Skyhigh 12.2), không cần xác thực. CONNECT chỉ tới được cổng 443, 8080 và 8443. Không có UDP, proxy không giải mã TLS. IP egress là `42.113.52.190` ([01](01-proxy-findings.md), [03 mục 5](03-relay-spike.md)).
+2. Trên máy 26.04, proxy chỉ được cấu hình ở GNOME, apt, docker và snapd. Shell và unit `systemd --user` đều không có biến proxy, nên **agent phải đọc proxy từ file cấu hình của chính nó**. Client Rust chạy dưới `systemd-run --user` với proxy tường minh đã chứng minh cách này chạy được.
+3. Đã viết được client Rust tự mở CONNECT rồi chạy rustls và WebSocket (lời giải cho R6). Tuy vậy, với D13 thì kênh truyền là các request HTTPS ngắn tới Drive, nên dùng một HTTP client thông thường có hỗ trợ proxy là đủ.
+4. Bỏ relay Oracle vì Oracle từ chối đăng ký (R2). **D13**: dùng Google Drive cá nhân thay thế.
+5. Đo Drive qua proxy:
+   - Device flow cấp được quyền `drive.file`; Google từ chối `drive.appdata` trong luồng này.
+   - Dữ liệu `drive.file` dùng chung giữa các client của cùng một project.
+   - Máy kia thấy thay đổi khoảng 3 s sau khi ghi.
+   - Upload 48–115 Mbit/s, download 70–223 Mbit/s.
+   - Resumable upload dừng rồi tiếp tục được, SHA-256 khớp.
+6. Đồng hồ máy 26.04 lệch −55 s và NTP đang tắt, tức R11 đã xảy ra. Thiết kế không được dựa vào đồng hồ của các máy.
+7. Kết nối dài qua proxy tới echo server công khai bị cắt ở khoảng 10 phút. Với Drive thì không ảnh hưởng, nhưng nếu sau này dùng kết nối dài thì phải tính đến.
+
+**Quyết định trong P1.1:**
+- D11: remote là GitHub cá nhân.
+- D12: home region Singapore. Không còn áp dụng.
+- D13: Drive thay cho relay (Supersedes D7).
+
+**Rủi ro mới, mới chỉ là đề xuất.** Chưa ghi vào DECISIONS, chờ chủ dự án xác nhận:
+- **R12:** app OAuth đang ở chế độ Testing nên token hết hạn sau 7 ngày. Muốn publish thì cần trang chủ, privacy policy và ToS trên một domain riêng.
+- **R13:** file tạo bằng `drive.file` hiện ra trong My Drive, nên có thể bị xóa hoặc sửa nhầm. App phải phát hiện được chuyện này và tự phục hồi từ máy nguồn.
+- **R14:** Google có thể đổi quota hoặc bắt đầu tính phí ("charges later in 2026"; giới hạn 1 TB/ngày cho mỗi project). Với khối lượng của dự án thì ảnh hưởng thấp.
+
+Các rủi ro R8–R11 trong HANDOFF vẫn chờ xác nhận.
+
+**Để mở cho các bước sau:**
+- Q3: laptop có mang về nhà không?
+- Đặt trang chủ và privacy policy ở đâu (chốt trước Phase 3).
+- Client Android có dùng chung dữ liệu `drive.file` với các client khác không (P1.2).
+- `appDataFolder` có dùng chung giữa các client không (tùy chọn).
 
 ## 1. Dữ kiện từ tài liệu chính thức của Google
 
@@ -59,40 +95,39 @@ Log: `drive-spike-runs-ubuntu2604-20261002.txt`. Giờ trong log là giờ của
 | D3. A ghi, B đọc (2 client, cùng project) | B **thấy** file sau 5.0 s tính cả lúc tạo, và `files.get` của B trả **200**. **Dữ liệu `drive.file` dùng chung theo project** |
 | D4. B ghi, A đọc | Như D3: 5.1 s, `files.get` trả 200 |
 | D5. Dọn dẹp | Cả hai token đều báo 0 file sót lại. Một lỗi phụ: token `drive.file` gọi `spaces=appDataFolder` thì nhận `403 insufficientScope`; spike đã sửa để chỉ dọn ở vùng token có quyền |
+| D6. Throughput 20 MB, chunk 8 MiB (Q2 đã được đồng ý) | Upload **48.5 Mbit/s**, download **70.1 Mbit/s**. Dừng ở 16 777 216 byte, server báo khớp, rồi upload tiếp. SHA-256 khớp, file đã xóa |
+| D7. Throughput 200 MB, chunk 32 MiB | Upload **114.9 Mbit/s**, download **222.6 Mbit/s**. Dừng ở 100 663 296 byte, server báo khớp, rồi upload tiếp. SHA-256 khớp, file đã xóa. Chunk lớn giảm chi phí mở lại kết nối cho mỗi request |
+| D8. Kiểm tra file sót lại | 0 file |
 
 **Hệ quả:** độ trễ từ máy này sang máy kia bằng thời gian tạo file (~2 s) cộng chu kỳ polling. Với polling mỗi 10–30 s, mục tiêu ≤1 phút cho desktop (A3) đạt dư.
 
 ## 4. Còn chờ
 
 - [x] Chủ dự án đã tạo Cloud project, bật Drive API, để app ở Testing kèm test user, tạo 2 client TV.
-- [ ] Q2: cho phép upload tối đa 300 MB dữ liệu ngẫu nhiên, rồi xóa ngay sau khi đo. Vì token chỉ có `drive.file` nên phép đo sẽ ghi vào My Drive chứ không phải `appDataFolder`.
+- [x] Q2 đã được đồng ý ngày 2026-10-02. Đo 220 MB trong My Drive, đã xóa hết.
 - [x] Đã đo `auth`, `ping`, `roundtrip` với `drive.file` (mục 3).
-- [ ] Đo `throughput`, chờ Q2.
+- [x] Đã đo `throughput` (D6–D7).
 - [ ] (Tùy chọn) `appDataFolder` có dùng chung theo project không: cần client desktop với redirect loopback.
 - [ ] Client Android có thấy chung `appDataFolder` không: để dành cho P1.2.
 - [ ] Trước Phase 3: chốt nơi đặt trang chủ và privacy policy để publish app OAuth (hỏi chủ dự án qua `interview-me`, rồi ghi DECISIONS).
 
-### Session note — 2026-10-02 10:50 (UTC+7) — Phase 1
+### Session note — 2026-10-02 11:00 (UTC+7) — Phase 1
 - Phạm vi và quyết định trong phiên:
-  - P1.1, chuyển hướng theo **D13** (Google Drive cá nhân thay cho relay Oracle), vì Oracle từ chối đăng ký (R2).
-  - **D12** (Singapore) không còn áp dụng.
-  - CLAUDE.md đã sửa cho khớp D13.
+  - **G1.1 đã duyệt.** Chủ dự án yêu cầu **chưa chạy P1.2**.
+  - D11, D12 (không còn áp dụng), D13 (Drive thay relay).
+  - Q2 đã được đồng ý.
 - Task đã xong:
-  - Probe và spike trên máy 26.04 (`03-relay-spike.md` mục 5).
-  - Nghiên cứu Drive/OAuth (mục 1).
-  - Spike Drive chạy thật: device flow, độ trễ, dùng chung `drive.file` giữa 2 client (mục 3).
-- Task kế tiếp:
-  1. Q2, rồi chạy `throughput`.
-  2. Đóng P1.1 bằng tóm tắt cho cổng **G1.1**: mạng, proxy, Drive, các rủi ro mới.
-  3. Sang P1.2 (spike nền tảng). Ở đó nhớ kiểm tra client Android có dùng chung dữ liệu `drive.file` không.
-- File thay đổi và working tree: đã commit hết. Token và file client nằm ở `~/cpfs-spike/secrets/` trên máy 26.04 (quyền 600), không nằm trong repo hay trên host `test`.
+  - P1.1 gồm: probe trên máy 26.04, spike Rust và systemd, spike relay-echo (không dùng nữa), nghiên cứu Drive và spike Drive (D1–D8).
+  - Tóm tắt G1.1 ở mục 0.
+- Task kế tiếp: **chờ lệnh của chủ dự án.** Bước tiếp theo trong HANDOFF là P1.2 (spike nền tảng), chưa được phép chạy.
+- File thay đổi và working tree: đã commit hết. Token và file client nằm ở `~/cpfs-spike/secrets/` trên máy 26.04 (quyền 600). Spike có trong repo, ở `spikes/`.
 - Verify đã chạy:
-  - Các ca D1–D5 (mục 3).
+  - D1–D8 qua proxy thật.
   - Test resumable upload với server Drive giả lập.
   - `py_compile`.
+  - `cargo fmt --check` và `cargo clippy -D warnings` cho `spikes/rust-proxy-ws`.
 - Câu hỏi, rủi ro và phê duyệt đang chờ:
-  - Q2.
-  - Nơi đặt trang chủ và privacy policy để publish app OAuth (trước Phase 3).
-  - Token ở chế độ Testing hết hạn vào khoảng 2026-10-09.
-  - R8–R11 chưa được xác nhận. R11 đã thấy trên máy thật.
-  - Client secret và token của spike chỉ nằm trên máy 26.04.
+  - Xác nhận R12–R14 (đề xuất mới) và R8–R11.
+  - Q3: laptop có mang về nhà không?
+  - Đặt trang chủ và privacy policy ở đâu (trước Phase 3).
+  - Token ở chế độ Testing hết hạn khoảng 2026-10-09.
