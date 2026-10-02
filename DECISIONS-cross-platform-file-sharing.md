@@ -36,6 +36,7 @@
 | **D14** | Thùng rác trên Android? (làm rõ D4, giải quyết R7) | **(B) Thùng rác do app tự quản lý:** một thư mục riêng trong bộ nhớ chung, app tự xóa hẳn sau N ngày (N = 30, xem D15), khôi phục từ màn hình trong app. **Không** dùng thùng rác ẩn của MediaStore (`IS_TRASHED`). | Spike P1.2 trên CPH2743 cho thấy: `createTrashRequest` từ chối file không phải media; `IS_TRASHED=1` chạy được nhưng đó là hành vi không chính thức, và file bị trash không hiện ở đâu trong ColorOS (My Files không có "Recently deleted"). Thư mục thùng rác phải nằm trong danh sách ignore của sync và không bị xóa khi gỡ app. Chi tiết chốt ở ADR-007. |
 | **D15** | Thùng rác của app trên Android giữ bao lâu? (Q6) | **30 ngày**, sau đó app tự xóa hẳn. | Khi xóa thư mục lớn (ví dụ Music), dung lượng điện thoại vẫn bị chiếm trong suốt 30 ngày. Nút "xóa hẳn" có xác nhận (D4) cho phép dọn sớm hơn. Bộ đếm 30 ngày phải dựa trên đồng hồ của chính điện thoại, không dựa trên thời gian từ máy khác gửi sang (R11). |
 | **D16** | Browse máy khác khi máy đó không chạy? (Q8, làm rõ D9) | **Browse đọc snapshot** cây thư mục gần nhất mà máy kia đã đẩy lên Drive, có hiển thị "cập nhật lúc …". **Tải lẻ thì xếp hàng** tới lượt sync kế tiếp của máy kia: desktop thường trong vòng 1 phút, Android khoảng 15 phút hoặc lâu hơn khi máy ở Doze. Áp dụng cho mọi máy, không riêng Android. | Đi theo D13 (Drive chỉ trung chuyển) và B1 (Android không có tiến trình thường trú). Snapshot được mã hóa đầu-cuối (A1), chỉ chứa các root mà chính máy đó cho phép (D9). UI phải hiện rõ tuổi của snapshot và trạng thái của từng yêu cầu tải lẻ đang chờ. Muốn nhanh thì mở app trên máy kia ("Sync ngay"). |
+| **D17** | Máy Ubuntu có rời mạng công ty không? (Q3) | **Không.** Máy luôn ở mạng công ty, sau proxy. | Agent Ubuntu dùng **một cấu hình proxy cố định, khai báo tường minh** trong file config. Không cần tự nhận biết mạng hay tự chuyển giữa proxy và đi thẳng. Nếu không gọi được qua proxy thì báo lỗi rõ ràng, **không bao giờ thử kết nối thẳng** (V13). |
 
 ## 3. Mặc định do agent đề xuất, chủ dự án đã chấp nhận
 
@@ -81,4 +82,5 @@
 | 2026-10-02 | Thêm D14 (thùng rác Android do app quản lý), giải quyết R7. Chủ dự án duyệt capability map (G1.3). |
 | 2026-10-02 | Thêm D15 (thùng rác Android giữ 30 ngày), trả lời Q6. |
 | 2026-10-02 | Thêm D16 (browse đọc snapshot, tải lẻ xếp hàng), trả lời Q8. |
+| 2026-10-02 | Thêm D17 (máy Ubuntu không rời mạng công ty, proxy cố định), trả lời Q3. |
 | 2026-10-02 | R2 đã xảy ra: Oracle từ chối đăng ký, kể cả khi thử qua mạng 4G. D7 được thay bằng D13 (Google Drive cá nhân). D12, R1 và R5 không còn áp dụng nhưng vẫn giữ lại để làm lịch sử. |

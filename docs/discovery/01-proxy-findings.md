@@ -58,7 +58,7 @@
 - [x] ~~CONNECT tới IP Oracle (443 và 8443) có qua được Skyhigh không?~~ **Không cần nữa**: D13 thay relay Oracle bằng Google Drive.
 - [x] Băng thông **upload** qua proxy là bao nhiêu? Đo tới Google Drive từ máy 26.04 ngày 2026-10-02, với sự đồng ý của chủ dự án: upload 48.5–114.9 Mbit/s, download 70.1–222.6 Mbit/s, file 200 MB không bị chặn ([05 mục 3](05-drive-channel.md)). Giới hạn dung lượng theo ngày thì chưa đo.
 - [ ] Tunnel có giới hạn thời gian sống tối đa không? Kết nối tới echo server công khai bị cắt ở khoảng 10 phút, kể cả khi có heartbeat, nhưng chưa biết bên nào cắt ([03 mục 2.2](03-relay-spike.md)). Với D13 (các request HTTPS ngắn tới Drive) thì điểm này không còn quan trọng.
-- [ ] Q3: laptop có mang về nhà không? Nếu có, agent phải tự nhận biết mạng (proxy hoặc direct). Chưa hỏi chủ dự án.
+- [x] Q3: máy Ubuntu không rời mạng công ty, nên dùng một proxy cố định (DECISIONS D17).
 
 ## 5. Chạy lại probe
 
