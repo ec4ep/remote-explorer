@@ -19,11 +19,13 @@
 | 7 | App desktop nên dùng redirect về loopback `127.0.0.1`; có hỗ trợ PKCE. Theo Google, client secret của app cài trên máy "is obviously not treated as a secret" | <https://developers.google.com/identity/protocols/oauth2/native-app>, <https://developers.google.com/identity/protocols/oauth2> |
 | 8 | Đồng bộ thay đổi bằng `changes.getStartPageToken` rồi `changes.list`; page token không hết hạn. Push notification cần webhook HTTPS có cert hợp lệ, nên máy Ubuntu sau proxy **chỉ dùng được polling** | <https://developers.google.com/workspace/drive/api/guides/manage-changes>, <https://developers.google.com/workspace/drive/api/guides/push> |
 | 9 | Resumable upload: chunk phải là bội số của 256 KiB, trừ chunk cuối. Khi upload bị ngắt, gửi `PUT` rỗng kèm `Content-Range: bytes */N`; server trả 308 kèm header `Range` để biết đã nhận tới đâu. Session URI sống **1 tuần**; nhận 404 nghĩa là phải upload lại từ đầu | <https://developers.google.com/workspace/drive/api/guides/manage-uploads> |
+| 10 | Muốn đưa app External lên production thì trang Branding phải có link Home page, Privacy policy và Terms of service: "These links are required for all external production apps." Các link này phải nằm trên một domain đã khai báo trong Authorized domains. Logo vẫn không cần. Ngày 2026-10-02 console đã chặn nút Publish với thông báo "To publish your app, you must complete your configuration on the Branding page" | <https://support.google.com/cloud/answer/15549049> |
 
 Đã đo từ máy 26.04 ngày 2026-10-02: `oauth2.googleapis.com`, `accounts.google.com`, `www.googleapis.com` (cả Drive API lẫn upload) và `console.cloud.google.com` đều đi qua proxy được, mỗi request mất 0.13–0.35 s.
 
 **Hệ quả cho thiết kế (đầu vào cho ADR-002 và ADR-004):**
-- App OAuth phải chuyển sang "In production"; nếu để Testing thì agent chạy nền sẽ chết sau 7 ngày.
+- App OAuth phải chuyển sang "In production"; nếu để Testing thì agent chạy nền sẽ chết sau 7 ngày. Muốn publish thì cần trang chủ và trang privacy policy trên một domain của mình (dữ kiện 10). Ví dụ GitHub Pages trên GitHub cá nhân (D11). **Cần chốt trước Phase 3.**
+- Spike P1.1 tạm chạy ở chế độ Testing, với chính tài khoản của chủ dự án là test user. Token sống 7 ngày, đủ cho các phép đo.
 - Chỉ dùng scope non-sensitive (`drive.appdata`, `drive.file`), không dùng `drive`. Nhờ đó app không bao giờ thấy được file sẵn có của chủ dự án, khớp quy tắc "không chạm dữ liệu thật".
 - 3 máy hỏi thay đổi mỗi 30 s chỉ tốn khoảng 0.2% quota.
 - Truyền file lớn (D8) đi theo chunk và resume được, nhưng phải xử lý trường hợp session URI hết hạn sau 1 tuần.
@@ -44,7 +46,8 @@ Spike chỉ dùng thư viện chuẩn của Python, proxy truyền bằng `--pro
 
 ## 3. Còn chờ
 
-- [ ] Chủ dự án tạo Cloud project, bật Drive API, chuyển app sang "In production" với 2 scope, tạo 2 client loại "TVs and Limited Input devices", rồi đặt file JSON vào `~/Downloads` trên máy 26.04.
+- [ ] Chủ dự án tạo Cloud project, bật Drive API, khai báo 2 scope, để app ở **Testing** và thêm chính mình làm test user (publish thì để sau, xem dữ kiện 10), tạo 2 client loại "TVs and Limited Input devices", rồi đặt file JSON vào `~/Downloads` trên máy 26.04.
 - [ ] Q2: cho phép upload tối đa 300 MB dữ liệu ngẫu nhiên vào `appDataFolder` và xóa ngay sau khi đo.
 - [ ] Đo `auth`, `ping`, `roundtrip` (cả `appDataFolder` lẫn `drive`), `throughput`.
 - [ ] Client Android có thấy chung `appDataFolder` không: để dành cho P1.2.
+- [ ] Trước Phase 3: chốt nơi đặt trang chủ và privacy policy để publish app OAuth (hỏi chủ dự án qua `interview-me`, rồi ghi DECISIONS).
