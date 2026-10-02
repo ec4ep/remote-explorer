@@ -1,0 +1,11 @@
+[package]
+name = "windows-probe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+trash = "5.2.9"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_Security"] }
+
+[build-dependencies]
+embed-manifest = "1.5.1"
