@@ -1,0 +1,15 @@
+[package]
+name = "cpfs_probe_core"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+
+[dependencies]
+sha2 = "0.11.0"
+uniffi = { version = "0.32.2", features = ["cli"] }

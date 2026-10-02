@@ -3,7 +3,8 @@
 - **Bắt đầu:** 2026-10-02
 - **Trạng thái:**
   - Ubuntu: **xong** (mục 1).
-  - Android và Windows: chờ chủ dự án duyệt cách truy cập thiết bị (mục 2, 3). File probe Windows đã build xong.
+  - Android: đã có toolchain và APK, chờ điện thoại cắm vào máy 26.04 (mục 2).
+  - Windows: chờ chủ dự án chạy `windows-probe.exe` (mục 3).
   - R8: nghiên cứu xong (mục 4).
 - **Code bỏ đi:** [`spikes/platform-trash/`](../../spikes/platform-trash/).
 
@@ -38,9 +39,39 @@ Chạy trên máy 26.04 thật (`binh1`), **chỉ dùng dữ liệu giả**. Hom
 
 Nguồn: <https://specifications.freedesktop.org/trash-spec/latest/>, <https://docs.rs/trash/5.2.9/trash/os_limited/index.html> (đã đối chiếu với mã nguồn 5.2.9).
 
-## 2. Android (ColorOS 16): chưa chạy
+## 2. Android (ColorOS 16): đã build xong, chờ điện thoại
 
-Cần chủ dự án duyệt cách truy cập: dựng toolchain trên máy 26.04, và cho agent dùng adb với điện thoại thật. Kế hoạch ở phần chat của phiên ngày 2026-10-02.
+Chủ dự án đã duyệt ngày 2026-10-02 (trả lời "ok cả 3"):
+- dựng toolchain trên máy 26.04;
+- dùng điện thoại thật qua adb;
+- đo khi rút cáp.
+
+**Toolchain** (`~/cpfs-spike/install-android-toolchain.sh`): cài ở mức user, không sudo; mọi file tải về đều kiểm tra SHA-256 công bố; tổng khoảng 4 GB.
+
+| Thành phần | Phiên bản | Ghi chú |
+|---|---|---|
+| AGP | 9.4.0 (09/2026) | Bảng tương thích: Gradle ≥ 9.6.0, Build Tools 36.0.0, NDK mặc định 28.2.13676358, JDK ≥ 17. Nguồn: <https://developer.android.com/build/releases/gradle-plugin>. Kotlin tích hợp sẵn, không cần plugin `kotlin-android`: <https://developer.android.com/build/migrate-to-built-in-kotlin> |
+| Gradle | 9.6.0 | Proxy khai báo tường minh trong `gradle.properties` của project. Heap 1.5 GB, không để daemon chạy nền |
+| SDK | cmdline-tools 15859902, platform 36, build-tools 36.0.0, platform-tools 37.0.1, NDK r28c | Đã chấp nhận Android SDK License |
+| JDK | OpenJDK 25 có sẵn trên máy | |
+| Rust | 1.99.0 + `aarch64-linux-android`, `cargo-ndk` 4.1.2 | |
+| UniFFI / JNA / WorkManager | 0.32.2 / 5.19.1 / 2.12.0 | UniFFI yêu cầu JNA ≥ 5.12.0: <https://mozilla.github.io/uniffi-rs/latest/kotlin/gradle.html> |
+
+**App thử** [`spikes/android-probe`](../../spikes/android-probe/):
+- Package `vn.cpfsspike.probe`, minSdk 34, target 36, chỉ build cho arm64-v8a.
+- Package name riêng cho spike, để không dùng mất tên của app thật (R8).
+- Build: `build.sh` → `app-debug.apk` 8.6 MB, chạy được ngay lần đầu.
+
+| Nút / thành phần | Đo hạng mục |
+|---|---|
+| Lõi Rust gọi qua UniFFI: `core_info()`, `sha256_file()` | Gọi Rust qua JNA trên máy thật; Rust đọc được file trong bộ nhớ chung |
+| WorkManager periodic 15 phút: `tick` (không ràng buộc) và `sync` (cần mạng) | (a)(b): thời điểm app được chạy khi màn hình tắt hoặc máy ở Doze, trước và sau khi chỉnh cài đặt ColorOS |
+| UIDT "Sync now" | Mẫu cho nút "Sync ngay" |
+| FGS `shortService` 30 s | Mẫu FGS ngắn, không phải service thường trú (B1) |
+| Storage tests trong `/storage/emulated/0/CpfsSpike/` | (c) All files access; (e) casefold `A.txt`/`a.txt`, NFC/NFD, ghi file tạm rồi rename (`renameTo` và `ATOMIC_MOVE`), `setLastModified` rồi đọc lại; (f) đánh dấu `IS_TRASHED` không qua hộp thoại; (d) FileObserver, kể cả thay đổi từ adb |
+| "Trash through the system dialog" | (f) `MediaStore.createTrashRequest` với file không phải media |
+
+Mỗi sự kiện được ghi một dòng JSON vào `files/probe.log`, kèm Doze, standby bucket, trạng thái giới hạn chạy nền, tối ưu pin, mạng, pin và trạng thái sạc. Lấy log bằng `adb shell run-as vn.cpfsspike.probe cat files/probe.log`.
 
 ## 3. Windows 11: chưa chạy
 
