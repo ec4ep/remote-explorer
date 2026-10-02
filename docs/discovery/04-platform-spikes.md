@@ -3,7 +3,7 @@
 - **Bắt đầu:** 2026-10-02
 - **Trạng thái:**
   - Ubuntu: **xong** (mục 1).
-  - Android: đã có toolchain và APK, chờ điện thoại cắm vào máy 26.04 (mục 2).
+  - Android: đã chạy xong các phép thử khi app mở (c)–(f) trên máy thật (mục 2.1); còn chờ đo chạy nền (a)/(b) khi rút cáp.
   - Windows: chờ chủ dự án chạy `windows-probe.exe` (mục 3).
   - R8: nghiên cứu xong (mục 4).
 - **Code bỏ đi:** [`spikes/platform-trash/`](../../spikes/platform-trash/).
@@ -72,6 +72,35 @@ Chủ dự án đã duyệt ngày 2026-10-02 (trả lời "ok cả 3"):
 | "Trash through the system dialog" | (f) `MediaStore.createTrashRequest` với file không phải media |
 
 Mỗi sự kiện được ghi một dòng JSON vào `files/probe.log`, kèm Doze, standby bucket, trạng thái giới hạn chạy nền, tối ưu pin, mạng, pin và trạng thái sạc. Lấy log bằng `adb shell run-as vn.cpfsspike.probe cat files/probe.log`.
+
+### 2.1 Kết quả trên máy thật (2026-10-02, cắm USB)
+
+**Máy:** OPPO **CPH2743**, Android 16 (API 36), **ColorOS V16.0.0**, bản build `CPH2743_16.0.5.1001(EX01)`, **bản vá bảo mật 2026-08-01**, verified boot `green`. Máy có dịch vụ `com.google.android.verifier` 1.0.983304623, tức hạ tầng của R8 đã có sẵn. Log thô: `android-baseline-CPH2743-20261002.txt` và `probe.log` trên máy.
+
+| Hạng mục | Kết quả |
+|---|---|
+| Cài APK bằng `adb install` | ColorOS **chặn và bắt xác nhận trên máy**, qua màn hình `com.oplus.stdsp/.extappdetail.model.scan.ui.InstallGuideActivity`. Chủ dự án bấm đồng ý thì mới cài được (`Success`). Hệ quả: mỗi lần cài hoặc cập nhật qua USB đều cần người bấm |
+| Gọi Rust qua UniFFI/JNA | ✓ `cpfs_probe_core 0.1.0 on android-aarch64` |
+| (c) All files access với app sideload | ✓ Có toggle chuẩn "Allow access to manage all files". Bật xong thì `MANAGE_EXTERNAL_STORAGE: allow` |
+| (e1) casefold | `a.txt` **đã tồn tại** ngay sau khi ghi `A.txt`; `createNewFile(a.txt)` trả `false`. Rename chỉ đổi hoa/thường `A.txt → a.txt` **trả `true` nhưng tên trên đĩa vẫn là `A.txt`** |
+| (e2) NFC và NFD | Hai cách viết `Báo.txt` **cùng là một file**: file ghi sau **ghi đè** file ghi trước. Rủi ro mất dữ liệu nay đã được xác nhận |
+| (e3) Ghi file tạm rồi rename | `File.renameTo` đè lên file cũ ✓, `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` ✓. ⚠️ Máy đang ở bản vá **2026-08**, nên chưa đúng điều kiện "bản vá 2026-09". Lỗi được báo trong syncthing#10887 liên quan tới quyền SAF; app dùng File API với All files access nên có thể không bị, nhưng phải thử lại khi máy lên 2026-09 |
+| (e4) `setLastModified` | ✓ Đọc lại khớp tới từng mili-giây |
+| (e5) Rust đọc bộ nhớ chung | ✓ `std::fs` đọc được file trong `/storage/emulated/0` |
+| (d) FileObserver | ✓ Bắt được 21 sự kiện: CREATE, MODIFY, CLOSE_WRITE, MOVED_FROM/TO, DELETE, cả từ app lẫn từ `adb shell`. **Không đệ quy**: file trong thư mục con không sinh sự kiện |
+| (f1) Thùng rác MediaStore với file `.txt`, bằng cách đặt `IS_TRASHED=1` (có All files access, không có hộp thoại) | ✓ File thành `.trashed-<hết hạn>-trash-update.txt` (hết hạn sau khoảng 30 ngày). Đặt `IS_TRASHED=0` thì về lại tên cũ |
+| (f2) `MediaStore.createTrashRequest` (API chính thức, có hộp thoại) với file `.txt` | ✗ `IllegalArgumentException: All requested items must be Media items`. App spike crash, ColorOS tự mở lại app |
+| UIDT "Sync now" | ✓ `schedule()` trả 1, job chạy trong khoảng 1 s, mạng trả 204 |
+| FGS `shortService` | ✓ `isForeground=true types=0x800`, chạy đủ 30 s |
+| WorkManager periodic | ✓ Đã đăng ký; lượt đầu chạy ngay |
+| Giao diện | Target 36 bắt buộc vẽ tràn viền (edge-to-edge), nên nút đầu bị thanh tiêu đề che. App thật phải xử lý window insets |
+
+**Hệ quả cho D4/R7 (đề xuất, chờ chủ dự án chốt):** trên Android, "thùng rác native" khả thi nhất là đặt `IS_TRASHED=1` qua MediaStore, cần All files access. Cách này không chính thức dành cho file không phải media; API chính thức thì từ chối. Còn phải xem file bị trash như vậy có hiện trong mục "Recently deleted" của ColorOS không, và có tự xóa sau 30 ngày không. Phương án dự phòng là thùng rác do app tự quản lý.
+
+**Còn chờ:**
+- (a)(b) đo chạy nền khi **rút cáp**: lượt A với cài đặt mặc định, lượt B sau khi bật Allow background activity, Unrestricted và auto-launch.
+- Chủ dự án nhìn xem file `trash-dialog.txt` (đang bị trash) có trong "Recently deleted" của ColorOS không.
+- Thử lại (e3) khi máy lên bản vá 2026-09.
 
 ## 3. Windows 11: chưa chạy
 

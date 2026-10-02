@@ -1,0 +1,10 @@
+baseline before background run A (default ColorOS settings), 2026-10-02T04:51:02Z
+device: OPPO CPH2743, Android 16 (SDK 36), ColorOS V16.0.0, build CPH2743_16.0.5.1001(EX01), patch 2026-08-01
+appops RUN_ANY_IN_BACKGROUND: No operations.
+Default mode: allow
+appops RUN_IN_BACKGROUND: No operations.
+Default mode: allow
+deviceidle whitelist contains probe: 0
+standby bucket: 10
+battery: level:91
+WorkManager jobs registered: 14

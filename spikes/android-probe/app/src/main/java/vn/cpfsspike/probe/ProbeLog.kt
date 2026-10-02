@@ -34,6 +34,9 @@ object ProbeLog {
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
         val battery = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         return mapOf(
+            // A new pid or process start time between two events means the process was killed and restarted.
+            "pid" to android.os.Process.myPid(),
+            "proc_start_ms" to android.os.Process.getStartElapsedRealtime(),
             "idle" to pm.isDeviceIdleMode,
             "saver" to pm.isPowerSaveMode,
             "ignoring_battery_opt" to pm.isIgnoringBatteryOptimizations(ctx.packageName),
