@@ -1,0 +1,39 @@
+=== D1. ping: token refresh + 10x files.list (drive.file, token A)
+03:41:54Z proxy: http://proxy.hcm.fpt.vn:80
+03:41:55Z access token for token-a.json in 240 ms
+03:42:01Z files.list x10 ms min/median/max = 575/619/819
+=== D2. roundtrip A -> A (same client), poll every 2 s
+03:42:01Z proxy: http://proxy.hcm.fpt.vn:80
+03:42:01Z access token for token-a.json in 192 ms
+03:42:02Z access token for token-a.json in 208 ms
+03:42:04Z writer created cpfs-spike-rt-1790912522 in drive after 1986 ms
+03:42:08Z reader (same token): saw it in changes after 5.1 s (2 polls every 2.0 s); files.get by id -> HTTP 200
+03:42:09Z writer deleted the file
+=== D3. roundtrip A -> B (two client IDs, same project), drive.file, poll every 2 s, 60 s timeout
+03:42:25Z proxy: http://proxy.hcm.fpt.vn:80
+03:42:25Z access token for token-a.json in 225 ms
+03:42:25Z access token for token-b.json in 180 ms
+03:42:27Z writer created cpfs-spike-rt-1790912545 in drive after 1990 ms
+03:42:31Z reader (other client): saw it in changes after 5.0 s (2 polls every 2.0 s); files.get by id -> HTTP 200
+03:42:32Z writer deleted the file
+=== D4. roundtrip B -> A
+03:42:32Z proxy: http://proxy.hcm.fpt.vn:80
+03:42:32Z access token for token-b.json in 186 ms
+03:42:32Z access token for token-a.json in 203 ms
+03:42:35Z writer created cpfs-spike-rt-1790912553 in drive after 1708 ms
+03:42:39Z reader (other client): saw it in changes after 5.1 s (2 polls every 2.0 s); files.get by id -> HTTP 200
+03:42:40Z writer deleted the file
+=== D5. leftovers check (cleanup with both tokens)
+03:42:40Z proxy: http://proxy.hcm.fpt.vn:80
+03:42:40Z access token for token-a.json in 177 ms
+list failed: HTTP 403 b'{\n  "error": {\n    "code": 403,\n    "message": "The granted scopes do not give access to all of the requested spaces.",\n    "errors": [\n      {\n        "message": "The granted scopes do not give access to all of the requested spaces.",\n        "domain": "global",\n        "reason": "insufficientScope'
+03:42:40Z proxy: http://proxy.hcm.fpt.vn:80
+03:42:40Z access token for token-b.json in 169 ms
+list failed: HTTP 403 b'{\n  "error": {\n    "code": 403,\n    "message": "The granted scopes do not give access to all of the requested spaces.",\n    "errors": [\n      {\n        "message": "The granted scopes do not give access to all of the requested spaces.",\n        "domain": "global",\n        "reason": "insufficientScope'
+=== D5b. leftovers check after fixing cleanup (drive space only for drive.file tokens)
+03:43:13Z proxy: http://proxy.hcm.fpt.vn:80
+03:43:13Z access token for token-a.json in 174 ms
+03:43:13Z cleanup checked drive: 0 spike file(s) deleted
+03:43:14Z proxy: http://proxy.hcm.fpt.vn:80
+03:43:14Z access token for token-b.json in 208 ms
+03:43:14Z cleanup checked drive: 0 spike file(s) deleted

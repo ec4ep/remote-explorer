@@ -4,7 +4,8 @@ corporate proxy. Standard library only. The proxy is passed with --proxy because
 systemd --user units on the 26.04 machine have no proxy variables.
 
 Commands
-  auth        OAuth device flow (client type "TVs and Limited Input devices"); writes a token file (0600)
+  auth        OAuth device flow (client type "TVs and Limited Input devices"), scope drive.file by
+              default; writes a token file (0600)
   ping        refresh the access token, then time a few small list calls
   roundtrip   token A creates a tiny file, token B polls the changes feed until it shows up. With two
               client IDs of the same Cloud project this shows whether appDataFolder / drive.file
@@ -35,7 +36,12 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 DEVICE_URL = "https://oauth2.googleapis.com/device/code"
 API = "https://www.googleapis.com/drive/v3"
 UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
-SCOPES = "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file"
+SCOPES = {
+    "file": "https://www.googleapis.com/auth/drive.file",
+    # Google rejects drive.appdata in the device flow ("Invalid device flow scope", seen 2026-10-02);
+    # appdata needs the desktop loopback flow, which this spike does not implement.
+    "appdata": "https://www.googleapis.com/auth/drive.appdata",
+}
 PREFIX = "cpfs-spike-"
 QUANTUM = 256 * 1024  # resumable chunks must be multiples of 256 KiB, except the last one
 
@@ -105,7 +111,7 @@ def access_token(op, token_file):
 
 def cmd_auth(args, op):
     client_id, client_secret = load_client(args.client)
-    st, _, body = call(op, "POST", DEVICE_URL, data=form(client_id=client_id, scope=SCOPES))
+    st, _, body = call(op, "POST", DEVICE_URL, data=form(client_id=client_id, scope=SCOPES[args.scope]))
     expect(st, body, (200,), "device code request")
     dev = json.loads(body)
     say(f"OPEN {dev['verification_url']} AND ENTER CODE {dev['user_code']} (valid {dev['expires_in']} s)")
@@ -202,7 +208,9 @@ def cmd_throughput(args, op):
     if args.chunk % QUANTUM:
         raise SystemExit(f"--chunk must be a multiple of {QUANTUM}")
     at = access_token(op, args.token)
-    total, meta = args.bytes, {"name": f"{PREFIX}tp-{int(time.time())}", "parents": ["appDataFolder"]}
+    total, meta = args.bytes, {"name": f"{PREFIX}tp-{int(time.time())}"}
+    if args.space == "appDataFolder":
+        meta["parents"] = ["appDataFolder"]
     st, h, b = call(op, "POST", f"{UPLOAD}?uploadType=resumable", token=at, data=json.dumps(meta).encode(),
                     headers={"Content-Type": "application/json; charset=UTF-8",
                              "X-Upload-Content-Type": "application/octet-stream",
@@ -249,10 +257,16 @@ def cmd_throughput(args, op):
 
 def cmd_cleanup(args, op):
     at = access_token(op, args.token)
-    for space in ("appDataFolder", "drive"):
+    granted = json.load(open(args.token)).get("scope") or ""
+    # A drive.file token gets 403 insufficientScope when it lists spaces=appDataFolder.
+    spaces = ["drive"] + (["appDataFolder"] if "drive.appdata" in granted else [])
+    deleted = 0
+    for space in spaces:
         for f in list_spike_files(op, at, space):
             delete(op, at, f["id"])
+            deleted += 1
             say(f"deleted {f['name']} ({space})")
+    say(f"cleanup checked {', '.join(spaces)}: {deleted} spike file(s) deleted")
 
 
 def main():
@@ -262,16 +276,18 @@ def main():
     route.add_argument("--direct", action="store_true", help="never use a proxy")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("auth"); p.add_argument("--client", required=True); p.add_argument("--token", required=True)
+    p.add_argument("--scope", default="file", choices=sorted(SCOPES))
     p = sub.add_parser("ping"); p.add_argument("--token", required=True)
-    p.add_argument("--space", default="appDataFolder", choices=["appDataFolder", "drive"])
+    p.add_argument("--space", default="drive", choices=["appDataFolder", "drive"])
     p.add_argument("--count", type=int, default=5)
     p = sub.add_parser("roundtrip"); p.add_argument("--writer", required=True); p.add_argument("--reader", required=True)
-    p.add_argument("--space", default="appDataFolder", choices=["appDataFolder", "drive"])
+    p.add_argument("--space", default="drive", choices=["appDataFolder", "drive"])
     p.add_argument("--poll", type=float, default=2); p.add_argument("--timeout", type=float, default=90)
     p = sub.add_parser("throughput"); p.add_argument("--token", required=True)
     p.add_argument("--bytes", type=int, default=50 * 1024 * 1024)
     p.add_argument("--chunk", type=int, default=8 * 1024 * 1024)
     p.add_argument("--approved-upload", action="store_true")
+    p.add_argument("--space", default="drive", choices=["appDataFolder", "drive"])
     p = sub.add_parser("cleanup"); p.add_argument("--token", required=True)
     args = ap.parse_args()
     op = make_opener(args)

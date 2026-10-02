@@ -5,7 +5,7 @@
 - **Trạng thái:** đang làm.
   - Máy 26.04 thật: probe và spike **xong** (mục 5).
   - Client Rust qua proxy, kể cả dưới `systemd --user`: **xong** (mục 4).
-  - Relay Oracle: chờ Q4 (home region) và VM.
+  - Relay Oracle: **bỏ**, vì Oracle từ chối đăng ký (R2). D13 thay bằng Google Drive, xem [`05-drive-channel.md`](05-drive-channel.md). Mục 3 chỉ còn giá trị lịch sử.
 - **Code:** [`spikes/relay-echo/`](../../spikes/relay-echo/) và [`spikes/rust-proxy-ws/`](../../spikes/rust-proxy-ws/). Đây là code bỏ đi sau Phase 1, chỉ kết luận ở file này được giữ lại.
 
 ## 1. Công cụ
@@ -145,21 +145,5 @@ Log của các lần chạy: `spike-runs-ubuntu2604-20261002.txt`. Giờ trong f
 - [ ] Q2: upload qua proxy (chờ đồng ý).
 - [x] Nơi build Rust: host `test` (mục 4).
 
-### Session note — 2026-10-02 09:15 (UTC+7) — Phase 1
-- Phạm vi và quyết định trong phiên: P1.1.
-  - DECISIONS **D11** (remote là GitHub cá nhân) và **D12** (home region Singapore).
-  - Build Rust trên host `test`.
-  - Agent SSH vào máy 26.04 (`cpfs-ubuntu2604` trong `~/.ssh/config` của root@test). Chủ dự án yêu cầu **giữ** key này.
-- Task đã xong:
-  - Spike relay-echo, client Rust, heartbeat text, 2 soak.
-  - Probe và spike trên máy 26.04.
-  - Commit gần nhất: xem `git log`.
-- Task kế tiếp: chủ dự án đăng ký Oracle (Singapore), tải API key `~/.oci/cpfs_oci_api_key_public.pem` lên (fingerprint `a3:da:6b:09:…:45:f2`) và gửi user/tenancy OCID. Sau đó agent cài OCI CLI và dựng VM theo kế hoạch ở mục 3.2, **sau khi chủ dự án trả lời "duyệt"**. Rồi đo soak ≥30 phút từ cả 2 máy.
-- File thay đổi và working tree: `01-proxy-findings.md`, file này và số liệu thô của máy 26.04. Cloud-init nằm ngoài repo ở `/root/.local/state/relay-echo-spike/`.
-- Verify đã chạy: probe `--long` trên 26.04, các ca E1–E5 (mục 5), cùng các ca R1–R7, S1–S4 và 2 soak trên host `test`.
-- Câu hỏi, rủi ro và phê duyệt đang chờ:
-  - "Duyệt" kế hoạch dựng VM Oracle.
-  - Q2 (upload).
-  - R8–R11 chưa được xác nhận. R11 đã thấy trên máy thật (lệch −55 s).
-  - Giới hạn ~10 phút mỗi kết nối.
-  - Root trên host `test` dùng chung, nên các private key ở `~/.ssh` và `~/.oci` lộ với mọi admin của host này.
+### Session note
+Đã chuyển sang ghi chú mới nhất ở cuối [`05-drive-channel.md`](05-drive-channel.md), vì D13 thay relay Oracle bằng Google Drive.
