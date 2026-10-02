@@ -154,7 +154,7 @@ Agent nghiên cứu lấy nguyên văn các trang chính thức bằng curl qua 
   - Toolchain và app probe Android (`2c40ad0`, `df76c1a`).
   - Capability map (`eb0e583`).
 - Task kế tiếp:
-  1. ~~Q6~~ → D15 (30 ngày). Tiếp theo là Q8 (browse đọc snapshot).
+  1. ~~Q6~~ → D15 (30 ngày). ~~Q8~~ → D16 (snapshot). Còn lại Q3.
   2. Chủ dự án chạy lượt đo chạy nền A trên điện thoại (rút cáp ≥3–4 giờ), sau đó lượt B.
   3. Chủ dự án chạy `windows-probe.exe` khi về nhà.
   4. Đóng P1.2 và trình **G1.2**, gồm đề xuất cho Q8 và R8.
@@ -168,7 +168,7 @@ Agent nghiên cứu lấy nguyên văn các trang chính thức bằng curl qua 
   - `cargo fmt`/`clippy` sạch cho các crate spike.
   - Build APK và EXE.
 - Câu hỏi, rủi ro và phê duyệt đang chờ:
-  - Q8, Q3.
+  - Q3.
   - Xác nhận R8–R14.
   - Thử lại (e3) khi máy lên bản vá 2026-09.
   - Token Drive ở chế độ Testing hết hạn khoảng 2026-10-09.

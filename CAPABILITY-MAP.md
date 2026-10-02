@@ -79,7 +79,7 @@ Phase 2 sẽ cắt lát dọc qua các module này theo bảng S0–S10 ở HAND
 
 | Câu hỏi | Ảnh hưởng |
 |---|---|
-| **Q8:** browse từ xa đọc snapshot, còn tải lẻ thì xếp hàng | Phạm vi của `browse` |
+| ~~Q8~~ → **D16:** browse đọc snapshot, tải lẻ xếp hàng (mọi máy) | Phạm vi của `browse` |
 | **Q3:** laptop Ubuntu có mang về nhà không | Cấu hình proxy trong `core-runtime` và `drive-channel`: cố định hay tự nhận biết mạng |
 | ~~D4/R7 trên Android~~ → **D14: thùng rác do app quản lý, D15: giữ 30 ngày** | Phần bên trong của `platform-adapters` |
 | **ADR-005:** chọn thư viện mã hóa và cách pairing | Phần bên trong của `identity-crypto` |
