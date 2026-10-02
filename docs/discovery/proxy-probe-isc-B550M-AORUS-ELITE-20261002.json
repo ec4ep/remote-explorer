@@ -1,0 +1,574 @@
+{
+  "meta": {
+    "host": "isc-B550M-AORUS-ELITE",
+    "os": "Linux-7.0.0-34-generic-x86_64-with-glibc2.43",
+    "python": "3.14.4",
+    "proxy": "http://proxy.hcm.fpt.vn:80",
+    "env": {},
+    "started": "2026-10-02 09:02:17 +0700"
+  },
+  "results": [
+    {
+      "group": "proxy",
+      "test": "plain GET http://example.com/",
+      "route": "proxy",
+      "http": "HTTP/1.1 200 OK",
+      "server": "cloudflare",
+      "proxy_via": "1.1 118.70.7.99 (Skyhigh Secure Web Gateway 12.2.15.52151), 1.1 Squid-Cache (squid/3.5.20)",
+      "x_cache": "MISS from Squid-Cache",
+      "verdict": "OK",
+      "ms": 237
+    },
+    {
+      "group": "proxy",
+      "test": "plain GET http://neverssl.com/",
+      "route": "proxy",
+      "verdict": "FAIL: TimeoutError: timed out",
+      "ms": 8004
+    },
+    {
+      "group": "baseline",
+      "test": "https://github.com/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Sectigo Limited, CN=Sectigo Public Server Authentication CA DV E36",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 207
+    },
+    {
+      "group": "baseline",
+      "test": "https://objects.githubusercontent.com/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YR1",
+      "http": "HTTP/1.1 404 Not Found",
+      "verdict": "OK",
+      "ms": 187
+    },
+    {
+      "group": "egress-ip",
+      "test": "https://api.ipify.org/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Google Trust Services, CN=WE1",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 372,
+      "egress_ip": "42.113.52.190"
+    },
+    {
+      "group": "syncthing",
+      "test": "https://discovery.syncthing.net/v2/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "VERIFY FAILED: self-signed certificate",
+      "issuer": "CN=syncthing",
+      "http": "HTTP/1.1 404 Not Found",
+      "verdict": "OK",
+      "ms": 1142
+    },
+    {
+      "group": "syncthing",
+      "test": "https://relays.syncthing.net/endpoint",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YR2",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 746
+    },
+    {
+      "group": "syncthing",
+      "test": "https://upgrades.syncthing.net/meta.json",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YR1",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 698
+    },
+    {
+      "group": "tailscale",
+      "test": "https://controlplane.tailscale.com/key?v=71",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YE2",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 714
+    },
+    {
+      "group": "tailscale",
+      "test": "https://login.tailscale.com/derpmap/default",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YE1",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 947
+    },
+    {
+      "group": "cloud-storage",
+      "test": "https://www.googleapis.com/drive/v3/about",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Google Trust Services, CN=WR2",
+      "http": "HTTP/1.1 401 Unauthorized",
+      "verdict": "OK",
+      "ms": 387
+    },
+    {
+      "group": "cloud-storage",
+      "test": "https://graph.microsoft.com/v1.0/me",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=DigiCert Inc, CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1",
+      "http": "HTTP/1.1 401 Unauthorized",
+      "verdict": "OK",
+      "ms": 1020
+    },
+    {
+      "group": "cloud-storage",
+      "test": "https://api.dropboxapi.com/2/check/user",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=DigiCert Inc, CN=DigiCert Global G3 TLS ECC SHA384 2020 CA1",
+      "http": "HTTP/1.1 400 Bad Request",
+      "verdict": "OK",
+      "ms": 861
+    },
+    {
+      "group": "cloudflare",
+      "test": "https://api.cloudflare.com/client/v4/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Google Trust Services, CN=WE1",
+      "http": "HTTP/1.1 400 Bad Request",
+      "verdict": "OK",
+      "ms": 555
+    },
+    {
+      "group": "dev-tooling",
+      "test": "https://pypi.org/simple/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=GlobalSign nv-sa, CN=GlobalSign Atlas R3 DV TLS CA 2025 Q4",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 159
+    },
+    {
+      "group": "dev-tooling",
+      "test": "https://registry.npmjs.org/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Google Trust Services, CN=WE1",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 204
+    },
+    {
+      "group": "dev-tooling",
+      "test": "https://proxy.golang.org/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Google Trust Services, CN=WR2",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 552
+    },
+    {
+      "group": "dev-tooling",
+      "test": "https://index.crates.io/config.json",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=GlobalSign nv-sa, CN=GlobalSign Atlas R3 DV TLS CA 2025 Q4",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 213
+    },
+    {
+      "group": "ip-literal",
+      "test": "https://1.1.1.1/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=SSL Corp, CN=SSL.com SSL Intermediate CA ECC R2",
+      "http": "HTTP/1.1 301 Moved Permanently",
+      "verdict": "OK",
+      "ms": 218
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:80 (http)",
+      "route": "proxy",
+      "connect": "HTTP/1.1 403 Forbidden",
+      "server": "squid/3.5.20",
+      "proxy_via": "1.1 Squid-Cache (squid/3.5.20)",
+      "squid_error": "ERR_ACCESS_DENIED 0",
+      "x_cache": "MISS from Squid-Cache",
+      "verdict": "BLOCKED",
+      "ms": 3
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:8080 (alt-http)",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 498
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:8443 (alt-https)",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 516
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:22 (ssh/sftp)",
+      "route": "proxy",
+      "connect": "HTTP/1.1 403 Forbidden",
+      "server": "squid/3.5.20",
+      "proxy_via": "1.1 Squid-Cache (squid/3.5.20)",
+      "squid_error": "ERR_ACCESS_DENIED 0",
+      "x_cache": "MISS from Squid-Cache",
+      "verdict": "BLOCKED",
+      "ms": 3
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:22000 (syncthing sync)",
+      "route": "proxy",
+      "connect": "HTTP/1.1 403 Forbidden",
+      "server": "squid/3.5.20",
+      "proxy_via": "1.1 Squid-Cache (squid/3.5.20)",
+      "squid_error": "ERR_ACCESS_DENIED 0",
+      "x_cache": "MISS from Squid-Cache",
+      "verdict": "BLOCKED",
+      "ms": 6
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:22067 (syncthing relay)",
+      "route": "proxy",
+      "connect": "HTTP/1.1 403 Forbidden",
+      "server": "squid/3.5.20",
+      "proxy_via": "1.1 Squid-Cache (squid/3.5.20)",
+      "squid_error": "ERR_ACCESS_DENIED 0",
+      "x_cache": "MISS from Squid-Cache",
+      "verdict": "BLOCKED",
+      "ms": 3
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:7844 (cloudflared)",
+      "route": "proxy",
+      "connect": "HTTP/1.1 403 Forbidden",
+      "server": "squid/3.5.20",
+      "proxy_via": "1.1 Squid-Cache (squid/3.5.20)",
+      "squid_error": "ERR_ACCESS_DENIED 0",
+      "x_cache": "MISS from Squid-Cache",
+      "verdict": "BLOCKED",
+      "ms": 3
+    },
+    {
+      "group": "tls",
+      "test": "ALPN h2 offer to github.com",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Sectigo Limited, CN=Sectigo Public Server Authentication CA DV E36",
+      "alpn": "h2",
+      "verdict": "OK: h2 negotiated",
+      "ms": 133
+    },
+    {
+      "group": "tls",
+      "test": "ALPN h2 offer to www.googleapis.com",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Google Trust Services, CN=WR2",
+      "alpn": "h2",
+      "verdict": "OK: h2 negotiated",
+      "ms": 100
+    },
+    {
+      "group": "tls",
+      "test": "ALPN h2 offer to controlplane.tailscale.com",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YE2",
+      "alpn": "h2",
+      "verdict": "OK: h2 negotiated",
+      "ms": 516
+    },
+    {
+      "group": "websocket",
+      "test": "wss://ws.postman-echo.com/raw",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Amazon, CN=Amazon RSA 2048 M01",
+      "http": "HTTP/1.1 101 Switching Protocols",
+      "verdict": "OK",
+      "ms": 1324
+    },
+    {
+      "group": "websocket",
+      "test": "wss://echo.websocket.org/",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YE2",
+      "http": "HTTP/1.1 101 Switching Protocols",
+      "verdict": "OK",
+      "ms": 736
+    },
+    {
+      "group": "throughput",
+      "test": "download 10 MB from speed.cloudflare.com",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Google Trust Services, CN=WE1",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "53.0 Mbit/s (10000000 bytes in 1.5s)",
+      "ms": 1606
+    },
+    {
+      "group": "direct",
+      "test": "https://github.com/",
+      "route": "direct",
+      "verdict": "FAIL: TimeoutError: timed out",
+      "ms": 8009
+    },
+    {
+      "group": "direct",
+      "test": "https://api.ipify.org/",
+      "route": "direct",
+      "verdict": "FAIL: TimeoutError: timed out",
+      "ms": 24070,
+      "egress_ip": null
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:80 (http)",
+      "route": "direct",
+      "verdict": "FAIL: TimeoutError: timed out",
+      "ms": 8574
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:443 (https)",
+      "route": "direct",
+      "verdict": "FAIL: TimeoutError: timed out",
+      "ms": 8548
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:22 (ssh/sftp)",
+      "route": "direct",
+      "verdict": "FAIL: TimeoutError: timed out",
+      "ms": 8488
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp portquiz.net:22000 (syncthing sync)",
+      "route": "direct",
+      "verdict": "FAIL: TimeoutError: timed out",
+      "ms": 8448
+    },
+    {
+      "group": "udp",
+      "test": "udp STUN stun.l.google.com:19302, stun.cloudflare.com:3478",
+      "route": "direct",
+      "mapped": {
+        "stun.l.google.com:19302": "FAIL: TimeoutError",
+        "stun.cloudflare.com:3478": "FAIL: TimeoutError"
+      },
+      "verdict": "BLOCKED (no STUN reply)",
+      "ms": 6008
+    },
+    {
+      "group": "tailscale-derp-hkg",
+      "test": "https://derp20b.tailscale.com/derp/probe",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YE1",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 227
+    },
+    {
+      "group": "udp",
+      "test": "udp STUN DERP-hkg 103.6.84.152:3478",
+      "route": "direct",
+      "mapped": {
+        "103.6.84.152:3478": "FAIL: TimeoutError"
+      },
+      "verdict": "BLOCKED (no STUN reply)",
+      "ms": 3003
+    },
+    {
+      "group": "tailscale-derp-sin",
+      "test": "https://derp3e.tailscale.com/derp/probe",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YE2",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 169
+    },
+    {
+      "group": "udp",
+      "test": "udp STUN DERP-sin 172.237.72.43:3478",
+      "route": "direct",
+      "mapped": {
+        "172.237.72.43:3478": "FAIL: TimeoutError"
+      },
+      "verdict": "BLOCKED (no STUN reply)",
+      "ms": 3002
+    },
+    {
+      "group": "tailscale-derp-tok",
+      "test": "https://derp7e.tailscale.com/derp/probe",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YE1",
+      "http": "HTTP/1.1 200 OK",
+      "verdict": "OK",
+      "ms": 285
+    },
+    {
+      "group": "udp",
+      "test": "udp STUN DERP-tok 172.238.6.180:3478",
+      "route": "direct",
+      "mapped": {
+        "172.238.6.180:3478": "FAIL: TimeoutError"
+      },
+      "verdict": "BLOCKED (no STUN reply)",
+      "ms": 3003
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp 136.53.210.148:443 (syncthing relay)",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "verdict": "OK (tunnel up)",
+      "ms": 464
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp 136.53.210.148:443 (syncthing relay)",
+      "route": "direct",
+      "verdict": "FAIL: TimeoutError: timed out",
+      "ms": 8008
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp 185.216.214.49:22067 (syncthing relay)",
+      "route": "proxy",
+      "connect": "HTTP/1.1 403 Forbidden",
+      "server": "squid/3.5.20",
+      "proxy_via": "1.1 Squid-Cache (squid/3.5.20)",
+      "squid_error": "ERR_ACCESS_DENIED 0",
+      "x_cache": "MISS from Squid-Cache",
+      "verdict": "BLOCKED",
+      "ms": 694
+    },
+    {
+      "group": "tcp-ports",
+      "test": "tcp 185.216.214.49:22067 (syncthing relay)",
+      "route": "direct",
+      "verdict": "FAIL: TimeoutError: timed out",
+      "ms": 8007
+    },
+    {
+      "group": "websocket",
+      "test": "wss://ws.postman-echo.com/raw idle-gaps",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Amazon, CN=Amazon RSA 2048 M01",
+      "http": "HTTP/1.1 101 Switching Protocols",
+      "verdict": "OK",
+      "idle": "dropped after 30s idle (last good gap 20s)",
+      "ms": 61779
+    },
+    {
+      "group": "websocket",
+      "test": "wss://echo.websocket.org/ idle-gaps",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YE2",
+      "http": "HTTP/1.1 101 Switching Protocols",
+      "verdict": "OK",
+      "idle": "survived every idle gap up to 120s",
+      "ms": 241740
+    },
+    {
+      "group": "websocket",
+      "test": "wss://ws.postman-echo.com/raw heartbeat-15s",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Amazon, CN=Amazon RSA 2048 M01",
+      "http": "HTTP/1.1 101 Switching Protocols",
+      "verdict": "OK",
+      "heartbeat": "alive for 300s with 15s heartbeats",
+      "ms": 306043
+    },
+    {
+      "group": "websocket",
+      "test": "wss://echo.websocket.org/ heartbeat-15s",
+      "route": "proxy",
+      "connect": "HTTP/1.1 200 Connection established",
+      "tls": "verified",
+      "issuer": "O=Let's Encrypt, CN=YE2",
+      "http": "HTTP/1.1 101 Switching Protocols",
+      "verdict": "OK",
+      "heartbeat": "alive for 300s with 15s heartbeats",
+      "ms": 304881
+    }
+  ],
+  "findings": [
+    "Proxy chain (Via header): 1.1 118.70.7.99 (Skyhigh Secure Web Gateway 12.2.15.52151), 1.1 Squid-Cache (squid/3.5.20)",
+    "No TLS interception detected: 12 distinct issuers across 29 sites.",
+    "Self-signed by design (not interception): https://discovery.syncthing.net/v2/.",
+    "TCP ports through proxy (besides the HTTPS suite): allowed ['8080', '8443', '443']; denied ['80', '22', '22000', '22067', '7844'].",
+    "HTTP/2 (ALPN h2) through proxy: 3/3 hosts.",
+    "WebSocket through proxy: wss://ws.postman-echo.com/raw OK; wss://echo.websocket.org/ OK; wss://ws.postman-echo.com/raw idle-gaps OK [dropped after 30s idle (last good gap 20s)]; wss://echo.websocket.org/ idle-gaps OK [survived every idle gap up to 120s]; wss://ws.postman-echo.com/raw heartbeat-15s OK [alive for 300s with 15s heartbeats]; wss://echo.websocket.org/ heartbeat-15s OK [alive for 300s with 15s heartbeats]",
+    "Direct TCP egress (bypassing proxy): NONE - all traffic must use the proxy.",
+    "UDP (direct): udp STUN stun.l.google.com:19302, stun.cloudflare.com:3478 -> BLOCKED (no STUN reply)",
+    "UDP (direct): udp STUN DERP-hkg 103.6.84.152:3478 -> BLOCKED (no STUN reply)",
+    "UDP (direct): udp STUN DERP-sin 172.237.72.43:3478 -> BLOCKED (no STUN reply)",
+    "UDP (direct): udp STUN DERP-tok 172.238.6.180:3478 -> BLOCKED (no STUN reply)"
+  ]
+}

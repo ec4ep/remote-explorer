@@ -1,0 +1,29 @@
+=== E1. shell, no proxy env, explicit --proxy
+02:05:11Z target wss://echo.websocket.org:443, proxy http://proxy.hcm.fpt.vn:80 [--proxy], tls webpki-roots, interval 10s, duration 22s
+02:05:11Z open: tunnel 47 ms, tls 98 ms (Some(TLSv1_3) Some(TLS13_AES_256_GCM_SHA384), cert sha256 bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a), websocket 477 ms (HTTP 101)
+02:05:11Z echo ok in 207 ms
+02:05:41Z session end after 30.7 s: duration reached
+02:05:41Z SUMMARY sessions=1 drops=0 pings=2 pongs=2 longest_session_s=30.7 rtt_ms_min_avg_max=208/208/209
+exit=0
+=== E2. CONNECT to port 80 -> expect 403
+02:05:41Z target wss://echo.websocket.org:80, proxy http://proxy.hcm.fpt.vn:80 [--proxy], tls webpki-roots, interval 20s, duration 3s
+02:05:41Z session end after 0.0 s: proxy refused CONNECT: HTTP/1.1 403 Forbidden X-Squid-Error: ERR_ACCESS_DENIED 0
+02:05:41Z SUMMARY sessions=1 drops=1 pings=0 pongs=0 longest_session_s=0.0 rtt_ms_min_avg_max=none
+exit=1
+=== E3. linger + proxy vars inside a transient systemd --user unit
+Linger=yes
+proxy vars: 0
+=== E4. systemd --user unit, explicit --proxy
+02:05:41Z target wss://echo.websocket.org:443, proxy http://proxy.hcm.fpt.vn:80 [--proxy], tls webpki-roots, interval 10s, duration 22s
+02:05:42Z open: tunnel 55 ms, tls 116 ms (Some(TLSv1_3) Some(TLS13_AES_256_GCM_SHA384), cert sha256 bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a), websocket 336 ms (HTTP 101)
+02:05:42Z echo ok in 207 ms
+02:06:12Z session end after 30.5 s: duration reached
+02:06:12Z SUMMARY sessions=1 drops=0 pings=2 pongs=2 longest_session_s=30.5 rtt_ms_min_avg_max=208/209/210
+exit=0
+=== E5. measure.py smoke, explicit --proxy
+2026-10-02T02:06:12Z target wss://echo.websocket.org, proxy http://proxy.hcm.fpt.vn:80, ping heartbeat every 20.0 s, duration 65.0 s
+2026-10-02T02:06:12Z open in 0.483 s, TLSv1.3 TLS_AES_256_GCM_SHA384, cert sha256 bf58f98515b8371caef016a2b0a96bde3be2bab13c00dd4bf7c0f12a7c98225a
+2026-10-02T02:06:13Z echo ok in 210 ms
+2026-10-02T02:07:19Z session end after 66.7 s: duration reached
+2026-10-02T02:07:19Z SUMMARY sessions=1 drops=0 pings=3 pongs=3 longest_session_s=66.7 rtt_ms_min_median_max=[209.6, 209.8, 210.0]
+exit=0

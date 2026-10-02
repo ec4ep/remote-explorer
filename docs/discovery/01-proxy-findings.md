@@ -48,7 +48,13 @@
 
 ## 4. Câu hỏi còn mở
 
-- [ ] Máy Ubuntu 26.04 thật có cùng proxy, không auth, cùng ACL port không?
+- [x] Máy Ubuntu 26.04 thật (`isc-B550M-AORUS-ELITE`, 172.30.41.27) có cùng proxy, không auth, cùng ACL port không? **Có** (đo 2026-10-02):
+  - Cùng chuỗi Squid 3.5.20 → Skyhigh 12.2, không có 407, CONNECT chỉ được tới 443/8080/8443, không có TLS interception (12 CA/29 site), h2 và WebSocket đi qua được.
+  - IP egress là `42.113.52.190`; host `test` ra bằng `.189`.
+  - Download đạt 53 Mbit/s.
+  - Proxy **không** nằm trong `/etc/environment` mà chỉ ở GNOME (manual), apt, docker và snapd.
+  - Đồng hồ máy chưa đồng bộ, lệch khoảng −55 s.
+  - Chi tiết: [03 mục 5](03-relay-spike.md).
 - [ ] CONNECT tới **IP Oracle** (443 và 8443) có qua được Skyhigh không? Có bị gắn category hay bị chặn sau vài ngày không?
 - [ ] Băng thông **upload** qua proxy là bao nhiêu? Có giới hạn kích thước body hoặc dung lượng/ngày không?
 - [ ] Tunnel có giới hạn thời gian sống tối đa không (giờ/ngày), kể cả khi có heartbeat? Cần test ≥24 giờ.

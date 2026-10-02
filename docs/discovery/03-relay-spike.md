@@ -3,6 +3,7 @@
 - **Ngày:** 2026-10-01
 - **Máy đo:** host `test` (Ubuntu 24.04.2, cùng mạng công ty). ⚠️ Chưa phải máy Ubuntu 26.04 thật.
 - **Trạng thái:** đang làm.
+  - Máy 26.04 thật: probe và spike **xong** (mục 5).
   - Client Rust qua proxy, kể cả dưới `systemd --user`: **xong** (mục 4).
   - Relay Oracle: chờ Q4 (home region) và VM.
 - **Code:** [`spikes/relay-echo/`](../../spikes/relay-echo/) và [`spikes/rust-proxy-ws/`](../../spikes/rust-proxy-ws/). Đây là code bỏ đi sau Phase 1, chỉ kết luận ở file này được giữ lại.
@@ -111,34 +112,54 @@ Phiên bản lấy từ `Cargo.lock`: tokio 1.53.1, tokio-rustls 0.26.6, rustls 
 
 **Hệ quả cho ADR:** agent Ubuntu chạy dưới `systemd --user` sẽ có proxy từ `/etc/environment` một cách ngầm định. Vẫn phải giữ quy tắc proxy tường minh (CLAUDE.md, D6): agent đọc proxy từ file config của chính nó và log ra nguồn proxy đã dùng. Trên máy 26.04 cần kiểm tra lại symlink này.
 
-## 5. Câu hỏi còn mở
+## 5. Máy Ubuntu 26.04 thật (`isc-B550M-AORUS-ELITE`, 172.30.41.27)
 
-- [ ] Q1: probe trên máy 26.04 thật (chủ dự án chạy, lệnh đã gửi trong phiên).
-- [ ] Q4: home region Oracle.
+Agent truy cập máy bằng SSH từ host `test` với user `binh1`. Key riêng chỉ nhận kết nối từ `172.27.62.139` và có tùy chọn `restrict`. Chủ dự án đã xác minh host key `SHA256:MerJg4nU…` và yêu cầu giữ key này lại cho các dự án sau. Mọi file nằm trong `~/cpfs-spike/` (22 MB): không dùng sudo, không cài service.
+
+| Hạng mục | Kết quả |
+|---|---|
+| Hệ điều hành | Ubuntu 26.04.1 LTS, kernel 7.0.0, Python 3.14.4, glibc 2.43, uutils coreutils 0.8.0, sudo-rs 0.2.13. Shell đăng nhập là zsh |
+| Nơi cấu hình proxy | `/etc/environment` chỉ có `PATH`. Proxy nằm ở GNOME (`mode 'manual'`, `proxy.hcm.fpt.vn:80`), apt, `docker.service.d` và `snapd.service.d`. Shell qua SSH **không có** biến proxy nào |
+| `systemd --user` | Symlink `99-environment.conf -> /etc/environment` vẫn có, nhưng file đó không chứa proxy, nên unit `--user` có **0 biến proxy**. `binh1` đã bật Linger |
+| Đồng hồ (R11) | `System clock synchronized: no`, NTP inactive, máy không có `chronyc`. Đồng hồ **chậm ~55 s**: −54.7 s so với host `test` (đã đồng bộ), và cùng mức so với header `Date` của Cloudflare qua proxy |
+| Probe `--long --proxy …` | Khớp host `test`. Riêng IP egress là **`42.113.52.190`**, download **53 Mbit/s**. Heartbeat 15 s sống đủ 300 s trên cả 2 echo server. Số liệu thô: `proxy-probe-isc-B550M-AORUS-ELITE-20261002.{txt,json}` |
+| Client Rust, shell, `--proxy` | 2/2 pong, CONNECT 47 ms, TLS 98 ms, RTT ~208 ms |
+| Client Rust, cổng 80 | `403 Forbidden X-Squid-Error: ERR_ACCESS_DENIED 0` |
+| Client Rust dưới `systemd-run --user`, `--proxy` | 2/2 pong |
+| `measure.py`, `--proxy` | 3/3 pong, RTT ~210 ms |
+
+Log của các lần chạy: `spike-runs-ubuntu2604-20261002.txt`. Giờ trong file này là giờ của máy 26.04, tức chậm ~55 s.
+
+**Hệ quả:**
+- Trên máy thật, agent **chỉ chạy được nếu cấu hình proxy tường minh**: env không có, và `/etc/environment` cũng không có.
+- Security list của relay phải cho phép cả `42.113.52.189` lẫn `42.113.52.190`.
+- R11 đã thấy trên máy thật: thiết kế không được dựa vào đồng hồ, đúng như ADR-003 dự kiến.
+- Việc bật NTP/NTS trên máy công ty là chuyện của chủ dự án hoặc IT, không thuộc phạm vi dự án.
+
+## 6. Câu hỏi còn mở
+
+- [x] Q1: probe trên máy 26.04 thật (mục 5).
+- [x] Q4: Singapore (DECISIONS D12).
 - [ ] CONNECT tới IP Oracle trên 443/8443 có qua được Skyhigh không, và có bị chặn sau vài ngày không.
 - [ ] Giới hạn ~10 phút mỗi kết nối (mục 2.2) do echo server hay do proxy? Phân định bằng soak ≥30 phút tới relay Oracle, lý tưởng là 24 giờ. Nếu do proxy thì đề xuất rủi ro mới **R12**, chờ chủ dự án xác nhận rồi mới chép vào DECISIONS.
 - [ ] Q2: upload qua proxy (chờ đồng ý).
 - [x] Nơi build Rust: host `test` (mục 4).
 
-### Session note — 2026-10-01 18:45 (UTC+7) — Phase 1
+### Session note — 2026-10-02 09:15 (UTC+7) — Phase 1
 - Phạm vi và quyết định trong phiên: P1.1.
-  - `git init` và commit local. Không push lên git công ty; sau này dùng GitHub cá nhân (DECISIONS **D11**).
-  - Agent làm trên host `test`, chủ dự án chạy probe và spike trên máy 26.04.
-  - Build Rust ngay trên host `test` (chủ dự án chọn).
-- Task đã xong: tài liệu gốc `8d25f4b`, D11 `79368b9`, relay-echo + cloud-init `b481886`, client Rust `06cdcd4`, heartbeat text `ec48060`. Client Rust đã chạy qua proxy và dưới `systemd --user` (mục 4).
-- Task kế tiếp:
-  1. Khi có VM: đo relay Oracle theo mục 3.2, cả bằng `measure.py` lẫn `rust-proxy-ws --pin-sha256`. Soak ≥30 phút để phân định giới hạn 10 phút.
-  2. Chạy lại client Rust dưới `systemd --user` trên máy 26.04.
-- File thay đổi và working tree: `01-proxy-findings.md` (mục 1: unit `systemd --user` có thấy `/etc/environment`) và file này. Số liệu thô của 2 soak đã commit. Cloud-init thật nằm **ngoài repo** ở `/root/.local/state/relay-echo-spike/`, chứa private key tạm.
-- Verify đã chạy:
-  - `measure.py`: 5 ca cục bộ (mục 2.1) và smoke qua proxy, đều đúng kỳ vọng.
-  - `rust-proxy-ws`: các ca R1–R7 và S1–S4 (mục 4), đều đúng kỳ vọng.
-  - `cargo fmt --check` và `cargo clippy --all-targets -- -D warnings` sạch.
-  - `make_cloud_init.sh`: YAML hợp lệ, file nhúng giống hệt bản gốc.
+  - DECISIONS **D11** (remote là GitHub cá nhân) và **D12** (home region Singapore).
+  - Build Rust trên host `test`.
+  - Agent SSH vào máy 26.04 (`cpfs-ubuntu2604` trong `~/.ssh/config` của root@test). Chủ dự án yêu cầu **giữ** key này.
+- Task đã xong:
+  - Spike relay-echo, client Rust, heartbeat text, 2 soak.
+  - Probe và spike trên máy 26.04.
+  - Commit gần nhất: xem `git log`.
+- Task kế tiếp: chủ dự án đăng ký Oracle (Singapore), tải API key `~/.oci/cpfs_oci_api_key_public.pem` lên (fingerprint `a3:da:6b:09:…:45:f2`) và gửi user/tenancy OCID. Sau đó agent cài OCI CLI và dựng VM theo kế hoạch ở mục 3.2, **sau khi chủ dự án trả lời "duyệt"**. Rồi đo soak ≥30 phút từ cả 2 máy.
+- File thay đổi và working tree: `01-proxy-findings.md`, file này và số liệu thô của máy 26.04. Cloud-init nằm ngoài repo ở `/root/.local/state/relay-echo-spike/`.
+- Verify đã chạy: probe `--long` trên 26.04, các ca E1–E5 (mục 5), cùng các ca R1–R7, S1–S4 và 2 soak trên host `test`.
 - Câu hỏi, rủi ro và phê duyệt đang chờ:
-  - Q4: hỏi lại bằng 2 phương án (Singapore `ap-singapore-1`, hoặc region mới quanh Singapore), vì không có region Việt Nam.
-  - Q1: probe trên máy thật.
-  - Q2: upload.
-  - R8–R11 chưa được xác nhận.
-  - Giới hạn ~10 phút mỗi kết nối, kể cả với heartbeat bằng text: chưa rõ do server hay do proxy (mục 2.2).
-  - Commit đang ký `danhdc4 <danhdc4@fpt.com>`.
+  - "Duyệt" kế hoạch dựng VM Oracle.
+  - Q2 (upload).
+  - R8–R11 chưa được xác nhận. R11 đã thấy trên máy thật (lệch −55 s).
+  - Giới hạn ~10 phút mỗi kết nối.
+  - Root trên host `test` dùng chung, nên các private key ở `~/.ssh` và `~/.oci` lộ với mọi admin của host này.
