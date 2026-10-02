@@ -1,0 +1,29 @@
+before: /tmp/.Trash-1005 absent
+before: /dev/shm/.Trash-1005 absent
+real home trash entries before: 0
+  trash dir /home/binh1/cpfs-spike/trash-xdg/Trash; trashinfo: [Trash Info] | Path=/home/binh1/cpfs-spike/trash-home/t1/a.txt | DeletionDate=2026-10-02T10:56:00 | 
+PASS T1 home mount -> home trash, restore
+  trash dir /tmp/.Trash-1005; trashinfo: [Trash Info] | Path=/tmp/cpfs-trash-test/t2/b.txt | DeletionDate=2026-10-02T10:56:00 | 
+PASS T2.0 other mount /tmp -> $topdir/.Trash-$uid, restore
+  trash dir /dev/shm/.Trash-1005; trashinfo: [Trash Info] | Path=/dev/shm/cpfs-trash-test/t2/b.txt | DeletionDate=2026-10-02T10:56:00 | 
+PASS T2.1 other mount /dev/shm -> $topdir/.Trash-$uid, restore
+PASS T3 directory with files
+  trash ids: /home/binh1/cpfs-spike/trash-xdg/Trash/info/same.txt.trashinfo / /home/binh1/cpfs-spike/trash-xdg/Trash/info/same.txt.2.trashinfo
+PASS T4 same name from two folders -> distinct trash names, each restored to its origin
+PASS T5 restore onto an occupied path -> RestoreCollision, nothing overwritten
+FAIL T6 Vietnamese NFD name, spaces, 255-byte name: đđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđ.txt: Error during a `trash` operation: FileSystem { path: "/home/binh1/cpfs-spike/trash-xdg/Trash/info/đđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđđ.txt.trashinfo", source: Os { code: 36, kind: InvalidFilename, message: "File name too long" } }
+PASS T7 symlink -> the link is trashed, the target stays
+PASS T8 interop: file trashed by `gio trash` is listed and restored by the crate
+cleanup: 0 leftover trash item(s)
+SOME FAILED
+exit=1
+real home trash entries after: 0
+after: /tmp/.Trash-1005 -> 0 entries
+after: /dev/shm/.Trash-1005 -> 0 entries
+=== T6b: how does gio trash handle a 254-byte name? (isolated XDG_DATA_HOME, dummy file)
+gio trash: ok
+files left in source dir: 0
+238 bytes: �đđđđđđđđđđđđđđđđđđđ�...
+248 bytes: �đđđđđđđđđđđđđđđđđđđ�...
+Path=/home/binh1/cpfs-spike/t6b/%C4%91%C4%91%C4%91%C4%91%C4%91%C4%91%C4%91%C4%91
+removed the empty .Trash-1005 dirs created by the test
