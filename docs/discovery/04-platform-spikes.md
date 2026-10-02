@@ -99,7 +99,7 @@ Mỗi sự kiện được ghi một dòng JSON vào `files/probe.log`, kèm Doz
 
 **Còn chờ:**
 - (a)(b) đo chạy nền khi **rút cáp**: lượt A với cài đặt mặc định, lượt B sau khi bật Allow background activity, Unrestricted và auto-launch.
-- Chủ dự án nhìn xem file `trash-dialog.txt` (đang bị trash) có trong "Recently deleted" của ColorOS không.
+- ~~Chủ dự án nhìn xem file `trash-dialog.txt` có trong "Recently deleted" của ColorOS không.~~ **Kết quả ngày 2026-10-02:** "My Files không có Recently deleted, xóa file là xóa vĩnh viễn". File đặt `IS_TRASHED=1` nên **không hiện ở đâu trong giao diện hệ thống**, chỉ app của mình liệt kê và khôi phục được. Như vậy trên máy này không có thùng rác hệ thống mà người dùng nhìn thấy cho file không phải media. Phương án (A) MediaStore ẩn hay (B) thùng rác do app quản lý: chờ chủ dự án chốt (D4/R7).
 - Thử lại (e3) khi máy lên bản vá 2026-09.
 
 ## 3. Windows 11: chưa chạy

@@ -1,0 +1,85 @@
+# Capability Map — cross-platform-file-sharing
+
+> **Trạng thái: BẢN NHÁP, chờ chủ dự án duyệt ở cổng G1.3.** Chưa viết spec module nào.
+> Lập ngày 2026-10-02, ở bước P1.3. Dựa trên DECISIONS (D1–D13, A1–A6, R1–R7) và báo cáo discovery 01–05.
+> Module id dùng kebab-case, **chốt một lần và không đổi tên** trong suốt dự án. Spec module sẽ đặt tên theo id, dạng `SPEC-<id>.md`.
+
+## 1. So với danh sách gợi ý ở HANDOFF
+
+| Gợi ý | Đề xuất | Lý do |
+|---|---|---|
+| `relay` | **Bỏ** | D13 thay relay bằng Google Drive. Nếu sau này cần relay lại, nó sẽ là một cách cài đặt khác của `drive-channel` (cùng trait), không thành module mới |
+| `transport` | Đổi thành **`drive-channel`** | Kênh truyền giờ là Google Drive API qua proxy (D13, `05-drive-channel.md`), không còn là WSS |
+| `identity-pairing` | **`identity-crypto`** | Gộp thêm phần mã hóa đầu-cuối (A1). Pairing và mã hóa dùng chung khóa thiết bị. Tách riêng thì sinh phụ thuộc hai chiều |
+| (chưa có) | Thêm **`core-types`** | Kiểu dữ liệu dùng chung, đồng hồ giả lập cho test tất định, log đã che dữ liệu nhạy cảm (CLAUDE.md: log mức info không có tên hay nội dung file) |
+| (chưa có) | Thêm **`path-model`** | Chuẩn hóa và kiểm tra tên file đa nền tảng. Spike đã cho thấy đây là chỗ dễ mất dữ liệu nhất: Android gộp casefold và NFC/NFD, đổi tên chỉ khác hoa/thường bị bỏ qua, `ENAMETOOLONG` trên Ubuntu, tên dành riêng và ADS trên Windows |
+| `index` | Giữ | |
+| (chưa có) | Thêm **`scanner`** | Phát hiện thay đổi (quét định kỳ cộng gợi ý từ watcher) là logic chung. Phần gọi API watcher của từng hệ điều hành nằm ở `platform-adapters` |
+| `sync-engine` | Giữ, **chỉ chứa logic thuần, không IO** | Để test tất định và property-based (I1–I5) |
+| `transfer` | Giữ | |
+| `browse` | Giữ | |
+| `platform-adapters` | Giữ | |
+| (chưa có) | Thêm **`core-runtime`** | Vòng điều phối dùng chung cho desktop và Android. Không có module này thì logic điều phối bị viết hai lần |
+| `agent-desktop` | Giữ | Host chạy trên Ubuntu/Windows kèm Web UI |
+| (chưa có) | Thêm **`core-ffi`** | Lớp UniFFI mỏng, để `core-runtime` không bị gắn với UniFFI |
+| `android-app` | Giữ | |
+| (chưa có) | Thêm **`sim-harness`** (chỉ dùng trong test) | Mô phỏng 3 thiết bị với đồng hồ, mạng và filesystem giả, như HANDOFF mục 5.2 yêu cầu. Không có code sản phẩm nào phụ thuộc vào nó |
+
+## 2. Bảng module
+
+| Module id | Trách nhiệm | Phụ thuộc | Truy về |
+|---|---|---|---|
+| `core-types` | ID thiết bị, sync item, phiên bản; kiểu lỗi chung; trait `Clock`; tiện ích log che dữ liệu (path chỉ hiện dạng hash) | — | CLAUDE.md (log), HANDOFF 5.2 (mô phỏng tất định) |
+| `path-model` | Khóa path chuẩn **NFC + casefold** dùng chung cho 3 máy; kiểm tra tên theo nền tảng đích (ký tự cấm, tên dành riêng, dấu chấm/dấu cách cuối tên, `:` sinh ADS, giới hạn 255 byte, path dài); sinh tên file conflict hợp lệ trên cả 3 hệ file; danh sách ignore mặc định. Hàm thuần | `core-types` | D3 (tên conflict), D4 (rename/move), B6, `04` mục 1 và 2.1 |
+| `identity-crypto` | Khóa thiết bị; pairing; danh sách thiết bị tin cậy; thu hồi thiết bị; **mã hóa đầu-cuối nội dung, tên file và metadata** bằng thư viện đã được kiểm định (chọn ở ADR-005) | `core-types` | A1, D5', Q7, "chỉ một người dùng" |
+| `drive-channel` | Client Google Drive: OAuth theo từng nền tảng (device flow, loopback, Android); lưu token; **proxy tường minh**; thao tác object trong thư mục của app; polling `changes.list`; resumable upload (chunk 256 KiB, hết hạn sau 1 tuần); backoff khi 403/429. Chỉ nhìn thấy dữ liệu đã mã hóa | `core-types` | D13, D6, `05`, R12–R14 (đề xuất) |
+| `index` | State cục bộ của mỗi máy: các mục theo khóa path, file-id, size/mtime/hash, version vector, tombstone, cấu hình sync item, nhật ký thay đổi, xuất snapshot phục vụ browse | `core-types`, `path-model` | D3 (lịch sử phiên bản), D4 (tombstone), D9, ADR-008 |
+| `platform-adapters` | Cách cài đặt cho từng hệ điều hành: thùng rác (freedesktop / Recycle Bin / MediaStore hoặc thùng rác do app quản lý), ghi an toàn (file tạm + rename, `ReplaceFile` + retry), watcher (inotify / ReadDirectoryChangesW / FileObserver), file identity, path dài, **lớp chặn thao tác path ngoài root** | `core-types`, `path-model` | D4, R7, B1–B5, CLAUDE.md (thao tác path có giới hạn), `04` |
+| `scanner` | Phát hiện thay đổi cục bộ: quét định kỳ, watcher chỉ là gợi ý, quét lại khi overflow, chỉ hash khi file đã ổn định → sinh sự kiện thay đổi so với `index` | `index`, `platform-adapters`, `path-model` | A3, B6 |
+| `sync-engine` | **Logic thuần, tất định:** phát hiện xung đột thật bằng version vector (D3); ưu tiên Ubuntu > Windows > Android; tạo bản conflict; lan truyền xóa thành hành động trash (D4); "xóa hẳn" chỉ khi có xác nhận (I5); nhận diện rename/move; luật "chỉ file chưa từng thấy mới là thiếu"; vai trò trọng tài trên Ubuntu (D5'); tạm dừng khi hub offline (A4). Đầu ra là một kế hoạch hành động, không tự làm IO | `core-types`, `path-model`, `index` (chỉ dùng kiểu dữ liệu) | D3, D4, D5', A4, I1–I5 |
+| `transfer` | Thực thi kế hoạch: chia chunk, hash, mã hóa, upload/download resume được qua `drive-channel`; giới hạn băng thông và **hàng đợi ưu tiên** (tài liệu đi trước Music); ghi nguyên tử xuống đĩa qua `platform-adapters`; dọn blob trên Drive khi mọi máy đích đã nhận | `drive-channel`, `identity-crypto`, `platform-adapters`, `index` | D8, D13, A1 |
+| `browse` | Mỗi máy **tự cấu hình** root được phép browse; đẩy snapshot cây (đã mã hóa) lên Drive; xử lý yêu cầu tải lẻ (xếp hàng); tạo sync item từ cây. **Không** ghi, xóa hay đổi tên từ xa | `index`, `transfer`, `drive-channel`, `identity-crypto`, `path-model` | D9, Q8 (chờ chốt) |
+| `core-runtime` | Vòng điều phối: scanner → sync-engine → transfer; lịch chạy theo nền tảng (vòng lặp liên tục trên desktop, các lượt chạy có giới hạn trên Android); chọn vai trò hub; mô hình cấu hình (sync item, root, proxy tường minh); health và metric | tất cả module lõi ở trên | D5', A3, A4, CLAUDE.md (proxy tường minh) |
+| `agent-desktop` | Host trên Ubuntu (`systemd --user` + linger) và Windows (process của user lúc logon); file cấu hình; Web UI chỉ bind `127.0.0.1` (trạng thái, conflict, thùng rác, browse, pairing, đăng nhập OAuth loopback) | `core-runtime` | A2, D6, B4, B5, `03` mục 4 và 5 |
+| `core-ffi` | Lớp UniFFI bọc `core-runtime` cho Kotlin | `core-runtime` | D10, `04` mục 2.1 (UniFFI chạy trên máy thật) |
+| `android-app` | App Kotlin/Compose: WorkManager periodic, UIDT "Sync ngay", FGS ngắn (**không** có service thường trú); hướng dẫn cấp All files access và chỉnh cài đặt ColorOS; OAuth trên Android; hiển thị "lần sync cuối"; xử lý window insets | `core-ffi` | D10, A2, A3, A6, B1–B3, R8, `04` mục 2 |
+| `sim-harness` | *(chỉ dùng trong test)* Mô phỏng 3 thiết bị với clock, network và FS giả; sinh chuỗi thao tác ngẫu nhiên; kiểm các bất biến I1–I5 | `sync-engine`, `index`, `path-model`, cùng bản giả của `drive-channel` và `platform-adapters` | HANDOFF 5.2 |
+
+## 3. Đồ thị phụ thuộc (chỉ một chiều, không có vòng)
+
+```
+core-types ─┬─► path-model ─┬─► index ─────────────┬─► sync-engine ──┐
+            │               ├─► platform-adapters ─┼─► scanner ──────┤
+            ├─► identity-crypto ───────────────────┤                 ├─► core-runtime ─┬─► agent-desktop
+            └─► drive-channel ─────────────────────┴─► transfer ─────┤                 └─► core-ffi ─► android-app
+                                                        └─► browse ──┘
+sim-harness (chỉ test) ─► sync-engine, index, path-model, bản giả của drive-channel và platform-adapters
+```
+
+## 4. Thứ tự build (làm phần rủi ro trước, tôn trọng phụ thuộc)
+
+1. **`core-types` → `path-model`.** Hàm thuần, mọi module khác đều dùng. Các bẫy về tên file đã được spike đo sẵn.
+2. **`drive-channel`.** Rủi ro bên ngoài lớn nhất: OAuth, proxy, quota. Dùng làm walking skeleton Ubuntu ↔ Drive ↔ Windows.
+3. **`identity-crypto`.** Phải có trước khi đưa bất kỳ dữ liệu thật nào lên Drive (A1).
+4. **`index`** và **`platform-adapters`**, làm song song.
+5. **`sync-engine` + `sim-harness`.** Đây là lõi giá trị và cũng là chỗ có rủi ro mất dữ liệu, nên property test phải có sớm.
+6. **`scanner`** và **`transfer`**, làm song song.
+7. **`core-runtime` → `agent-desktop`**: Ubuntu trước, Windows sau.
+8. **`core-ffi` → `android-app`.**
+9. **`browse`.** Phụ thuộc nhiều module nhất, nhưng ít rủi ro mất dữ liệu nhất (chỉ đọc, D9).
+
+Phase 2 sẽ cắt lát dọc qua các module này theo bảng S0–S10 ở HANDOFF. Thứ tự ở đây chỉ là thứ tự phụ thuộc giữa các module.
+
+## 5. Không phải module
+
+- **Đóng gói, CI, runbook:** để cho S10 và Phase 5.
+- **Tài liệu ADR, PROTOCOL, threat model:** làm ở P1.5.
+
+## 6. Câu hỏi mở ảnh hưởng tới map (các mục đang chờ không làm đổi ranh giới module)
+
+| Câu hỏi | Ảnh hưởng |
+|---|---|
+| **Q8:** browse từ xa đọc snapshot, còn tải lẻ thì xếp hàng | Phạm vi của `browse` |
+| **Q3:** laptop Ubuntu có mang về nhà không | Cấu hình proxy trong `core-runtime` và `drive-channel`: cố định hay tự nhận biết mạng |
+| **D4/R7 trên Android:** MediaStore `IS_TRASHED` hay thùng rác do app quản lý (P1.2 chưa xong) | Phần bên trong của `platform-adapters` |
+| **ADR-005:** chọn thư viện mã hóa và cách pairing | Phần bên trong của `identity-crypto` |
