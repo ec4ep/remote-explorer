@@ -1,6 +1,6 @@
 # Capability Map — cross-platform-file-sharing
 
-> **Trạng thái: BẢN NHÁP, chờ chủ dự án duyệt ở cổng G1.3.** Chưa viết spec module nào.
+> **Trạng thái: ĐÃ DUYỆT (G1.3, 2026-10-02).** Từ giờ module id cố định. Chưa viết spec module nào; bước tiếp theo là P1.4.
 > Lập ngày 2026-10-02, ở bước P1.3. Dựa trên DECISIONS (D1–D13, A1–A6, R1–R7) và báo cáo discovery 01–05.
 > Module id dùng kebab-case, **chốt một lần và không đổi tên** trong suốt dự án. Spec module sẽ đặt tên theo id, dạng `SPEC-<id>.md`.
 
@@ -81,5 +81,5 @@ Phase 2 sẽ cắt lát dọc qua các module này theo bảng S0–S10 ở HAND
 |---|---|
 | **Q8:** browse từ xa đọc snapshot, còn tải lẻ thì xếp hàng | Phạm vi của `browse` |
 | **Q3:** laptop Ubuntu có mang về nhà không | Cấu hình proxy trong `core-runtime` và `drive-channel`: cố định hay tự nhận biết mạng |
-| **D4/R7 trên Android:** MediaStore `IS_TRASHED` hay thùng rác do app quản lý (P1.2 chưa xong) | Phần bên trong của `platform-adapters` |
+| ~~D4/R7 trên Android~~ → **D14: thùng rác do app quản lý.** Còn chờ Q6 (giữ bao nhiêu ngày) | Phần bên trong của `platform-adapters` |
 | **ADR-005:** chọn thư viện mã hóa và cách pairing | Phần bên trong của `identity-crypto` |

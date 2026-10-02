@@ -142,3 +142,33 @@ Agent nghiên cứu lấy nguyên văn các trang chính thức bằng curl qua 
 - Hiện nay sideload APK lên điện thoại OPPO vẫn chạy bình thường.
 - Trước đợt áp dụng toàn cầu năm 2027 cần: (1) chọn sớm một package name riêng, chưa từng dùng; (2) giữ khóa ký app thật an toàn, ngoài repo, có bản sao lưu; (3) chọn một trong ba cách: đăng ký tài khoản limited distribution miễn phí, cài và cập nhật qua `adb`, hoặc bật advanced flow.
 - Spike P1.2 cài bằng `adb`, nên không bị ảnh hưởng.
+
+### Session note — 2026-10-02 12:15 (UTC+7) — Phase 1
+- Phạm vi và quyết định trong phiên:
+  - P1.2: Ubuntu xong. Android đã chạy xong các phép thử khi app mở (c)–(f). Windows chưa chạy.
+  - P1.3: capability map **đã duyệt (G1.3)**.
+  - DECISIONS **D14**: thùng rác Android do app quản lý.
+- Task đã xong:
+  - Spike thùng rác Ubuntu (`8cb9f9d`).
+  - Probe Windows đã build (`ab59572`).
+  - Toolchain và app probe Android (`2c40ad0`, `df76c1a`).
+  - Capability map (`eb0e583`).
+- Task kế tiếp:
+  1. Q6 (thùng rác Android giữ bao nhiêu ngày), rồi Q8 (browse đọc snapshot).
+  2. Chủ dự án chạy lượt đo chạy nền A trên điện thoại (rút cáp ≥3–4 giờ), sau đó lượt B.
+  3. Chủ dự án chạy `windows-probe.exe` khi về nhà.
+  4. Đóng P1.2 và trình **G1.2**, gồm đề xuất cho Q8 và R8.
+  5. **P1.4** (spec từng module) khi chủ dự án ra lệnh. Nên mở phiên mới bằng P0, vì phiên này đã rất dài.
+- File thay đổi và working tree: đã commit hết.
+  - Trên máy 26.04: toolchain Android ở `~/Android/Sdk` và `~/cpfs-spike/`, Rust ở `~/.cargo`.
+  - Trên điện thoại: app `vn.cpfsspike.probe`, thư mục `CpfsSpike/` (dữ liệu giả, gồm một file `.trashed-…`), WorkManager periodic đang chạy.
+- Verify đã chạy:
+  - Các ca T1–T8 (Ubuntu).
+  - (c)–(f), UIDT, FGS ngắn, WorkManager trên CPH2743.
+  - `cargo fmt`/`clippy` sạch cho các crate spike.
+  - Build APK và EXE.
+- Câu hỏi, rủi ro và phê duyệt đang chờ:
+  - Q6, Q8, Q3.
+  - Xác nhận R8–R14.
+  - Thử lại (e3) khi máy lên bản vá 2026-09.
+  - Token Drive ở chế độ Testing hết hạn khoảng 2026-10-09.
