@@ -49,3 +49,7 @@ required-features = ["fake"]
 [[test]]
 name = "google_contract"
 required-features = ["fake"]
+
+[[test]]
+name = "upload"
+required-features = ["fake"]

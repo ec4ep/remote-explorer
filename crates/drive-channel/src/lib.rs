@@ -8,6 +8,7 @@ mod google;
 mod model;
 mod net;
 mod publish;
+mod upload;
 
 #[cfg(any(test, feature = "fake"))]
 pub use fake::{FakeDrive, Fault, Op};
@@ -25,6 +26,10 @@ pub use net::{
 };
 pub use publish::{PublishOutcome, publish_small};
 use std::future::Future;
+pub use upload::{
+    ChunkSizer, ChunkSource, MAX_BACKOFF, MAX_CHUNK, MIN_CHUNK, UploadState, UploadTarget,
+    Uploader, backoff,
+};
 
 /// Operations the sync core needs from Drive. Implemented by the Google REST client and by
 /// [`FakeDrive`]; both must pass the same contract suite (SPEC.md §6, SPEC-drive-channel).

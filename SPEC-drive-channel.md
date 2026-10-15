@@ -31,7 +31,8 @@ Chỉ khẳng định hành vi có trong docs Google (ADR-004 G1–G11, 05 §1) 
 
 - Cấu hình tường minh `NetConfig { proxy: Option<ProxyAddr>, profile }`. Hồ sơ Ubuntu bắt buộc có proxy, thiếu → lỗi cấu hình `NeedsUser`, không thử kết nối thẳng. Biến môi trường không được đọc.
 - `src/net/` là nơi duy nhất gọi `TcpStream::connect`, và chỉ tới địa chỉ proxy (khi có proxy). Request `CONNECT host:443`; proxy trả khác 2xx → `ProxyDenied`. Sau đó TLS rustls với root CA `webpki-roots`, SNI là host Google; lỗi chứng chỉ → `Tls` (`NeedsUser`), không bao giờ bỏ qua.
-- HTTP/1.1 keep-alive qua `hyper` client `conn`; kết nối được dùng lại và bị thay trước 5 phút tuổi. Timeout theo ADR-004 §1.
+- HTTP/1.1 keep-alive qua `hyper` client `conn`; kết nối được dùng lại và bị thay ở 270 s. Timeout request điều khiển 60 s; request mang dữ liệu `30 s + len / 256 KiB/s`, tối thiểu 60 s. Tốc độ sàn 256 KiB/s thay cho throughput đo được của ADR-004 §1, để một kết nối chậm nhưng vẫn chạy không bị cắt; kích thước chunk thì vẫn theo throughput đo được (DC6).
+- **DC6 Upload resumable:** chunk bắt đầu 1 MiB, theo EWMA throughput nhắm ~4 s/chunk, bội số 256 KiB, tối đa 16 MiB. Mỗi lần gọi tiếp một session đang có thì hỏi trạng thái trước; lỗi giữa chừng thì hỏi trạng thái một lần rồi trả lỗi cho caller backoff, nên mỗi lần ngắt gửi lại tối đa 1 chunk khi session còn sống (V9). Session hết hạn → mở lại từ byte 0 từ cùng file ciphertext. Backoff: `2^n s + jitter < 1 s`, trần 64 s (Google limits guide).
 - Log `info` chỉ có host, mã trạng thái, thời gian, kích thước; không có token, URI session hay nội dung.
 
 ## DC5. Client Google và lỗi

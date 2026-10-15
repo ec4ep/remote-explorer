@@ -35,6 +35,8 @@ pub enum DriveError {
     Config,
     Malformed,
     Limit,
+    /// Reading the local ciphertext file failed; the upload resumes later.
+    LocalIo,
 }
 
 impl Classify for DriveError {
@@ -48,7 +50,8 @@ impl Classify for DriveError {
             | Self::UploadSessionExpired
             | Self::Server
             | Self::Network
-            | Self::ProxyDenied => ErrorClass::Retryable,
+            | Self::ProxyDenied
+            | Self::LocalIo => ErrorClass::Retryable,
             Self::InvalidGrant
             | Self::StorageQuota
             | Self::ItemCreationLimit
@@ -85,6 +88,7 @@ impl Classify for DriveError {
             Self::Config => "drive.config",
             Self::Malformed => "drive.malformed",
             Self::Limit => "drive.limit",
+            Self::LocalIo => "drive.local_io",
         }
     }
 }
@@ -399,6 +403,7 @@ mod tests {
             Config,
             Malformed,
             Limit,
+            LocalIo,
         ];
         let codes: HashSet<_> = all.iter().map(Classify::code).collect();
         assert_eq!(codes.len(), all.len());
@@ -421,5 +426,6 @@ mod tests {
         assert_eq!(DailyLimit.class(), ErrorClass::Retryable);
         assert_eq!(ProxyDenied.class(), ErrorClass::Retryable);
         assert_eq!(NoAccess.class(), ErrorClass::Rejected);
+        assert_eq!(LocalIo.class(), ErrorClass::Retryable);
     }
 }

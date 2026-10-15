@@ -15,8 +15,15 @@ const API_ORIGIN: &str = "https://www.googleapis.com/";
 const FIELDS: &str = "id,name,parents,mimeType,size,md5Checksum,appProperties,trashed";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
-/// Fixed until D3c sizes chunks and timeouts from measured throughput (ADR-004 §1).
-const CHUNK_TIMEOUT: Duration = Duration::from_secs(300);
+/// Floor rate for transfer timeouts, well below the 25-48 Mbit/s measured through the proxy
+/// (05 §3), so a slow but working transfer is never cut (SPEC-drive-channel DC4).
+const MIN_RATE: u64 = 256 * 1024;
+
+/// `30 s + len / MIN_RATE`, at least 60 s.
+fn transfer_timeout(len: usize) -> Duration {
+    let secs = 30 + len as u64 / MIN_RATE;
+    Duration::from_secs(secs.max(60))
+}
 const MAX_JSON: usize = 1024 * 1024;
 /// Whole-object downloads are for control objects; blobs are read by `Range`.
 const MAX_WHOLE_DOWNLOAD: usize = MAX_SMALL_OBJECT;
@@ -282,7 +289,7 @@ impl<T: HttpTransport> GoogleDrive<T> {
             method: Method::Put,
             headers: vec![(CONTENT_RANGE, range)],
             body: chunk.to_vec(),
-            timeout: CHUNK_TIMEOUT,
+            timeout: transfer_timeout(chunk.len()),
             ..Call::get(Self::session_path(session)?)
         };
         progress(self.call(call).await?)
@@ -388,7 +395,7 @@ impl<T: HttpTransport> DriveChannel for GoogleDrive<T> {
             Some(range) => {
                 let len = range.end_inclusive() - range.start() + 1;
                 call.max_body = usize::try_from(len).map_err(|_| DriveError::Limit)?;
-                call.timeout = CHUNK_TIMEOUT;
+                call.timeout = transfer_timeout(call.max_body);
                 let value = format!("bytes={}-{}", range.start(), range.end_inclusive());
                 call.headers.push((
                     RANGE,
@@ -515,6 +522,13 @@ impl<T: HttpTransport> DriveChannel for GoogleDrive<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_timeouts_grow_with_size_from_a_one_minute_floor() {
+        assert_eq!(transfer_timeout(0), Duration::from_secs(60));
+        assert_eq!(transfer_timeout(16 * 1024 * 1024), Duration::from_secs(94));
+        assert_eq!(transfer_timeout(32 * 1024 * 1024), Duration::from_secs(158));
+    }
 
     #[test]
     fn percent_encoding_and_hex_are_strict() {

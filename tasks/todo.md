@@ -24,7 +24,7 @@
 - [x] D2b — `HttpClient` HTTP/1.1 keep-alive (hyper conn), thay kết nối ở 270 s, tối đa 4 idle/host, `Limited` body → `Malformed`, timeout cả exchange, path origin-form chặt; không retry tự động. 5 test + 2 unit; đối chứng 2/2; `task` qua.
 - [x] D3a — `TokenSource` (refresh qua `HttpTransport`, cache tới 60 s trước hạn, `invalidate` sau 401, header sensitive, secret `Zeroizing`), `classify_error` theo bảng DC5; 3 test kịch bản + 5 unit; đối chứng 2/2; `task` qua.
 - [x] D3b — `GoogleDrive` cài `DriveChannel` (generateIds, multipart, resumable 308, Range, changes, list `q`, 401 → refresh + 1 retry, session chỉ trên `www.googleapis.com`, tên lạ → `.foreign`). Contract suite chạy qua emulator REST (chỉ trả trường `fields` yêu cầu), cả trang 1 mục; test bắt lỗi `from_str_radix` nhận `+`. Đối chứng 3/3; `task` qua.
-- [ ] D3c — Resumable thích ứng chunk 1–16 MiB + backoff lũy thừa có jitter, trần 64 s.
+- [x] D3c — `Uploader` resumable (get trước khi mở session, đồng bộ offset khi tiếp tục và sau lỗi, mở lại 1 lần khi session hết hạn, chặn stall/offset vô lý, `LocalIo`), `ChunkSizer` EWMA 1–16 MiB bội 256 KiB, `backoff` 2ⁿ s + jitter trần 64 s, timeout theo kích thước (DC4/DC6). 15 test (gồm DriveChannel kịch bản cho stall, offset vô lý, session mất giữa chừng, mất phản hồi chunk cuối) + 2 unit; đối chứng 3/3; `task` qua.
 - [ ] K3 — Checkpoint Sprint 2: `tools/check.sh checkpoint`, review `security-auditor` cho drive-channel.
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.

@@ -20,13 +20,19 @@ pub enum PublishOutcome {
 }
 
 fn classify(found: ObjectMeta, new: &NewObject, bytes: &[u8]) -> PublishOutcome {
-    let md5: [u8; 16] = Md5::digest(bytes).into();
+    classify_digest(found, new, bytes.len() as u64, Md5::digest(bytes).into())
+}
+
+/// Same rules from size and MD5, for uploads whose bytes are not in memory.
+pub(crate) fn classify_digest(
+    found: ObjectMeta,
+    new: &NewObject,
+    size: u64,
+    md5: [u8; 16],
+) -> PublishOutcome {
     if found.trashed {
         PublishOutcome::IdBurned
-    } else if found.kind != ObjectKind::File
-        || found.size != bytes.len() as u64
-        || found.md5 != Some(md5)
-    {
+    } else if found.kind != ObjectKind::File || found.size != size || found.md5 != Some(md5) {
         PublishOutcome::Tampered(found)
     } else if found.parent != new.parent || found.name != new.name {
         PublishOutcome::Misplaced(found)
