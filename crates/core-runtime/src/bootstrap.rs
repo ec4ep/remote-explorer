@@ -15,6 +15,8 @@ use cpfs_identity_crypto::{
 use cpfs_transfer::{Keyring, keywrap_name};
 
 const TRUST: &str = "trust/";
+/// Listing pages read for trust lists at most: a depot cannot keep a device listing forever.
+const MAX_TRUST_PAGES: usize = 64;
 
 fn trust_name(n: u64) -> Result<ObjectName, RuntimeError> {
     Ok(ObjectName::parse(&format!("{TRUST}tl-{n}"))?)
@@ -52,7 +54,7 @@ pub async fn follow_trust<C: Channel>(channel: &C, fleet: &mut Fleet) -> Result<
     let prefix = Prefix::parse(TRUST)?;
     let mut numbers = Vec::new();
     let mut after = None;
-    loop {
+    for _ in 0..MAX_TRUST_PAGES {
         let page = channel.list(&prefix, after.as_ref()).await?;
         let Some(last) = page.last() else { break };
         after = Some(last.name.clone());

@@ -13,16 +13,17 @@ use cpfs_channel::{
     Connector, DepotClient, HttpClient,
     proto::{Signer, Verifier},
 };
-use cpfs_core_types::{Clock, DeviceId, DeviceKind};
+use cpfs_core_types::{Clock, DeviceId, DeviceKind, SyncItemId};
 use cpfs_identity_crypto::{
     EpochKey, Identity, Member as TrustMember, MemberStatus, PublicIdentity, Scope, TrustState,
 };
-use cpfs_index::Store;
+use cpfs_index::{MemberWrite, Store};
 use cpfs_path_model::Linux;
 use cpfs_platform_adapters::guarded_fs::GuardedRoot;
 use std::{
     fs::{self, OpenOptions},
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::Arc,
 };
@@ -32,34 +33,51 @@ pub const DEVICE_KEY: &str = "device.key";
 const EPOCH: u64 = 1;
 const TERM: u64 = 1;
 
+/// The state directory, private to this user (0700): it holds the device key and the index.
+fn private_dir(dir: &Path) -> Result<(), String> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("state_dir: {e}"))
+}
+
 /// Reads the device key, or creates it once (`create_new`: an existing file is never replaced).
+/// A key others can read, or a file a crash left incomplete, is refused with what to do.
 pub fn load_or_create_identity(dir: &Path) -> Result<Identity, String> {
-    fs::create_dir_all(dir).map_err(|e| format!("state_dir: {e}"))?;
+    private_dir(dir)?;
     let path = dir.join(DEVICE_KEY);
     match fs::File::open(&path) {
         Ok(mut file) => {
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
-                .map_err(|e| format!("{DEVICE_KEY}: {e}"))?;
-            let bytes: [u8; 64] = bytes
-                .try_into()
-                .map_err(|_| format!("{DEVICE_KEY}: not 64 bytes"))?;
-            let (signing, exchange) = bytes.split_at(32);
-            Ok(Identity::from_secrets(
-                signing.try_into().map_err(|_| DEVICE_KEY.to_owned())?,
-                exchange.try_into().map_err(|_| DEVICE_KEY.to_owned())?,
-            ))
+            let mode = file
+                .metadata()
+                .map_err(|e| format!("{DEVICE_KEY}: {e}"))?
+                .permissions()
+                .mode();
+            if mode & 0o077 != 0 {
+                return Err(format!(
+                    "{DEVICE_KEY}: readable by others (mode {:o}); chmod 600 it",
+                    mode & 0o777
+                ));
+            }
+            Identity::read_secrets(&mut file).map_err(|_| {
+                format!(
+                    "{DEVICE_KEY}: not a complete key (a crash while it was created?); \
+                     if this device was never admitted, remove it to create a new one"
+                )
+            })
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
             let identity = Identity::generate().map_err(|e| format!("key: {e}"))?;
             let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.write(true).create_new(true).mode(0o600);
             let mut file = options
                 .open(&path)
                 .map_err(|e| format!("{DEVICE_KEY}: {e}"))?;
             file.write_all(&*identity.export_secrets())
                 .and_then(|()| file.sync_all())
+                // The new name must survive a crash too.
+                .and_then(|()| fs::File::open(dir)?.sync_all())
                 .map_err(|e| format!("{DEVICE_KEY}: {e}"))?;
             Ok(identity)
         }
@@ -75,13 +93,23 @@ pub fn public_hex(public: &PublicIdentity) -> String {
 }
 
 fn copy(id: &Identity) -> Identity {
-    let secrets = id.export_secrets();
-    let (signing, exchange) = secrets.split_at(32);
-    let mut s = [0; 32];
-    let mut x = [0; 32];
-    s.copy_from_slice(signing);
-    x.copy_from_slice(exchange);
-    Identity::from_secrets(s, x)
+    id.duplicate()
+}
+
+/// Mark in the member's index holding the newest trust list this device applied: a restart
+/// starts from it, so the depot can never take the device back to an older list (review of
+/// R4/R5, H1).
+const TRUST_MARK: &str = "trust.list";
+
+fn save_trust(store: &mut Store, item: SyncItemId, fleet: &Fleet) -> Result<(), RuntimeError> {
+    store.commit_member(
+        item,
+        &MemberWrite {
+            marks: &[(TRUST_MARK, fleet.trust().signed_list())],
+            ..MemberWrite::default()
+        },
+    )?;
+    Ok(())
 }
 
 struct DeviceSigner(Identity);
@@ -168,18 +196,34 @@ impl Agent {
             return Err("root: the trust root is the Ubuntu machine (D5')".into());
         }
         let control = Self::client(&config, &connector, &identity, &clock);
-        let trust = if is_root {
+        let member_dir = config
+            .state_dir
+            .join(config.item.to_string())
+            .join("member");
+        private_dir(&member_dir)?;
+        let mut store = Store::open(&member_dir).map_err(|e| format!("index: {e}"))?;
+        let mut trust = if is_root {
             TrustState::for_root(&identity)
         } else {
             TrustState::for_public_root(config.root.clone())
         };
+        let saved = store
+            .load_member(config.item)
+            .map_err(|e| format!("index: {e}"))?;
+        if let Some(list) = saved.marks.get(TRUST_MARK) {
+            trust
+                .apply(list)
+                .map_err(|e| format!("saved trust list: {e}"))?;
+        }
         let mut fleet = Fleet::new(config.root.clone(), trust);
         fleet.set_hub(config.item, TERM, config.root.device_id());
         let failed = |what: &str, e: RuntimeError| format!("{what}: {e}");
         follow_trust(&control, &mut fleet)
             .await
             .map_err(|e| failed("trust lists", e))?;
-        if is_root && fleet.trust().version() == 0 {
+        // The very first start of the root: no list anywhere yet.
+        let first = is_root && fleet.trust().version() == 0;
+        if first {
             let me = TrustMember {
                 public: identity.public(),
                 kind: config.kind,
@@ -189,6 +233,20 @@ impl Agent {
                 .await
                 .map_err(|e| failed("first trust list", e))?;
         }
+        save_trust(&mut store, config.item, &fleet).map_err(|e| failed("index", e))?;
+        // The kind decides the network profile (D17): it must be the one the root admitted.
+        if let Some(admitted) = fleet
+            .trust()
+            .members()
+            .iter()
+            .find(|m| m.public == identity.public())
+            && admitted.kind != config.kind
+        {
+            return Err(format!(
+                "kind: this device was admitted as {}",
+                admitted.kind.label()
+            ));
+        }
         let have = fetch_item_key(&control, &identity, &mut fleet, config.item, EPOCH, TERM)
             .await
             .map_err(|e| failed("item key", e))?;
@@ -197,6 +255,11 @@ impl Agent {
                 return Err(
                     "item key: not wrapped for this device yet (admit it on the root)".into(),
                 );
+            }
+            // Only the first start may create the key: later, a missing wrap means the depot
+            // lost or hides it, and a second key would split the fleet (review of R4/R5, M1).
+            if !first {
+                return Err("item key: the root's own wrap is missing from the depot".into());
             }
             let key = EpochKey::generate(config.root.device_id(), Scope::Item(config.item), EPOCH)
                 .map_err(|e| format!("item key: {e}"))?;
@@ -212,10 +275,6 @@ impl Agent {
             .await
             .map_err(|e| failed("item key", e))?;
         }
-        let item_dir = config.state_dir.join(config.item.to_string());
-        let member_dir = item_dir.join("member");
-        fs::create_dir_all(&member_dir).map_err(|e| format!("state_dir: {e}"))?;
-        let store = Store::open(&member_dir).map_err(|e| format!("index: {e}"))?;
         let guarded = GuardedRoot::<Linux>::open(
             &config.item_root,
             std::slice::from_ref(&config.item_root),
@@ -255,6 +314,11 @@ impl Agent {
             agent.refresh_hub().await.map_err(|e| failed("hub", e))?;
         }
         Ok(agent)
+    }
+
+    /// The newest trust list this device applied.
+    pub fn trust_version(&self) -> u64 {
+        self.fleet.trust().version()
     }
 
     pub fn device(&self) -> PublicIdentity {
@@ -350,8 +414,10 @@ impl Agent {
                 .as_bytes()
                 .cmp(y.public.device_id().as_bytes())
         });
+        follow_trust(&self.control, &mut self.fleet).await?;
         let n =
             publish_trust_list(&self.control, &self.identity, &mut self.fleet, &members).await?;
+        save_trust(&mut self.store, self.config.item, &self.fleet)?;
         self.refresh_hub().await?;
         Ok(n)
     }
@@ -359,7 +425,10 @@ impl Agent {
     /// One round: follow the trust lists, sync the member, and on the root run the hub. Returns
     /// whether anything happened or is still waiting.
     pub async fn round(&mut self) -> Result<bool, RuntimeError> {
-        follow_trust(&self.control, &mut self.fleet).await?;
+        let before = self.fleet.trust().version();
+        if follow_trust(&self.control, &mut self.fleet).await? != before {
+            save_trust(&mut self.store, self.config.item, &self.fleet)?;
+        }
         if self.is_root() {
             self.refresh_hub().await?;
         }

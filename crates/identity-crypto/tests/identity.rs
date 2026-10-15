@@ -49,3 +49,16 @@ fn generated_identity_is_fallible_and_usable() {
             .is_ok()
     );
 }
+
+#[test]
+fn secrets_read_back_exactly_and_duplicates_are_the_same_identity() {
+    let id = Identity::generate().unwrap();
+    let secrets = id.export_secrets();
+    let read = Identity::read_secrets(&mut &secrets[..]).unwrap();
+    assert_eq!(read.public(), id.public());
+    assert_eq!(id.duplicate().public(), id.public());
+    assert_eq!(read.sign(b"m"), id.sign(b"m"));
+    for bad in [&secrets[..63], &[0; 65][..], &[][..]] {
+        assert!(Identity::read_secrets(&mut &bad[..]).is_err());
+    }
+}

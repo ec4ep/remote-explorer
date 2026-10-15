@@ -75,6 +75,35 @@ impl Identity {
     pub fn sign(&self, bytes: &[u8]) -> [u8; 64] {
         self.signing.sign(bytes).to_bytes()
     }
+    /// A second handle on the same keys (one per connection that signs); the copy passes only
+    /// through zeroized buffers.
+    pub fn duplicate(&self) -> Self {
+        let secrets = self.export_secrets();
+        Self::from_secret_bytes(&secrets)
+    }
+    /// The 64 bytes of `export_secrets` read back from `input` (exactly 64: anything shorter or
+    /// longer is `Malformed`), through zeroized buffers only.
+    pub fn read_secrets(input: &mut impl std::io::Read) -> Result<Self, CryptoError> {
+        let mut bytes = Zeroizing::new([0; 64]);
+        input
+            .read_exact(&mut *bytes)
+            .map_err(|_| CryptoError::Malformed)?;
+        let mut extra = [0; 1];
+        match input.read(&mut extra) {
+            Ok(0) => Ok(Self::from_secret_bytes(&bytes)),
+            _ => Err(CryptoError::Malformed),
+        }
+    }
+    fn from_secret_bytes(bytes: &Zeroizing<[u8; 64]>) -> Self {
+        let mut signing = Zeroizing::new([0; 32]);
+        let mut exchange = Zeroizing::new([0; 32]);
+        signing.copy_from_slice(&bytes[..32]);
+        exchange.copy_from_slice(&bytes[32..]);
+        Self {
+            signing: SigningKey::from_bytes(&signing),
+            exchange: StaticSecret::from(*exchange),
+        }
+    }
     /// Only for the encrypted platform credential store; never persist in index/config/logs.
     pub fn export_secrets(&self) -> Zeroizing<[u8; 64]> {
         let mut bytes = Zeroizing::new([0; 64]);
