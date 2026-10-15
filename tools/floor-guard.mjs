@@ -21,6 +21,8 @@
 //   default base: merge-base of `main` and HEAD; on main itself that is HEAD (uncommitted work only).
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+// A crash is "could not run" (exit 2), never "violations found" (Node's default exit 1).
+process.on('uncaughtException', (e) => { console.error('floor-guard: internal error: ' + (e?.message ?? e)); process.exit(2); });
 
 const argBase = (() => {
   const i = process.argv.indexOf('--base');
@@ -73,6 +75,8 @@ const untracked = untrackedList.split('\0').filter(Boolean).filter((f) => !ignor
 // Walk the diff. `---`/`+++` are headers only before a file's first hunk, so a removed line that
 // itself starts with "-- " is not mistaken for one. Hunk headers give line numbers for the report.
 const added = [], removed = [], deleted = [], created = [], touched = new Set();
+// A renamed file keeps its removed lines' numbers from the old path: base text is read from there.
+const renamedFrom = new Map();
 const pathOf = (s) => s.replace(/\t.*$/, '').replace(/^"(.*)"$/, '$1').replace(/^[ab]\//, '');
 let file = '', oldFile = '', inHeader = false, oldLine = 0, newLine = 0;
 for (const line of (tracked + '\n' + untracked).split('\n')) {
@@ -82,6 +86,7 @@ for (const line of (tracked + '\n' + untracked).split('\n')) {
     else if (line.startsWith('+++ ')) {
       const newFile = pathOf(line.slice(4));
       file = newFile === '/dev/null' ? oldFile : newFile;
+      if (oldFile !== '/dev/null' && newFile !== '/dev/null' && oldFile !== newFile) renamedFrom.set(newFile, oldFile);
       touched.add(file);
     }
     else if (line.startsWith('new file mode')) created.push(file);
@@ -204,7 +209,7 @@ const LOOSEN_ABS = /=\s*"allow"|"RUSTSEC-\d{4}-\d{4}"|^\s*ignore\s*=\s*\[\s*[^\]
 const texts = new Map();
 const linesOf = (f, fromBase) => {
   const k = (fromBase ? 'base:' : 'now:') + f;
-  if (!texts.has(k)) texts.set(k, ((fromBase ? atBase(f) : existsSync(f) ? readFileSync(f, 'utf8') : '') ?? '').split('\n'));
+  if (!texts.has(k)) texts.set(k, ((fromBase ? atBase(renamedFrom.get(f) ?? f) : existsSync(f) ? readFileSync(f, 'utf8') : '') ?? '').split('\n'));
   return texts.get(k);
 };
 for (const f of new Set([...added, ...removed].map((l) => l.file).filter(isLintConfig))) {
