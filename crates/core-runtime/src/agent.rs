@@ -115,6 +115,12 @@ const COUNTER_MARK: &str = "trust.k";
 /// HIGH-2).
 const EPOCH_MARK: &str = "item.epoch";
 
+/// Mark holding the latest wall-clock time this device has seen (Unix ms).
+const CLOCK_MARK: &str = "clock.max";
+/// How far the clock may go back (a correction) before the device stops: a clock set back by
+/// hand could otherwise keep an old trust head alive (review of R7a, LOW-5).
+const CLOCK_SLACK_MS: i64 = 10 * 60 * 1000;
+
 fn number_mark(bytes: Option<&Vec<u8>>) -> Result<Option<u64>, String> {
     bytes
         .map(|b| {
@@ -169,6 +175,15 @@ async fn newest_epoch(
     Ok(epoch)
 }
 
+/// The wall clock now, unless it is more than the slack behind the latest time seen.
+fn check_clock(clock: &dyn Clock, latest: i64) -> Result<i64, RuntimeError> {
+    let now = clock.wall().map_err(|_| RuntimeError::Clock)?.unix_ms();
+    if now.saturating_add(CLOCK_SLACK_MS) < latest {
+        return Err(RuntimeError::Clock);
+    }
+    Ok(now)
+}
+
 struct DeviceSigner(Identity);
 impl Signer for DeviceSigner {
     fn device(&self) -> DeviceId {
@@ -215,6 +230,8 @@ pub struct Agent {
     epoch: u64,
     /// On the root: when it last signed a trust head.
     head_at: Option<MonoTime>,
+    /// The latest wall-clock time seen, Unix ms (saved when it moves on by a minute).
+    clock_max: i64,
 }
 
 impl Agent {
@@ -299,6 +316,11 @@ impl Agent {
             }
         }
         let saved_epoch = number_mark(saved.marks.get(EPOCH_MARK))?;
+        let clock_max = number_mark(saved.marks.get(CLOCK_MARK))?
+            .and_then(|ms| i64::try_from(ms).ok())
+            .unwrap_or(i64::MIN);
+        check_clock(&*clock, clock_max)
+            .map_err(|e| format!("clock: {e}; check the date and time"))?;
         let mut fleet = Fleet::new(config.root.clone(), trust);
         fleet.set_hub(config.item, TERM, config.root.device_id());
         let failed = |what: &str, e: RuntimeError| format!("{what}: {e}");
@@ -428,7 +450,9 @@ impl Agent {
             hub_trust: 0,
             epoch,
             head_at: is_root.then_some(mono_now),
+            clock_max,
         };
+        agent.note_clock().map_err(|e| failed("clock", e))?;
         if agent.is_root() {
             agent.refresh_hub().await.map_err(|e| failed("hub", e))?;
         }
@@ -642,7 +666,25 @@ impl Agent {
 
     /// One round: follow the trust lists, sync the member, and on the root run the hub. Returns
     /// whether anything happened or is still waiting.
+    /// Keeps the latest wall-clock time seen; refuses a clock that went back.
+    fn note_clock(&mut self) -> Result<(), RuntimeError> {
+        let now = check_clock(&*self.clock, self.clock_max)?;
+        if now > self.clock_max.saturating_add(60_000) {
+            let bytes = u64::try_from(now).unwrap_or(0).to_be_bytes();
+            self.store.commit_member(
+                self.config.item,
+                &MemberWrite {
+                    marks: &[(CLOCK_MARK, &bytes)],
+                    ..MemberWrite::default()
+                },
+            )?;
+            self.clock_max = now;
+        }
+        Ok(())
+    }
+
     pub async fn round(&mut self) -> Result<bool, RuntimeError> {
+        self.note_clock()?;
         let before = (
             self.fleet.trust().version(),
             self.fleet.trust().max_head_counter(),

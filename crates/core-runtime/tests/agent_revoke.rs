@@ -342,3 +342,28 @@ async fn epochs_never_go_back_and_newcomers_read_the_past() {
         .unwrap();
     assert!(refused.contains("epoch 2"), "{refused}");
 }
+
+/// A clock set back (by hand, or by an unauthenticated time source) stops the device: it could
+/// otherwise keep an old trust head alive (review of R7a, LOW-5).
+#[tokio::test(flavor = "current_thread")]
+async fn a_clock_set_back_stops_the_device() {
+    let (mut f, _laptop) = three().await;
+    f.time.advance(Duration::from_secs(2 * 3600)).unwrap();
+    f.root.round().await.unwrap();
+    f.phone.round().await.unwrap();
+    drop(f.phone);
+    // Restarted with the clock two hours behind what it saw.
+    let refused = Agent::start_with(f.configs[1].clone(), route(f.port), clock())
+        .await
+        .err()
+        .unwrap();
+    assert!(refused.contains("clock"), "{refused}");
+    // A small correction is fine.
+    f.time.advance(Duration::from_secs(60)).unwrap();
+    let shared: Arc<dyn Clock> = f.time.clone();
+    assert!(
+        Agent::start_with(f.configs[1].clone(), route(f.port), shared)
+            .await
+            .is_ok()
+    );
+}
