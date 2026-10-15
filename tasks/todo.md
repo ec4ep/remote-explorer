@@ -37,6 +37,16 @@ Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task c
 
 ## Ghi chú phiên
 
+### Session note — 2026-10-15 (tiếp) — Sprint 2 đóng, Sprint 3 mở bằng lõi phân xử (D28, D29)
+
+- **Quyền mới:** chủ dự án cho phép commit local (D28); push vẫn chưa. Working tree cũ được tách thành 8 commit nguyên tử, mỗi commit có code được build/clippy/test trong worktree tạm; gitleaks sạch. `docs/references/Ticket System.html` không thuộc dự án, để ngoài.
+- **Sprint 2 xong:** D3b `GoogleDrive` REST + emulator (contract suite qua lớp REST), D3c `Uploader` resumable + backoff, checkpoint qua (C14 Android chưa kiểm). Review `security-auditor`: sửa 403 lạ → `Forbidden`, range/Content-Range, id/digest object vừa tạo, 308 vượt số đã gửi, `Debug` HttpResponse; thêm test biến môi trường proxy.
+- **Sprint 3 theo D29:** `cpfs-index` kiểu chuẩn + `Canonical::apply`/`verify` (property tìm 2 lỗi: thư mục còn con rời Live, vòng thư mục). `cpfs-sync-engine::arbitrate` theo ADR-003 §5. Mô hình thứ tự đến (Q9) tìm ra **lỗi ADR-003 §5.1** (xóa đồng thời lên entry đã xóa bị bỏ qua → file sống lại) và hai lỗi tạo đồng thời; đã sửa, sửa ADR-003, ghi hai ngoại lệ I4b.
+- **Verify:** mỗi commit `tools/check.sh task` qua (13–34 s); property 10000 ca cho index/engine; coverage dòng thay đổi 96%.
+- **Commit trong phiên:** `7c0d8f2`…`6fbf978` (tách), `7fe877a`, `f93f019`, `53ca1cf`, `2215b07`, `186c4b2`, `5eeb61c`.
+- **Tiếp theo:** E4c (ưu tiên nhóm gộp, mô hình nhiều vòng/thư mục lồng) hoặc chuyển sang lưu SQLite cho `index` (rusqlite bundled, ADR-008) và phía thành viên (lớp b, đối chiếu đĩa); sau đó `platform-adapters` (guarded FS, trash).
+- **Chờ chủ dự án:** như `tasks/pending-owner.md` (push/remote, Drive thật + 3 điểm emulator chưa kiểm, thiết bị, deploy).
+
 ### Session note — 2026-10-15 — Sprint 2: C4 đóng, drive-channel D1a xong (Claude Code tiếp quản từ Codex)
 
 - **Kiểm tiến độ:** HEAD vẫn `92f5f8e`, mọi thay đổi chưa commit như phiên trước. `cargo test` và `tools/check.sh task` qua trước khi sửa gì (25 s, 49/49 controls). C4 đã có sửa lỗi revoked/duplicate head ghi ở phiên trước.
