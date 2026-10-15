@@ -13,7 +13,7 @@ use crate::{
 };
 use cpfs_channel::{Channel, proto::ObjectName};
 use cpfs_core_types::{
-    CivilDateTime, Classify, Clock, DeviceId, DeviceKind, ErrorClass, SyncItemId,
+    CivilDateTime, Classify, Clock, DeviceId, DeviceKind, ErrorClass, MonoTime, SyncItemId,
 };
 use cpfs_index::{
     BlobId, Canonical, Content, EntryId, EntryKind, EntryState, Event, MemberWrite, Op, Proposal,
@@ -24,7 +24,10 @@ use cpfs_sync_engine::{
     AfterReject, ContentStep, Disk as Seen, NameStep, Observed, on_accept, on_reject, reconcile,
     unseen,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 fn random<const N: usize>() -> Result<[u8; N], RuntimeError> {
     let mut bytes = [0; N];
@@ -32,11 +35,17 @@ fn random<const N: usize>() -> Result<[u8; N], RuntimeError> {
     Ok(bytes)
 }
 
+/// How long a replaced file keeps the bases from before (ADR-003 §7, editors that hold the
+/// file in memory).
+pub const HOLD: Duration = Duration::from_secs(10 * 60);
+
 /// What one round needs besides the member itself.
 struct Round<'a> {
     fleet: &'a Fleet,
     clock: &'a dyn Clock,
     now: CivilDateTime,
+    /// When a hold set in this round ends.
+    held_until: MonoTime,
 }
 
 pub struct Member<C, D> {
@@ -61,6 +70,9 @@ pub struct Member<C, D> {
     seg_prev: [u8; 32],
     dirty: BTreeSet<EntryId>,
     progress: bool,
+    /// When the hold of each replaced entry ends (ADR-003 §7). Kept in memory: after a restart a
+    /// hold found in layer (b) runs again in full, which can only add a conflict copy.
+    held_until: BTreeMap<EntryId, MonoTime>,
     /// Directories whose content the last scan could not read.
     unknown: BTreeSet<FileId>,
     /// What needs the user (each once): rejected batches, holds, files sync cannot read or
@@ -91,6 +103,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
             hashes: BTreeMap::new(),
             staged: BTreeMap::new(),
             unknown: BTreeSet::new(),
+            held_until: BTreeMap::new(),
             seg_name: None,
             seg_prev: [0; 32],
             dirty: BTreeSet::new(),
@@ -183,9 +196,16 @@ impl<C: Channel, D: Disk> Member<C, D> {
             .wall()
             .and_then(|w| w.to_local_civil())
             .map_err(|_| RuntimeError::Clock)?;
-        let round = Round { fleet, clock, now };
+        let mono = clock.mono();
+        let round = Round {
+            fleet,
+            clock,
+            now,
+            held_until: mono.checked_add(HOLD).unwrap_or(mono),
+        };
         self.progress = false;
         self.dirty.clear();
+        self.release_holds(mono, round.held_until);
         self.refresh()?;
         let (events, done) = self.pull(&round).await?;
         let mut proposals = self.reconcile_all(&round).await?;
@@ -342,6 +362,29 @@ impl<C: Channel, D: Disk> Member<C, D> {
 
     /// A disk step that did not happen. Only a step that may succeed by itself later counts as
     /// progress; anything else is told to the user once and does not keep the member busy.
+    /// Ends the holds whose 10 minutes are over; a hold without a deadline (found after a
+    /// restart) gets a full one from now.
+    fn release_holds(&mut self, now: MonoTime, fresh: MonoTime) {
+        let held: Vec<EntryId> = self
+            .synced
+            .iter()
+            .filter(|(_, s)| s.held_base.is_some())
+            .map(|(e, _)| *e)
+            .collect();
+        for entry in held {
+            let until = *self.held_until.entry(entry).or_insert(fresh);
+            if now.since(until).is_some()
+                && let Some(s) = self.synced.get_mut(&entry)
+            {
+                s.held_base = None;
+                self.held_until.remove(&entry);
+                self.dirty.insert(entry);
+            }
+        }
+        self.held_until
+            .retain(|e, _| self.synced.get(e).is_some_and(|s| s.held_base.is_some()));
+    }
+
     fn note(&mut self, e: DiskError) {
         if e.class() == ErrorClass::Retryable {
             self.progress = true;
@@ -916,7 +959,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
                                 self.hashes
                                     .insert(new, (data.len() as u64, -1, content.sha256));
                                 self.map(new, entry);
-                                self.take_content(entry, state);
+                                // ADR-003 §7: an editor may still hold the old text; for 10
+                                // minutes a save from it is based on the version before.
+                                if let Some(s) = self.synced.get_mut(&entry) {
+                                    s.replaced(state);
+                                    self.dirty.insert(entry);
+                                }
+                                self.held_until.insert(entry, round.held_until);
                             }
                             // The user's version stays; reconcile proposes it next round.
                             Ok(None) => self.progress = true,

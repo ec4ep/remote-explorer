@@ -105,6 +105,8 @@ struct World {
     hub: Hub<MemoryChannel>,
     hub_store: Store,
     devices: Vec<Device>,
+    /// The clock every `settle` runs on; tests move it forward.
+    clock: FakeClock,
 }
 
 /// Test identities come from fixed secrets: each call gives the same identity again.
@@ -160,6 +162,7 @@ fn world() -> World {
         hub,
         hub_store,
         devices,
+        clock: clock(),
     }
 }
 
@@ -237,18 +240,18 @@ fn trashed(trash: &Path) -> Vec<String> {
 impl World {
     /// Rounds of every member and the hub until nothing moves; the number of rounds.
     async fn settle(&mut self) -> usize {
-        let clock = clock();
+        let clock = &self.clock;
         for round in 1..=30 {
             let mut busy = false;
             for d in &mut self.devices {
                 busy |= d
                     .member
-                    .sync(&mut d.store, &self.fleet, &clock)
+                    .sync(&mut d.store, &self.fleet, clock)
                     .await
                     .unwrap();
                 let hub = self
                     .hub
-                    .round(&mut self.hub_store, &self.fleet, &clock)
+                    .round(&mut self.hub_store, &self.fleet, clock)
                     .await
                     .unwrap();
                 busy |= hub.events > 0;
@@ -551,4 +554,34 @@ async fn an_unreadable_directory_is_not_a_delete() {
     w.settle().await;
     w.same();
     assert!(trashed(&w.devices[0].trash).is_empty());
+}
+
+/// ADR-003 §7: within 10 minutes of sync replacing a file, a save from an editor that still holds
+/// the old text conflicts instead of silently overwriting the newer version; after that, an edit
+/// is an ordinary follow-up.
+#[tokio::test(flavor = "current_thread")]
+async fn an_editor_saving_old_text_soon_after_a_replace_conflicts() {
+    let mut w = world();
+    put(&w.devices[0].root.join("a.txt"), "v1");
+    w.settle().await;
+    edit(&w.devices[1].root.join("a.txt"), "v2 from windows");
+    w.settle().await;
+    // The ubuntu editor still had "v1" open and saves its own change on top of it.
+    edit(&w.devices[0].root.join("a.txt"), "v1 + ubuntu edit");
+    w.settle().await;
+    w.same();
+    let mut versions: Vec<String> = w.tree(0).into_values().flatten().collect();
+    versions.sort();
+    assert_eq!(versions, ["v1 + ubuntu edit", "v2 from windows"]);
+    // Ten minutes later, an edit of what is on disk is a plain edit: no new conflict copy.
+    edit(&w.devices[1].root.join("a.txt"), "v3");
+    w.settle().await;
+    w.clock.advance(Duration::from_secs(11 * 60)).unwrap();
+    w.settle().await;
+    let before = w.tree(0).len();
+    edit(&w.devices[0].root.join("a.txt"), "v4");
+    w.settle().await;
+    w.same();
+    assert_eq!(w.tree(0).len(), before, "{:?}", w.tree(0));
+    assert_eq!(w.tree(1).get("a.txt"), Some(&Some("v4".to_owned())));
 }
