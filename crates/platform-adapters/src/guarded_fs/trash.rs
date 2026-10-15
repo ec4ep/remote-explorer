@@ -6,9 +6,9 @@
 //! caller always gets the handle to record (review of 2026-10-15). Moving into the trash is
 //! the one move that leaves the root, so it lives in the bounded path layer.
 use super::{
-    DIR_FLAGS, GuardError, GuardedRoot, Ident, Kind, MARKER, Meta, entry_meta, errno, mount_id,
-    open_child_dir,
-    write::{rename_flags, unlink_if_inode},
+    DIR_FLAGS, GuardError, GuardedRoot, Ident, Kind, MARKER, Meta, entry_meta, errno, meta,
+    mount_id, open_child_dir,
+    write::{Displaced, Held, rename_flags, unlink_if_inode},
 };
 use cpfs_core_types::CivilDateTime;
 use cpfs_path_model::{Name, Profile, ValidPath, truncate_name};
@@ -235,6 +235,22 @@ fn open_path_only(path: &Path) -> Result<OwnedFd, GuardError> {
 }
 
 /// An opened trash directory on the root's mount, re-checked before every use.
+/// What goes to the trash: `entry` in `dir`, known to the user as `leaf` at `path`.
+struct Source<'a, P: Profile> {
+    dir: &'a OwnedFd,
+    entry: &'a str,
+    leaf: &'a str,
+    path: &'a ValidPath<P>,
+    expect: Ident,
+}
+
+impl<P: Profile> Clone for Source<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<P: Profile> Copy for Source<'_, P> {}
+
 pub struct TrashBin {
     path: PathBuf,
     dir: OwnedFd,
@@ -408,6 +424,75 @@ impl<P: Profile> GuardedRoot<P> {
             Kind::Dir => self.check_subtree(open_child_dir(&dir, leaf)?)?,
             Kind::Symlink | Kind::Other => return Err(GuardError::NotAFile),
         }
+        let from = Source {
+            dir: &dir,
+            entry: leaf,
+            leaf,
+            path,
+            expect,
+        };
+        self.move_to_trash(bin, &from, deleted_at)
+    }
+
+    /// Moves a version this layer moved aside (the old file of a replace) into `bin` under the
+    /// name it had at `path`, with `path` as its recorded origin (ADR-007 §3): the user finds
+    /// it in the trash by its real name. It must still be the held inode and a file. On any
+    /// failure the handle comes back to be kept.
+    pub fn trash_displaced(
+        &self,
+        bin: &TrashBin,
+        displaced: Displaced,
+        path: &ValidPath<P>,
+        deleted_at: CivilDateTime,
+    ) -> Result<Trashed, Held> {
+        let checked = (|| {
+            self.guard()?;
+            bin.check()?;
+            let (dir, leaf) = self.walk(path)?;
+            if leaf != displaced.leaf
+                || meta(&fstat(&dir).map_err(errno)?).ident
+                    != meta(&fstat(&displaced.dir).map_err(errno)?).ident
+            {
+                return Err(GuardError::Raced);
+            }
+            let current =
+                entry_meta(&displaced.dir, &displaced.temp)?.ok_or(GuardError::NotFound)?;
+            if current.ident != displaced.held {
+                return Err(GuardError::Raced);
+            }
+            if current.kind != Kind::File {
+                return Err(GuardError::NotAFile);
+            }
+            Ok(())
+        })();
+        let result = checked.and_then(|()| {
+            let from = Source {
+                dir: &displaced.dir,
+                entry: &displaced.temp,
+                leaf: &displaced.leaf,
+                path,
+                expect: displaced.held,
+            };
+            self.move_to_trash(bin, &from, deleted_at)
+        });
+        result.map_err(|error| Held { error, displaced })
+    }
+
+    /// Moves `from.entry` to the trash under a name made from `from.leaf`, recording
+    /// `from.path`; the caller has checked the entry.
+    fn move_to_trash(
+        &self,
+        bin: &TrashBin,
+        from: &Source<'_, P>,
+        deleted_at: CivilDateTime,
+    ) -> Result<Trashed, GuardError> {
+        let Source {
+            dir,
+            entry,
+            leaf,
+            path,
+            expect,
+        } = *from;
         let original = self.path.join(path.as_str());
         let recorded = match &bin.relative_to {
             None => original.as_path(),
@@ -462,13 +547,13 @@ impl<P: Profile> GuardedRoot<P> {
                     return Err(error);
                 }
             };
-            match rename_flags(&dir, leaf, &bin.files, &name, RenameFlags::NOREPLACE) {
+            match rename_flags(dir, entry, &bin.files, &name, RenameFlags::NOREPLACE) {
                 Ok(()) => {
                     // The entry is in the trash: from here on nothing is reported as a
                     // failure, so the caller always records where it went.
                     let moved = stamp(&bin.files, &name).ok().flatten();
                     let durable = info_durable
-                        & sync(&dir).unwrap_or(false)
+                        & sync(dir).unwrap_or(false)
                         & sync(&bin.files).unwrap_or(false);
                     let (entry, entry_born, matched) = match moved {
                         Some(st) => (st.ident, st.born, st.ident == expect),

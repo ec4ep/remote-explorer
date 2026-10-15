@@ -122,10 +122,10 @@ impl fmt::Debug for Staged {
 /// name. This layer never deletes it.
 #[must_use = "a displaced version stays under a temp name until kept or rolled back"]
 pub struct Displaced {
-    dir: OwnedFd,
-    temp: String,
-    leaf: String,
-    held: Ident,
+    pub(super) dir: OwnedFd,
+    pub(super) temp: String,
+    pub(super) leaf: String,
+    pub(super) held: Ident,
     /// The staged inode now at the leaf, when this handle came from our own replace.
     ours: Option<Ident>,
     durable: bool,

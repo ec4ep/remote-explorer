@@ -114,6 +114,43 @@ fn a_file_goes_to_files_with_a_spec_conformant_trashinfo() {
     }
 }
 
+/// The old version of a replace goes to the trash under its real name and origin (ADR-007 §3),
+/// and only from the place it was displaced from; on failure the handle comes back.
+#[test]
+fn a_displaced_version_is_trashed_under_its_real_name() {
+    let s = setup();
+    let bin = s.bin();
+    s.root.create_dir(&vp("dir")).unwrap();
+    let expect = s.file("dir/a.txt", "one");
+    let staged = s.root.stage(&vp("dir/a.txt"), &mut &b"two"[..]).unwrap();
+    let displaced = s.root.commit_replace(staged, expect).unwrap();
+    let temp = displaced.temp_name().to_owned();
+    // Not where it was displaced from: refused, still held.
+    s.file("b.txt", "other");
+    let held = s
+        .root
+        .trash_displaced(&bin, displaced, &vp("b.txt"), at())
+        .unwrap_err();
+    assert_eq!(held.error, GuardError::Raced);
+    assert!(s.root_path.join("dir").join(&temp).exists());
+    let trashed = s
+        .root
+        .trash_displaced(&bin, held.displaced, &vp("dir/a.txt"), at())
+        .unwrap();
+    assert!(trashed.matched());
+    assert_eq!(trashed.name(), "a.txt");
+    assert_eq!(
+        fs::read_to_string(s.trash.join("files/a.txt")).unwrap(),
+        "one"
+    );
+    assert!(s.info("a.txt").contains("/dir/a.txt\n"));
+    assert!(!s.root_path.join("dir").join(&temp).exists());
+    assert_eq!(
+        fs::read_to_string(s.root_path.join("dir/a.txt")).unwrap(),
+        "two"
+    );
+}
+
 #[test]
 fn same_names_get_numbered_and_long_names_are_shortened() {
     let s = setup();
