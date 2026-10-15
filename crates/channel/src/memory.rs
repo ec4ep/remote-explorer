@@ -62,7 +62,12 @@ struct State {
     sessions: BTreeMap<SessionId, Session>,
     feed: Vec<Change>,
     next_session: u64,
-    faults: VecDeque<(DeviceId, Op, Fault)>,
+    /// Device, operation, matching operations still to let through, fault.
+    faults: VecDeque<(DeviceId, Op, usize, Fault)>,
+    /// Bytes returned by `get`, per device: shows what a resumed download did not fetch again.
+    served: BTreeMap<[u8; 32], u64>,
+    /// Bytes accepted by `put_chunk`, per device: shows what a resumed upload did not send again.
+    received: BTreeMap<[u8; 32], u64>,
 }
 
 /// The shared depot. `handle(device)` gives one device's view.
@@ -87,6 +92,8 @@ impl MemoryDepot {
             feed: Vec::new(),
             next_session: 0,
             faults: VecDeque::new(),
+            served: BTreeMap::new(),
+            received: BTreeMap::new(),
         })))
     }
     pub fn handle(&self, device: DeviceId) -> MemoryChannel {
@@ -97,7 +104,19 @@ impl MemoryDepot {
     }
     /// The next `op` by `device` fails this way, once.
     pub fn inject(&self, device: DeviceId, op: Op, fault: Fault) {
-        self.with(|s| s.faults.push_back((device, op, fault)));
+        self.inject_nth(device, op, 0, fault);
+    }
+    /// Like `inject`, after `skip` matching operations went through.
+    pub fn inject_nth(&self, device: DeviceId, op: Op, skip: usize, fault: Fault) {
+        self.with(|s| s.faults.push_back((device, op, skip, fault)));
+    }
+    /// Bytes `device` sent with `put_chunk` that were stored.
+    pub fn received(&self, device: DeviceId) -> u64 {
+        self.with(|s| s.received.get(device.as_bytes()).copied().unwrap_or(0))
+    }
+    /// Bytes `device` received from `get` so far.
+    pub fn served(&self, device: DeviceId) -> u64 {
+        self.with(|s| s.served.get(device.as_bytes()).copied().unwrap_or(0))
     }
     /// Bytes stored in published objects.
     pub fn stored_bytes(&self) -> u64 {
@@ -344,12 +363,18 @@ impl MemoryChannel {
     ) -> Result<T, ChannelError> {
         let device = self.device;
         self.depot.with(|state| {
-            let fault = state
+            let at = state
                 .faults
                 .iter()
-                .position(|(d, o, _)| *d == device && *o == op)
-                .and_then(|i| state.faults.remove(i))
-                .map(|(_, _, fault)| fault);
+                .position(|(d, o, _, _)| *d == device && *o == op);
+            let fault = match at {
+                Some(i) if state.faults[i].2 > 0 => {
+                    state.faults[i].2 -= 1;
+                    None
+                }
+                Some(i) => state.faults.remove(i).map(|(_, _, _, fault)| fault),
+                None => None,
+            };
             match fault {
                 Some(Fault::Before(error)) => Err(error),
                 Some(Fault::After(error)) => f(state, device).and(Err(error)),
@@ -383,7 +408,12 @@ impl Channel for MemoryChannel {
         offset: u64,
         chunk: &[u8],
     ) -> impl Future<Output = Result<u64, ChannelError>> + Send {
-        let result = self.run(Op::PutChunk, |s, d| s.put_chunk(d, session, offset, chunk));
+        let result = self.run(Op::PutChunk, |s, d| {
+            let before = s.sessions.get(&session).map_or(0, |x| x.data.len() as u64);
+            let after = s.put_chunk(d, session, offset, chunk)?;
+            *s.received.entry(*d.as_bytes()).or_insert(0) += after.saturating_sub(before);
+            Ok(after)
+        });
         async move { result }
     }
     fn upload_offset(
@@ -407,7 +437,11 @@ impl Channel for MemoryChannel {
         name: &ObjectName,
         range: Option<ByteRange>,
     ) -> impl Future<Output = Result<Fetched, ChannelError>> + Send {
-        let result = self.run(Op::Get, |s, _| s.get(name, range));
+        let result = self.run(Op::Get, |s, d| {
+            let fetched = s.get(name, range)?;
+            *s.served.entry(*d.as_bytes()).or_insert(0) += fetched.bytes.len() as u64;
+            Ok(fetched)
+        });
         async move { result }
     }
     fn list(

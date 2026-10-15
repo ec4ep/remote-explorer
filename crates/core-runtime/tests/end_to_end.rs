@@ -641,3 +641,58 @@ async fn large_files_stream_both_ways() {
         assert!(d.member.findings.is_empty(), "{:?}", d.member.findings);
     }
 }
+
+/// A large transfer cut in the middle goes on from where it stopped in the next round, both
+/// ways: about one copy of the blob crosses, not two.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cut_large_transfer_resumes_instead_of_starting_over() {
+    let mut w = world();
+    let devices = std::mem::take(&mut w.devices);
+    w.devices = devices
+        .into_iter()
+        .map(|d| Device {
+            member: d.member.with_inline_limit(1 << 20),
+            ..d
+        })
+        .collect();
+    let [a, b] = ids().map(|i| i.public().device_id());
+    let big = w.devices[0].root.join("big.bin");
+    sh(&[
+        "sh",
+        "-c",
+        &format!("head -c 3500000 /dev/urandom > '{}'", big.display()),
+    ]);
+    let cipher = cpfs_transfer::ciphertext_size(3_500_000);
+    let clock = clock();
+    // The upload stops after its first chunk.
+    w.depot
+        .inject_nth(a, Op::PutChunk, 1, Fault::Before(ChannelError::Network));
+    let d = &mut w.devices[0];
+    assert!(d.member.sync(&mut d.store, &w.fleet, &clock).await.is_err());
+    // The download stops after its first range (the segment is read first).
+    w.depot
+        .inject_nth(b, Op::Get, 2, Fault::Before(ChannelError::Network));
+    let d = &mut w.devices[0];
+    d.member.sync(&mut d.store, &w.fleet, &clock).await.unwrap();
+    w.hub
+        .round(&mut w.hub_store, &w.fleet, &clock)
+        .await
+        .unwrap();
+    let d = &mut w.devices[1];
+    assert!(d.member.sync(&mut d.store, &w.fleet, &clock).await.is_err());
+    w.settle().await;
+    assert_eq!(sha_file(&w.devices[1].root.join("big.bin")), sha_file(&big));
+    assert!(
+        w.depot.received(a) <= cipher + 64 * 1024,
+        "sent {} for {cipher}",
+        w.depot.received(a)
+    );
+    assert!(
+        w.depot.served(b) <= cipher + 64 * 1024,
+        "fetched {} for {cipher}",
+        w.depot.served(b)
+    );
+    for d in &w.devices {
+        assert!(leftovers(&d.root).is_empty(), "{:?}", leftovers(&d.root));
+    }
+}

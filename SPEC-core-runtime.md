@@ -27,7 +27,8 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 **R6 (đã có): file mọi cỡ.** File tới `MAX_INLINE` = 16 MiB đi qua bộ nhớ; lớn hơn đi qua file nháp của lớp path (GF9) ở thư mục gốc của root (tên `.cpfs-tmp-*`, 0600, scan bỏ qua):
 - gửi: đọc file theo luồng → mã hóa vào file nháp (kiểm hash bản rõ vừa đọc đúng bằng lúc quét, không thì bỏ, vòng sau quét lại) → băm ciphertext → upload resume từ file nháp → xóa file nháp;
 - nhận: tải theo Range vào file nháp ciphertext → giải mã và kiểm (AEAD từng đoạn, SHA-256 và size đã ký) vào file nháp bản rõ → xóa ciphertext → `create_file`/`replace` đọc từ bản rõ đã kiểm → xóa bản rõ. Không byte nào chưa kiểm được đặt vào chỗ;
-- hash khi quét và kiểm trước khi đưa vào thùng rác đều đọc theo luồng (`sha256_of`). `Member::with_inline_limit` hạ ngưỡng (test dùng 1 MiB). Giới hạn trên là của định dạng blob (16 TiB). Resume qua restart của một lần tải lớn chưa có (tải lại từ đầu).
+- hash khi quét và kiểm trước khi đưa vào thùng rác đều đọc theo luồng (`sha256_of`). `Member::with_inline_limit` hạ ngưỡng (test dùng 1 MiB). Giới hạn trên là của định dạng blob (16 TiB).
+- **Tiếp tục giữa các vòng:** một lần gửi lớn bị ngắt giữ file nháp đã mã hóa và phiên upload (theo file + hash đã quét), vòng sau gửi tiếp từ offset của depot; một lần tải bị ngắt giữ ciphertext đã tải (theo blob), vòng sau tải tiếp theo Range. Dữ liệu sai (lớp lỗi Rejected) thì bỏ và làm lại từ đầu. Phần dở dang không còn dùng được (file đã đổi, blob không còn được nhắc tới sau khi đã đọc segment) được xóa. Chỉ giữ trong RAM: restart tiến trình thì làm lại từ đầu (file nháp cũ còn lại được báo là leftover).
 
 **R3c (đã có): máy thành viên `Member` trên `Disk`.** Mỗi vòng: quét (hash file đổi size/mtime) → gắn lại định danh → đọc segment, áp event, xử lý kết quả đề xuất của mình → `reconcile` từng entry (cha trước con; xóa con trước cha) → đề xuất item mới → commit một transaction (event, state, lớp b, `file_ids` của entry đã đổi, outbox, mark segment) → gửi outbox.
 - **Cùng chỗ mà file-id mới là sửa** (ADR-003 §10 fix #10b, trình soạn thảo lưu qua file tạm rồi rename): chỗ lấy từ lớp (b) nên đúng cả sau restart.
@@ -77,7 +78,7 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 
 `tests/agent.rs`: hai agent từ file cấu hình với depot thật trên loopback: máy chưa được kết nạp bị từ chối, máy gốc `admit` bằng khóa công khai, máy mới vào được, hai bên đồng bộ (tên tiếng Việt), không còn đề xuất treo; máy không phải gốc không `admit` được; máy gốc cấu hình sai loại không khởi động; máy gốc khởi động lại lấy lại khóa item và không còn việc gì.
 
-`tests/end_to_end.rs` thêm: file trên ngưỡng (ngưỡng 1 MiB, file vài MiB ngẫu nhiên) gửi, nhận và thay theo đường file nháp, đến đúng từng byte, bản cũ vào thùng rác, không file nháp nào còn lại.
+`tests/end_to_end.rs` thêm: file trên ngưỡng (ngưỡng 1 MiB, file vài MiB ngẫu nhiên) gửi, nhận và thay theo đường file nháp, đến đúng từng byte, bản cũ vào thùng rác, không file nháp nào còn lại; một lần gửi và một lần tải bị cắt giữa chừng (tiêm lỗi ở chunk/range thứ hai) tiếp tục ở vòng sau với tổng byte ≈ một bản blob (đối chứng: tắt dùng lại phần dở → gửi/tải ~1,3 bản → test fail).
 
 `tests/agent_safety.rs`: một depot thứ hai chỉ có list cũ hơn (ký hợp lệ) không kéo được máy về list cũ; máy chạy sai `kind` bị từ chối; máy gốc mất bản bọc của chính mình thì không khởi động thay vì sinh khóa thứ hai; khóa 0644 và khóa bị cắt ngắn bị từ chối, thư mục 0700, khóa 0600. Ca đối chứng đột biến: bỏ áp list đã lưu, bỏ điều kiện "chỉ lần đầu" → test fail.
 

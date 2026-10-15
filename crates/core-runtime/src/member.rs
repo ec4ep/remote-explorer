@@ -24,10 +24,21 @@ use cpfs_sync_engine::{
     AfterReject, ContentStep, Disk as Seen, NameStep, Observed, on_accept, on_reject, reconcile,
     unseen,
 };
+use cpfs_transfer::Progress;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
+
+/// A large upload under way: its sealed working file and the depot session, kept between
+/// rounds so a failed attempt resumes instead of starting over.
+struct Sending<S> {
+    blob: BlobId,
+    cipher: S,
+    progress: Progress,
+    sha256: Sha256,
+    size: u64,
+}
 
 /// Fetched content, ready to be placed.
 enum Fetched<S> {
@@ -64,7 +75,7 @@ struct Round<'a> {
     held_until: MonoTime,
 }
 
-pub struct Member<C, D> {
+pub struct Member<C, D: Disk> {
     link: Link<C>,
     disk: D,
     device: DeviceId,
@@ -88,6 +99,10 @@ pub struct Member<C, D> {
     progress: bool,
     /// Files up to this size go through memory, larger ones through working files.
     inline: u64,
+    /// Large uploads under way, by file and scanned hash.
+    partial_up: BTreeMap<(FileId, [u8; 32]), Sending<D::Scratch>>,
+    /// Large downloads under way, by blob: the ciphertext fetched so far.
+    partial_down: BTreeMap<[u8; 32], D::Scratch>,
     /// When the hold of each replaced entry ends (ADR-003 §7). Kept in memory: after a restart a
     /// hold found in layer (b) runs again in full, which can only add a conflict copy.
     held_until: BTreeMap<EntryId, MonoTime>,
@@ -123,6 +138,8 @@ impl<C: Channel, D: Disk> Member<C, D> {
             unknown: BTreeSet::new(),
             held_until: BTreeMap::new(),
             inline: MAX_INLINE,
+            partial_up: BTreeMap::new(),
+            partial_down: BTreeMap::new(),
             seg_name: None,
             seg_prev: [0; 32],
             dirty: BTreeSet::new(),
@@ -238,6 +255,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
         self.release_holds(mono, round.held_until);
         self.refresh()?;
         let (events, done) = self.pull(&round).await?;
+        self.drop_stale_downloads();
         let mut proposals = self.reconcile_all(&round).await?;
         proposals.extend(self.new_items(&round).await?);
         for p in &proposals {
@@ -326,6 +344,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
             }
         }
         self.staged.retain(|id, _| self.view.contains_key(id));
+        self.drop_stale_uploads();
         self.rebind();
         // An entry still at a temporary name after a restart keeps the place layer (b) gives it.
         let aside: Vec<(FileId, EntryId)> = self
@@ -927,6 +946,59 @@ impl<C: Channel, D: Disk> Member<C, D> {
         expect: Sha256,
         round: &Round<'_>,
     ) -> Result<Option<Content>, RuntimeError> {
+        // An earlier attempt for this very content left its sealed copy and session: go on.
+        let mut pending = match self.partial_up.remove(&(id, *expect.as_bytes())) {
+            Some(p) => p,
+            None => match self.seal_for_upload(id, size, expect, round)? {
+                Some(p) => p,
+                None => return Ok(None),
+            },
+        };
+        let sent = self
+            .link
+            .send_sealed(
+                round.clock,
+                pending.blob,
+                &mut pending.cipher,
+                &mut pending.progress,
+            )
+            .await;
+        match sent {
+            Ok(()) => {
+                let Sending { blob, cipher, .. } = pending;
+                let (sha256, size) = (pending.sha256, pending.size);
+                self.release(cipher);
+                let mtime_ms = self
+                    .view
+                    .get(&id)
+                    .map_or(0, |n| i64::try_from(n.mtime_ns / 1_000_000).unwrap_or(0));
+                Ok(Some(Content {
+                    blob,
+                    sha256,
+                    size,
+                    mtime_ms,
+                }))
+            }
+            // Kept for the next attempt, which resumes where this one stopped.
+            Err(e) if e.class() == ErrorClass::Retryable => {
+                self.partial_up.insert((id, *expect.as_bytes()), pending);
+                Err(e)
+            }
+            Err(e) => {
+                self.release(pending.cipher);
+                Err(e)
+            }
+        }
+    }
+
+    /// Encrypts file `id` into a new working file; `None` when it no longer holds `expect`.
+    fn seal_for_upload(
+        &mut self,
+        id: FileId,
+        size: u64,
+        expect: Sha256,
+        round: &Round<'_>,
+    ) -> Result<Option<Sending<D::Scratch>>, RuntimeError> {
         let (mut source, mut cipher) = match (self.disk.reader(id), self.disk.scratch()) {
             (Ok(r), Ok(c)) => (r, c),
             (Err(e), Ok(c)) => {
@@ -940,31 +1012,65 @@ impl<C: Channel, D: Disk> Member<C, D> {
             }
         };
         let blob = BlobId::from_bytes(random()?);
-        let sent = self
-            .link
-            .upload_stream(
-                round.fleet,
-                round.clock,
-                Outgoing { blob, size, expect },
-                &mut source,
-                &mut cipher,
-            )
-            .await;
-        self.release(cipher);
-        let Some((sha256, size)) = sent? else {
-            self.progress = true;
-            return Ok(None);
-        };
-        let mtime_ms = self
-            .view
-            .get(&id)
-            .map_or(0, |n| i64::try_from(n.mtime_ns / 1_000_000).unwrap_or(0));
-        Ok(Some(Content {
-            blob,
-            sha256,
-            size,
-            mtime_ms,
-        }))
+        let sealed = self.link.seal_stream(
+            round.fleet,
+            Outgoing { blob, size, expect },
+            &mut source,
+            &mut cipher,
+        );
+        match sealed {
+            Ok(Some((sha256, size))) => Ok(Some(Sending {
+                blob,
+                cipher,
+                progress: Progress::default(),
+                sha256,
+                size,
+            })),
+            Ok(None) => {
+                self.release(cipher);
+                self.progress = true;
+                Ok(None)
+            }
+            Err(e) => {
+                self.release(cipher);
+                Err(e)
+            }
+        }
+    }
+
+    /// Uploads under way that can no longer be used: the file changed or went.
+    fn drop_stale_uploads(&mut self) {
+        let stale_up: Vec<(FileId, [u8; 32])> = self
+            .partial_up
+            .keys()
+            .filter(|(id, sha)| {
+                self.hashes
+                    .get(id)
+                    .is_none_or(|(_, _, now)| now.as_bytes() != sha)
+            })
+            .copied()
+            .collect();
+        for key in stale_up {
+            if let Some(p) = self.partial_up.remove(&key) {
+                self.release(p.cipher);
+            }
+        }
+    }
+
+    /// Downloads under way of content nothing names any more. Run after the round's segments
+    /// are applied: a failed round's events are read again first.
+    fn drop_stale_downloads(&mut self) {
+        let stale_down: Vec<[u8; 32]> = self
+            .partial_down
+            .keys()
+            .filter(|blob| self.replica.blob_refs(&BlobId::from_bytes(**blob)) == 0)
+            .copied()
+            .collect();
+        for blob in stale_down {
+            if let Some(c) = self.partial_down.remove(&blob) {
+                self.release(c);
+            }
+        }
     }
 
     /// Removes a working file; one that cannot be removed stays as a leftover the user is told
@@ -999,17 +1105,21 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 Err(e) => Err(e),
             };
         }
-        let mut cipher = match self.disk.scratch() {
-            Ok(c) => c,
-            Err(e) => {
-                self.note(e);
-                return Ok(None);
-            }
+        // An earlier attempt may have fetched part of it: go on from there.
+        let mut cipher = match self.partial_down.remove(content.blob.as_bytes()) {
+            Some(c) => c,
+            None => match self.disk.scratch() {
+                Ok(c) => c,
+                Err(e) => {
+                    self.note(e);
+                    return Ok(None);
+                }
+            },
         };
         let mut plain = match self.disk.scratch() {
             Ok(p) => p,
             Err(e) => {
-                self.release(cipher);
+                self.partial_down.insert(*content.blob.as_bytes(), cipher);
                 self.note(e);
                 return Ok(None);
             }
@@ -1025,15 +1135,20 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 &mut plain,
             )
             .await;
-        self.release(cipher);
         match fetched {
-            Ok(()) => Ok(Some(Fetched::Scratch(plain))),
+            Ok(()) => {
+                self.release(cipher);
+                Ok(Some(Fetched::Scratch(plain)))
+            }
             Err(e) => {
                 self.release(plain);
                 if rejected(&e) {
+                    // Not the signed content: what was fetched is useless, start over later.
+                    self.release(cipher);
                     self.findings.insert(e.code().to_owned());
                     Ok(None)
                 } else {
+                    self.partial_down.insert(*content.blob.as_bytes(), cipher);
                     Err(e)
                 }
             }

@@ -251,13 +251,12 @@ impl<C: Channel> Link<C> {
         Ok(plain)
     }
 
-    /// Like `upload_blob` for content of any size: `source` (`size` bytes) is encrypted into the
-    /// working file `cipher`, uploaded from there in resumable chunks. `Ok(None)` when the content
-    /// read is not `expect` (the file changed meanwhile): nothing is sent.
-    pub async fn upload_stream<S: Read + Write + Seek>(
+    /// Encrypts `source` (`outgoing.size` bytes) into the working file `cipher` as blob
+    /// `outgoing.blob`. `Ok(None)` when the content read is not `outgoing.expect` (the file
+    /// changed meanwhile): nothing is to be sent. Returns the plaintext hash and size.
+    pub fn seal_stream<S: Write>(
         &self,
         fleet: &Fleet,
-        clock: &dyn Clock,
         outgoing: Outgoing,
         source: &mut impl Read,
         cipher: &mut S,
@@ -272,12 +271,23 @@ impl<C: Channel> Link<C> {
             trust_n: fleet.trust_n(),
         };
         let Outgoing { blob, size, expect } = outgoing;
-        let digest = match seal_blob(source, cipher, key, &at, blob, size) {
-            Ok(d) if d.hash == *expect.as_bytes() => d,
+        match seal_blob(source, cipher, key, &at, blob, size) {
+            Ok(d) if d.hash == *expect.as_bytes() => Ok(Some((Sha256::from_bytes(d.hash), d.size))),
             // Shorter, longer or other than scanned: the next round sees it again.
-            Ok(_) | Err(TransferError::Crypto(CryptoError::Io)) => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
+            Ok(_) | Err(TransferError::Crypto(CryptoError::Io)) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Uploads the sealed blob `blob` held in `cipher`, resuming `progress` (the open session
+    /// and chunk size) after an earlier attempt that failed.
+    pub async fn send_sealed<S: Read + Seek>(
+        &self,
+        clock: &dyn Clock,
+        blob: BlobId,
+        cipher: &mut S,
+        progress: &mut Progress,
+    ) -> Result<(), RuntimeError> {
         let local = |_| RuntimeError::Transfer(TransferError::LocalIo);
         let length = cipher.seek(SeekFrom::End(0)).map_err(local)?;
         cipher.seek(SeekFrom::Start(0)).map_err(local)?;
@@ -289,8 +299,8 @@ impl<C: Channel> Link<C> {
             digest: whole,
             source: cipher,
         };
-        send_blob(&self.channel, clock, upload, &mut Progress::default()).await?;
-        Ok(Some((Sha256::from_bytes(digest.hash), digest.size)))
+        send_blob(&self.channel, clock, upload, progress).await?;
+        Ok(())
     }
 
     /// Like `fetch_blob` for content of any size: the ciphertext goes to `cipher` by ranges,
