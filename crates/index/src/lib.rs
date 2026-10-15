@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 
 mod canonical;
+mod local;
 mod model;
 mod store;
 
 pub use canonical::{Canonical, CanonicalParts};
+pub use local::Synced;
 pub use model::{
     Batch, BatchId, BlobId, Content, ContentChange, EntryId, EntryKind, EntryState, Event,
     ExistChange, Group, History, MAX_SEQ, Mark, ModelError, NameChange, Op, Proposal, ProposalId,

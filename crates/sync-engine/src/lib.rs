@@ -4,10 +4,12 @@
 #![forbid(unsafe_code)]
 
 mod arbitrate;
+mod member;
 
 pub use arbitrate::arbitrate;
 use cpfs_core_types::{Classify, DeviceId, DeviceKind, ErrorClass};
 use cpfs_index::ModelError;
+pub use member::{ContentStep, Disk, NameStep, Observed, Plan, on_accept, reconcile};
 use std::{collections::BTreeMap, fmt};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

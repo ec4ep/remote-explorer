@@ -26,6 +26,20 @@ D22/D25/D29: triển khai theo ADR-003 (bản 3), PROTOCOL §5, SPEC §6.2. `syn
 - Kết quả của E4 (2026-10-15): với xóa đồng thời với sửa, nội dung "bên trong" một entry đã xóa phụ thuộc thứ tự đến (nội dung gốc, hoặc nội dung của bên sửa đã thua). Đúng I4b: trạng thái đã xóa giống nhau, và nội dung bên sửa vẫn còn ở bản conflict hoặc quay về máy gửi kèm `conflict.lost`.
 - Không dùng chính engine để chấm engine: kỳ vọng tính từ "sự thật" của kịch bản (ai sửa từ base nào).
 
+## SE4. Phía thành viên (`sync-engine::member`, `index::Synced`)
+
+ADR-003 §2–§3. Hàm thuần cho **một entry**; thứ tự giữa các entry (cha trước con, xóa thư mục sau cùng) và việc thực thi (guarded FS, transfer) thuộc runtime.
+- `Synced` (lớp b): với mỗi nhóm, `seq` đã đồng bộ (0 = chưa bao giờ) và giá trị ứng với nó: `content_seq`, `exist_seq`, `live`, `sha256`; `name_seq`, `parent`, `name` (đúng từng code point). Runtime chỉ ghi `Synced` **sau** khi bước trên đĩa đã xong.
+- `Disk` (scanner, entry đã ánh xạ qua định danh file): `Unknown` (I9, không bao giờ thành lệnh xóa) | `Absent` | `Present{kind, parent, name, sha256}`. Khác `kind` thì không phải entry này.
+- `reconcile(a, b, disk, in_flight) -> Plan{content, name}`:
+  - đĩa khác (b) → đề xuất (`ProposeEdit`/`ProposeDelete`/`ProposeMove`), base lấy từ (b); đĩa đã bằng (a) → `Adopt`, không đề xuất; có đề xuất đang bay → `Wait`;
+  - đĩa khớp (b), (a) đi trước → `Fetch{content, expect}` / `MakeDir` / `Remove{expect}` / `Relocate`; "mong thấy" là giá trị của (b) (ADR-003 §7);
+  - (b) chưa có, (a) sống → đặt mới ở chỗ chuẩn; (a) đã xóa trong khi đĩa có sửa → `ProposeEdit` (không bỏ bản sửa vào thùng rác, ADR-003 §5.2);
+  - đổi tên chờ sau một đề xuất nội dung của cùng entry (một đề xuất đang bay cho mỗi cặp máy–entry).
+- `on_accept(b, proposal, state, requested)`: (b) nhận `seq` của `accept` với **giá trị đã đề xuất** (sửa #5). Hub đổi tên lúc tạo/di chuyển (trùng tên) → (b) giữ tên đã xin ở base cũ, nên lần đối chiếu sau dời file sang tên của hub thay vì đề xuất lại.
+- Kiểm: unit theo từng luật, cộng kịch bản đi qua `arbitrate` thật (sửa nối tiếp sau `accept` không sinh conflict, I8; tạo bị đổi tên → dời theo hub). Đối chứng 4/4.
+- **Chưa làm (R1b):** xử lý `reject` của chính máy (`conflict.lost` → dời bản của mình sang tên conflict rồi gửi `create`; `delete.edited_concurrently` → tải lại; `name.lost`/`move.*` → đưa về chỗ chuẩn; `create.merged_dir`/`create.duplicate` → nối vào entry có sẵn, đổi về cách viết chuẩn; `entry.purged` → gửi lại như entry mới; `proposal.stale` → dựng lại), luật 10 phút cho trình soạn thảo giữ nội dung trong bộ nhớ (ADR-003 §7), danh sách `unseen` của `create`.
+
 ## Task
 
 | Task | Acceptance (tối đa 3) | Files |
@@ -34,3 +48,6 @@ D22/D25/D29: triển khai theo ADR-003 (bản 3), PROTOCOL §5, SPEC §6.2. `syn
 | E2 — Nội dung–tồn tại | Bảng §5.1 đúng; verdict/stale/batch_reject; V5 mọi thứ tự | sync-engine: Cargo.toml, src/lib.rs, src/arbitrate.rs, tests/content.rs |
 | E3 — Tên, tạo, trùng tên | Bảng §5.2; khôi phục cha; gộp thư mục; vòng | src/names.rs, tests/names.rs |
 | E4 — Property thứ tự đến | I3/I4/I8/chỉ mục qua 10000 ca ở checkpoint | tests/order.rs |
+| R1 — Đối chiếu một entry | SE4 đúng từng luật; I8 qua `arbitrate` thật; đối chứng bị bắt | index: src/local.rs, src/lib.rs; sync-engine: src/member.rs, src/lib.rs, tests/member.rs |
+| R1b — Kết quả của đề xuất | Mọi `reject` của chính máy có bước tiếp theo, không mất bản nào (I2); `unseen`; luật 10 phút | src/member.rs, tests/member.rs |
+| R2 — sim-harness 2 máy | Ubuntu ↔ Windows qua hub giả, FS giả độc lập với path-model; I1/I2/I3/I7/I8 với kịch bản ngẫu nhiên | crates/sim-harness/** |

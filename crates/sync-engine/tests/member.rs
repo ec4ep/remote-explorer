@@ -1,0 +1,419 @@
+#![cfg(test)]
+//! Member reconcile (ADR-003 §2-§3), one test per rule. Expectations come from the scenario:
+//! what the user did on disk and what the hub decided.
+use cpfs_core_types::{CivilDateTime, DeviceId, DeviceKind};
+use cpfs_index::{
+    Batch, BatchId, BlobId, Canonical, Content, EntryId, EntryKind, EntryState, Event, Mark, Op,
+    Proposal, ProposalId, Seq, Sha256, Status, Synced,
+};
+use cpfs_path_model::Name;
+use cpfs_sync_engine::{
+    ContentStep, Disk, Members, NameStep, Observed, Plan, arbitrate, on_accept, reconcile,
+};
+
+const U: DeviceId = DeviceId::from_bytes([1; 32]);
+const W: DeviceId = DeviceId::from_bytes([2; 32]);
+
+fn content(n: u8) -> Content {
+    Content {
+        blob: BlobId::from_bytes([n; 32]),
+        sha256: Sha256::from_bytes([n; 32]),
+        size: 1,
+        mtime_ms: 0,
+    }
+}
+fn sha(n: u8) -> Sha256 {
+    Sha256::from_bytes([n; 32])
+}
+fn name(s: &str) -> Name {
+    Name::parse(s).unwrap()
+}
+fn mark(seq: u64) -> Mark {
+    Mark {
+        seq: Seq::new(seq).unwrap(),
+        by: U,
+    }
+}
+fn file(n: &str, c: u8, seqs: [u64; 3], status: Status) -> EntryState {
+    EntryState {
+        parent: None,
+        name: name(n),
+        kind: EntryKind::File,
+        status,
+        content: Some(content(c)),
+        ver_content: mark(seqs[0]),
+        ver_name: mark(seqs[1]),
+        ver_exist: mark(seqs[2]),
+    }
+}
+fn seen(n: &str, c: u8) -> Disk {
+    Disk::Present(Observed {
+        kind: EntryKind::File,
+        parent: None,
+        name: name(n),
+        sha256: Some(sha(c)),
+    })
+}
+fn plan(content: ContentStep, name: NameStep) -> Plan {
+    Plan { content, name }
+}
+
+#[test]
+fn a_disk_that_matches_layer_b_follows_the_canonical_state() {
+    let synced = Synced::of(&file("a.txt", 1, [1, 1, 1], Status::Live));
+    let edited = file("a.txt", 2, [5, 1, 1], Status::Live);
+    assert_eq!(
+        reconcile(Some(&edited), Some(&synced), &seen("a.txt", 1), false),
+        plan(
+            ContentStep::Fetch {
+                content: content(2),
+                expect: Some(sha(1))
+            },
+            NameStep::None
+        )
+    );
+    let deleted = file("a.txt", 1, [1, 1, 6], Status::Deleted);
+    assert_eq!(
+        reconcile(Some(&deleted), Some(&synced), &seen("a.txt", 1), false).content,
+        ContentStep::Remove {
+            expect: Some(sha(1))
+        }
+    );
+    let moved = file("b.txt", 1, [1, 7, 1], Status::Live);
+    assert_eq!(
+        reconcile(Some(&moved), Some(&synced), &seen("a.txt", 1), false),
+        plan(
+            ContentStep::None,
+            NameStep::Relocate {
+                parent: None,
+                name: name("b.txt")
+            }
+        )
+    );
+    // Nothing new: nothing to do.
+    let same = file("a.txt", 1, [1, 1, 1], Status::Live);
+    assert_eq!(
+        reconcile(Some(&same), Some(&synced), &seen("a.txt", 1), false),
+        plan(ContentStep::None, NameStep::None)
+    );
+}
+
+#[test]
+fn a_disk_that_differs_from_layer_b_is_proposed_with_bases_from_layer_b() {
+    let synced = Synced::of(&file("a.txt", 1, [3, 2, 1], Status::Live));
+    // The canonical state moved on meanwhile: the bases still come from layer (b), so the hub
+    // sees the concurrent change (ADR-003 §3).
+    let canonical = file("a.txt", 9, [8, 2, 1], Status::Live);
+    assert_eq!(
+        reconcile(Some(&canonical), Some(&synced), &seen("a.txt", 4), false),
+        plan(
+            ContentStep::ProposeEdit {
+                sha256: sha(4),
+                base_content: 3,
+                base_exist: 1
+            },
+            NameStep::None
+        )
+    );
+    assert_eq!(
+        reconcile(Some(&canonical), Some(&synced), &Disk::Absent, false),
+        plan(
+            ContentStep::ProposeDelete {
+                base_content: 3,
+                base_exist: 1
+            },
+            NameStep::None
+        )
+    );
+    // A case-only rename is a rename.
+    assert_eq!(
+        reconcile(Some(&canonical), Some(&synced), &seen("A.txt", 1), false).name,
+        NameStep::ProposeMove {
+            parent: None,
+            name: name("A.txt"),
+            base_name: 2
+        }
+    );
+}
+
+#[test]
+fn a_local_edit_is_never_trashed_by_a_canonical_delete() {
+    let synced = Synced::of(&file("a.txt", 1, [1, 1, 1], Status::Live));
+    let deleted = file("a.txt", 1, [1, 1, 6], Status::Deleted);
+    assert_eq!(
+        reconcile(Some(&deleted), Some(&synced), &seen("a.txt", 2), false).content,
+        ContentStep::ProposeEdit {
+            sha256: sha(2),
+            base_content: 1,
+            base_exist: 1
+        }
+    );
+}
+
+#[test]
+fn unknown_disk_and_in_flight_proposals_wait() {
+    let synced = Synced::of(&file("a.txt", 1, [1, 1, 1], Status::Live));
+    let deleted = file("a.txt", 1, [1, 1, 6], Status::Deleted);
+    let wait = plan(ContentStep::Wait, NameStep::Wait);
+    assert_eq!(
+        reconcile(Some(&deleted), Some(&synced), &Disk::Unknown, false),
+        wait
+    );
+    let live = file("a.txt", 1, [1, 1, 1], Status::Live);
+    assert_eq!(
+        reconcile(Some(&live), None, &Disk::Unknown, false).content,
+        ContentStep::Wait
+    );
+    // Neither layer knows the entry: nothing to wait for.
+    assert_eq!(
+        reconcile(None, None, &Disk::Unknown, false),
+        plan(ContentStep::None, NameStep::None)
+    );
+    assert_eq!(
+        reconcile(Some(&live), Some(&synced), &Disk::Absent, true).content,
+        ContentStep::Wait
+    );
+    assert_eq!(
+        reconcile(Some(&live), Some(&synced), &seen("b.txt", 1), true).name,
+        NameStep::Wait
+    );
+}
+
+#[test]
+fn a_local_change_equal_to_the_canonical_value_is_adopted() {
+    let synced = Synced::of(&file("a.txt", 1, [1, 1, 1], Status::Live));
+    let canonical = file("b.txt", 2, [4, 5, 1], Status::Live);
+    assert_eq!(
+        reconcile(Some(&canonical), Some(&synced), &seen("b.txt", 2), false),
+        plan(ContentStep::Adopt, NameStep::Adopt)
+    );
+    let deleted = file("a.txt", 1, [1, 1, 6], Status::Deleted);
+    assert_eq!(
+        reconcile(Some(&deleted), Some(&synced), &Disk::Absent, false).content,
+        ContentStep::Adopt
+    );
+}
+
+#[test]
+fn entries_new_to_this_disk_are_placed_and_dead_ones_ignored() {
+    let live = file("a.txt", 3, [2, 2, 2], Status::Live);
+    assert_eq!(
+        reconcile(Some(&live), None, &Disk::Absent, false).content,
+        ContentStep::Fetch {
+            content: content(3),
+            expect: None
+        }
+    );
+    let mut dir = live.clone();
+    dir.kind = EntryKind::Dir;
+    dir.content = None;
+    assert_eq!(
+        reconcile(Some(&dir), None, &Disk::Absent, false).content,
+        ContentStep::MakeDir
+    );
+    let deleted = file("a.txt", 3, [2, 2, 4], Status::Deleted);
+    assert_eq!(
+        reconcile(Some(&deleted), None, &Disk::Absent, false),
+        plan(ContentStep::None, NameStep::None)
+    );
+    // A synced delete undone by the canonical state comes back.
+    let mut gone = Synced::of(&deleted);
+    gone.live = false;
+    let undeleted = file("a.txt", 3, [2, 2, 9], Status::Live);
+    assert_eq!(
+        reconcile(Some(&undeleted), Some(&gone), &Disk::Absent, false).content,
+        ContentStep::Fetch {
+            content: content(3),
+            expect: None
+        }
+    );
+}
+
+#[test]
+fn another_kind_at_the_same_identity_is_not_this_entry() {
+    let synced = Synced::of(&file("a", 1, [1, 1, 1], Status::Live));
+    let dir = Disk::Present(Observed {
+        kind: EntryKind::Dir,
+        parent: None,
+        name: name("a"),
+        sha256: None,
+    });
+    let live = file("a", 1, [1, 1, 1], Status::Live);
+    assert_eq!(
+        reconcile(Some(&live), Some(&synced), &dir, false).content,
+        ContentStep::ProposeDelete {
+            base_content: 1,
+            base_exist: 1
+        }
+    );
+}
+
+fn members() -> Members {
+    Members::new([(U, DeviceKind::Ubuntu), (W, DeviceKind::Windows)])
+}
+fn send(hub: &mut Canonical, device: DeviceId, n: u8, proposal: Proposal) -> Vec<Event> {
+    let batch = Batch {
+        id: BatchId::from_bytes([n; 16]),
+        device,
+        applied_seq: hub.head(),
+        proposals: vec![proposal],
+    };
+    let time = CivilDateTime::new(2026, 10, 15, 9, 30, 0).unwrap();
+    arbitrate(hub, &batch, &members(), time).unwrap()
+}
+fn accepted(events: &[Event]) -> (&EntryState, Option<&Name>) {
+    match events {
+        [
+            Event::Accept {
+                state,
+                requested_name,
+                ..
+            },
+        ] => (state, requested_name.as_ref()),
+        other => panic!("expected one accept, got {other:?}"),
+    }
+}
+
+/// I8 on the member side: W creates, edits again after the accept, and the second edit goes
+/// out as a follow-up on the accepted `seq`, so the hub records no conflict.
+#[test]
+fn a_follow_up_edit_after_an_accept_is_based_on_the_accepted_seq() {
+    let mut hub = Canonical::new();
+    let entry = EntryId::from_bytes([7; 16]);
+    let create = Proposal {
+        id: ProposalId::from_bytes([1; 32]),
+        entry,
+        op: Op::Create {
+            parent: None,
+            name: name("a.txt"),
+            kind: EntryKind::File,
+            content: Some(content(1)),
+            unseen: vec![],
+        },
+        base_content: 0,
+        base_exist: 0,
+        base_name: 0,
+    };
+    let events = send(&mut hub, W, 1, create.clone());
+    let (state, requested) = accepted(&events);
+    let synced = on_accept(None, &create, state, requested);
+    assert_eq!(synced, Synced::of(state));
+    // Meanwhile the user saved new content.
+    let step = reconcile(hub.entry(&entry), Some(&synced), &seen("a.txt", 2), false);
+    let ContentStep::ProposeEdit {
+        base_content,
+        base_exist,
+        ..
+    } = step.content
+    else {
+        panic!("expected an edit, got {step:?}");
+    };
+    let edit = Proposal {
+        id: ProposalId::from_bytes([2; 32]),
+        entry,
+        op: Op::Edit {
+            content: content(2),
+        },
+        base_content,
+        base_exist,
+        base_name: synced.name_seq,
+    };
+    let events = send(&mut hub, W, 2, edit.clone());
+    let (state, _) = accepted(&events);
+    let synced = on_accept(Some(&synced), &edit, state, None);
+    assert_eq!(synced.sha256, Some(sha(2)));
+    assert_eq!(
+        reconcile(hub.entry(&entry), Some(&synced), &seen("a.txt", 2), false),
+        plan(ContentStep::None, NameStep::None)
+    );
+}
+
+/// The hub gave the create another name: layer (b) keeps the asked name, so reconcile moves the
+/// file on disk to the hub's name instead of proposing the asked name again.
+#[test]
+fn a_create_renamed_by_the_hub_is_moved_to_the_hub_name() {
+    let mut hub = Canonical::new();
+    let first = Proposal {
+        id: ProposalId::from_bytes([1; 32]),
+        entry: EntryId::from_bytes([1; 16]),
+        op: Op::Create {
+            parent: None,
+            name: name("a.txt"),
+            kind: EntryKind::File,
+            content: Some(content(1)),
+            unseen: vec![],
+        },
+        base_content: 0,
+        base_exist: 0,
+        base_name: 0,
+    };
+    send(&mut hub, U, 1, first);
+    // W had not seen U's file and creates the same name with other content.
+    let entry = EntryId::from_bytes([2; 16]);
+    let second = Proposal {
+        id: ProposalId::from_bytes([2; 32]),
+        entry,
+        op: Op::Create {
+            parent: None,
+            name: name("A.txt"),
+            kind: EntryKind::File,
+            content: Some(content(2)),
+            unseen: vec![],
+        },
+        base_content: 0,
+        base_exist: 0,
+        base_name: 0,
+    };
+    let mut batch_hub = hub.clone();
+    let batch = Batch {
+        id: BatchId::from_bytes([2; 16]),
+        device: W,
+        applied_seq: 0,
+        proposals: vec![second.clone()],
+    };
+    let time = CivilDateTime::new(2026, 10, 15, 9, 30, 0).unwrap();
+    let events = arbitrate(&mut batch_hub, &batch, &members(), time).unwrap();
+    let (state, requested) = accepted(&events);
+    assert_eq!(requested, Some(&name("A.txt")));
+    assert_ne!(state.name, name("A.txt"));
+    let synced = on_accept(None, &second, state, requested);
+    assert_eq!(
+        reconcile(
+            batch_hub.entry(&entry),
+            Some(&synced),
+            &seen("A.txt", 2),
+            false
+        ),
+        plan(
+            ContentStep::None,
+            NameStep::Relocate {
+                parent: None,
+                name: state.name.clone()
+            }
+        )
+    );
+}
+
+#[test]
+fn a_rename_is_proposed_while_new_content_comes_in_and_waits_behind_an_edit() {
+    let synced = Synced::of(&file("a.txt", 1, [3, 2, 1], Status::Live));
+    let canonical = file("a.txt", 9, [8, 2, 1], Status::Live);
+    assert_eq!(
+        reconcile(Some(&canonical), Some(&synced), &seen("b.txt", 1), false),
+        plan(
+            ContentStep::Fetch {
+                content: content(9),
+                expect: Some(sha(1))
+            },
+            NameStep::ProposeMove {
+                parent: None,
+                name: name("b.txt"),
+                base_name: 2
+            }
+        )
+    );
+    assert_eq!(
+        reconcile(Some(&canonical), Some(&synced), &seen("b.txt", 4), false).name,
+        NameStep::Wait
+    );
+}
