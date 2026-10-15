@@ -5,20 +5,29 @@
 //!   publishing loses nothing; publishing resumes from the `published` cursor.
 //! - A segment whose reply was lost is found on the depot at the next attempt and adopted only
 //!   if it holds exactly the logged events; anything else is a fork.
+//! - Depot space (R7b): a blob the canonical state referenced and no longer does (its entry got
+//!   new content) is deleted after `GC_GRACE`, recorded with the events that freed it. Members
+//!   only ever fetch current content, after applying what they pulled; one that still asks for
+//!   a freed blob waits for the newer events. Blobs of deleted entries stay (the depot is their
+//!   trash); a blob uploaded but never proposed (a crash) is left as a small leak.
 use crate::{Fleet, RuntimeError};
-use cpfs_channel::{Channel, proto::ObjectName};
+use cpfs_channel::{Channel, ChannelError, proto::ObjectName};
 use cpfs_core_types::{Clock, DeviceId, DeviceKind, SyncItemId};
 use cpfs_identity_crypto::{Identity, ObjectKind, Scope};
-use cpfs_index::{Canonical, Event, MemberWrite, RejectCode, Store};
+use cpfs_index::{BlobId, Canonical, Event, MemberWrite, RejectCode, Store};
 use cpfs_sync_engine::{Members, arbitrate};
 use cpfs_transfer::{
-    Context, Keyring, Segment, TransferError, batch_prefix, open_batch, open_segment,
+    Context, Keyring, Segment, TransferError, batch_prefix, blob_name, open_batch, open_segment,
     parse_batch_name, parse_segment_name, seal_segment, segment_name, segment_prefix,
 };
 
 /// Events per published segment: far below the envelope's 1 MiB body at the longest names.
 pub const SEGMENT_EVENTS: usize = 256;
 const PUBLISHED: &str = "published";
+/// Mark holding the freed blobs waiting for deletion: blob, owner, due (Unix ms), 72 bytes each.
+const GC_MARK: &str = "gc";
+/// How long a freed blob stays on the depot before the hub deletes it.
+pub const GC_GRACE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 const PREV: &str = "seg_prev";
 const LAST_SEGMENT: &str = "seg_name";
 
@@ -32,6 +41,49 @@ pub struct HubRound {
     pub batches: usize,
     pub events: usize,
     pub segments: usize,
+    /// Freed blobs deleted from the depot.
+    pub deleted: usize,
+}
+
+/// A freed blob waiting for deletion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Freed {
+    blob: BlobId,
+    owner: DeviceId,
+    due_ms: i64,
+}
+
+fn encode_freed(list: &[Freed]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(list.len() * 72);
+    for f in list {
+        out.extend(f.blob.as_bytes());
+        out.extend(f.owner.as_bytes());
+        out.extend(f.due_ms.to_be_bytes());
+    }
+    out
+}
+
+fn decode_freed(bytes: &[u8]) -> Result<Vec<Freed>, RuntimeError> {
+    let (records, rest) = bytes.as_chunks::<72>();
+    if !rest.is_empty() {
+        return Err(RuntimeError::Store(cpfs_index::StoreError::Corrupt));
+    }
+    Ok(records
+        .iter()
+        .map(|r| {
+            let mut blob = [0; 32];
+            let mut owner = [0; 32];
+            let mut due = [0; 8];
+            blob.copy_from_slice(&r[..32]);
+            owner.copy_from_slice(&r[32..64]);
+            due.copy_from_slice(&r[64..]);
+            Freed {
+                blob: BlobId::from_bytes(blob),
+                owner: DeviceId::from_bytes(owner),
+                due_ms: i64::from_be_bytes(due),
+            }
+        })
+        .collect())
 }
 
 pub struct Hub<C> {
@@ -43,6 +95,7 @@ pub struct Hub<C> {
     members: Members,
     devices: Vec<DeviceId>,
     state: Canonical,
+    freed: Vec<Freed>,
 }
 
 fn name_mark(bytes: Option<&Vec<u8>>) -> Result<Option<ObjectName>, RuntimeError> {
@@ -77,6 +130,10 @@ impl<C: Channel> Hub<C> {
             members: Members::new(members.iter().copied()),
             devices: members.iter().map(|(d, _)| *d).collect(),
             state: store.load(item)?,
+            freed: match store.load_member(item)?.marks.get(GC_MARK) {
+                Some(bytes) => decode_freed(bytes)?,
+                None => Vec::new(),
+            },
         })
     }
 
@@ -109,6 +166,7 @@ impl<C: Channel> Hub<C> {
             result?;
         }
         self.publish(store, fleet, &mut round).await?;
+        self.sweep(store, clock, &mut round).await?;
         Ok(round)
     }
 
@@ -141,12 +199,35 @@ impl<C: Channel> Hub<C> {
                         };
                         match opened {
                             Ok(batch) => {
-                                let time = clock
-                                    .wall()
-                                    .and_then(|w| w.to_local_civil())
-                                    .map_err(|_| RuntimeError::Clock)?;
+                                let wall = clock.wall().map_err(|_| RuntimeError::Clock)?;
+                                let time =
+                                    wall.to_local_civil().map_err(|_| RuntimeError::Clock)?;
                                 round.batches += 1;
-                                arbitrate(&mut self.state, &batch, &self.members, time)?
+                                // Blobs the touched entries hold now; those no entry holds after
+                                // the batch are freed.
+                                let before: Vec<(BlobId, DeviceId)> = batch
+                                    .proposals
+                                    .iter()
+                                    .filter_map(|p| self.state.entry(&p.entry))
+                                    .filter_map(|s| s.content.map(|c| (c.blob, s.ver_content.by)))
+                                    .collect();
+                                let events =
+                                    arbitrate(&mut self.state, &batch, &self.members, time)?;
+                                let due_ms = wall.unix_ms().saturating_add(
+                                    i64::try_from(GC_GRACE.as_millis()).unwrap_or(i64::MAX),
+                                );
+                                for (blob, owner) in before {
+                                    if self.state.blob_refs(&blob) == 0
+                                        && !self.freed.iter().any(|f| f.blob == blob)
+                                    {
+                                        self.freed.push(Freed {
+                                            blob,
+                                            owner,
+                                            due_ms,
+                                        });
+                                    }
+                                }
+                                events
                             }
                             // A trust list or key this hub does not hold yet: wait for it.
                             Err(TransferError::TrustBehind | TransferError::MissingKey) => {
@@ -167,13 +248,14 @@ impl<C: Channel> Hub<C> {
                         }
                     }
                 };
+                let freed = encode_freed(&self.freed);
                 store.commit_member(
                     self.item,
                     &MemberWrite {
                         events: &events,
                         state: Some(&self.state),
                         log: true,
-                        marks: &[(&mark, entry.name.as_str().as_bytes())],
+                        marks: &[(&mark, entry.name.as_str().as_bytes()), (GC_MARK, &freed)],
                         ..MemberWrite::default()
                     },
                 )?;
@@ -240,6 +322,56 @@ impl<C: Channel> Hub<C> {
             round.segments += 1;
             (published, prev, last) = (to, hash, Some(name));
         }
+    }
+
+    /// Deletes the freed blobs whose grace is over and that are still unreferenced; one the
+    /// depot no longer has is forgotten, one it fails to delete is tried again later.
+    async fn sweep(
+        &mut self,
+        store: &mut Store,
+        clock: &dyn Clock,
+        round: &mut HubRound,
+    ) -> Result<(), RuntimeError> {
+        let now = clock.wall().map_err(|_| RuntimeError::Clock)?.unix_ms();
+        let due: Vec<Freed> = self
+            .freed
+            .iter()
+            .filter(|f| f.due_ms <= now)
+            .copied()
+            .collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        let mut done = Vec::new();
+        for f in due {
+            if self.state.blob_refs(&f.blob) > 0 {
+                done.push(f.blob);
+                continue;
+            }
+            let name = blob_name(f.owner, self.item, f.blob)?;
+            let prefix = cpfs_channel::proto::Prefix::parse(name.as_str())?;
+            let found = self.channel.list(&prefix, None).await?;
+            match found.iter().find(|e| e.name == name) {
+                None => done.push(f.blob),
+                Some(entry) => match self.channel.delete(&name, entry.digest).await {
+                    Ok(()) | Err(ChannelError::NotFound) => {
+                        round.deleted += 1;
+                        done.push(f.blob);
+                    }
+                    Err(e) => return Err(e.into()),
+                },
+            }
+        }
+        self.freed.retain(|f| !done.contains(&f.blob));
+        let freed = encode_freed(&self.freed);
+        store.commit_member(
+            self.item,
+            &MemberWrite {
+                marks: &[(GC_MARK, &freed)],
+                ..MemberWrite::default()
+            },
+        )?;
+        Ok(())
     }
 
     /// The segment after `published` if the depot already has it (this hub's own term only).

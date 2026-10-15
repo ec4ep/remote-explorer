@@ -203,7 +203,8 @@ async fn proposals_reach_the_hub_and_the_log_comes_back() {
         Ok(HubRound {
             batches: 1,
             events: 2,
-            segments: 1
+            segments: 1,
+            deleted: 0
         })
     );
     let (replica, pulled) = w.replica(&fleet).await;
@@ -294,7 +295,8 @@ async fn a_batch_that_does_not_open_is_rejected_whole() {
         Ok(HubRound {
             batches: 0,
             events: 1,
-            segments: 1
+            segments: 1,
+            deleted: 0
         })
     );
     let (_, pulled) = w.replica(&fleet).await;
@@ -318,7 +320,8 @@ async fn a_batch_under_a_newer_trust_list_waits_for_it() {
         Ok(HubRound {
             batches: 1,
             events: 1,
-            segments: 1
+            segments: 1,
+            deleted: 0
         })
     );
 }

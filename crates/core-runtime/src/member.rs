@@ -1091,6 +1091,12 @@ impl<C: Channel, D: Disk> Member<C, D> {
         content: &Content,
     ) -> Result<Option<Fetched<D::Scratch>>, RuntimeError> {
         let rejected = |e: &RuntimeError| e.class() == ErrorClass::Rejected;
+        // A blob the hub freed after a newer version: the newer events come next round.
+        let gone = |e: &RuntimeError| {
+            *e == RuntimeError::Transfer(cpfs_transfer::TransferError::Channel(
+                cpfs_channel::ChannelError::NotFound,
+            ))
+        };
         if content.size <= self.inline {
             return match self
                 .link
@@ -1098,6 +1104,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 .await
             {
                 Ok(data) => Ok(Some(Fetched::Memory(data))),
+                Err(e) if gone(&e) => {
+                    self.progress = true;
+                    Ok(None)
+                }
                 Err(e) if rejected(&e) => {
                     self.findings.insert(e.code().to_owned());
                     Ok(None)
@@ -1142,7 +1152,11 @@ impl<C: Channel, D: Disk> Member<C, D> {
             }
             Err(e) => {
                 self.release(plain);
-                if rejected(&e) {
+                if gone(&e) {
+                    self.release(cipher);
+                    self.progress = true;
+                    Ok(None)
+                } else if rejected(&e) {
                     // Not the signed content: what was fetched is useless, start over later.
                     self.release(cipher);
                     self.findings.insert(e.code().to_owned());

@@ -4,7 +4,7 @@
 //! hub, and the in-memory depot: what one user does on one disk reaches the other, versions
 //! that lose are kept, nothing leaves a trash of its own, and a restart resumes.
 use cpfs_channel::{
-    ChannelError,
+    Channel, ChannelError,
     memory::{Fault, MemoryChannel, MemoryDepot, Op},
 };
 use cpfs_core_runtime::{Fleet, Hub, Link, LinuxDisk, Member};
@@ -695,4 +695,76 @@ async fn a_cut_large_transfer_resumes_instead_of_starting_over() {
     for d in &w.devices {
         assert!(leftovers(&d.root).is_empty(), "{:?}", leftovers(&d.root));
     }
+}
+
+/// Blobs of replaced versions leave the depot a day after they were replaced; the current one
+/// stays, and so do the blobs of deleted files (the depot is their trash) (R7b).
+#[tokio::test(flavor = "current_thread")]
+async fn replaced_versions_leave_the_depot_after_a_day() {
+    let mut w = world();
+    let [a, _] = ids().map(|i| i.public().device_id());
+    let blobs = |w: &World| {
+        let depot = w.depot.clone();
+        async move {
+            let prefix =
+                cpfs_channel::proto::Prefix::parse(&format!("dev/{a}/i/{ITEM}/blob/")).unwrap();
+            depot.handle(a).list(&prefix, None).await.unwrap().len()
+        }
+    };
+    put(&w.devices[0].root.join("a.txt"), "v1");
+    put(&w.devices[0].root.join("gone.txt"), "deleted later");
+    w.settle().await;
+    edit(&w.devices[0].root.join("a.txt"), "v2");
+    w.settle().await;
+    edit(&w.devices[0].root.join("a.txt"), "v3");
+    w.settle().await;
+    sh(&["rm", w.devices[0].root.join("gone.txt").to_str().unwrap()]);
+    w.settle().await;
+    assert_eq!(blobs(&w).await, 4);
+    // A restarted hub still knows what it freed.
+    let members: Vec<(DeviceId, DeviceKind)> = ids()
+        .iter()
+        .zip(KINDS)
+        .map(|(i, k)| (i.public().device_id(), k))
+        .collect();
+    w.hub = Hub::new(
+        w.depot.handle(members[0].0),
+        identity(0),
+        ITEM,
+        1,
+        1,
+        &members,
+        &w.hub_store,
+    )
+    .unwrap();
+    // Not before the day is over.
+    w.clock.advance(Duration::from_secs(23 * 3600)).unwrap();
+    w.settle().await;
+    assert_eq!(blobs(&w).await, 4);
+    w.clock.advance(Duration::from_secs(2 * 3600)).unwrap();
+    w.settle().await;
+    assert_eq!(blobs(&w).await, 2, "v3 and the deleted file's blob stay");
+    w.same();
+    assert_eq!(w.tree(1).get("a.txt"), Some(&Some("v3".to_owned())));
+    // A blob gone from the depot before a member fetched it (it was behind): the member waits
+    // for newer events instead of reporting it.
+    edit(&w.devices[0].root.join("a.txt"), "v4");
+    let clock = &w.clock;
+    let d = &mut w.devices[0];
+    d.member.sync(&mut d.store, &w.fleet, clock).await.unwrap();
+    w.hub
+        .round(&mut w.hub_store, &w.fleet, clock)
+        .await
+        .unwrap();
+    let prefix = cpfs_channel::proto::Prefix::parse(&format!("dev/{a}/i/{ITEM}/blob/")).unwrap();
+    let root = w.depot.handle(a);
+    for entry in root.list(&prefix, None).await.unwrap() {
+        root.delete(&entry.name, entry.digest).await.unwrap();
+    }
+    let d = &mut w.devices[1];
+    assert!(d.member.sync(&mut d.store, &w.fleet, clock).await.unwrap());
+    assert!(d.member.findings.is_empty(), "{:?}", d.member.findings);
+    edit(&w.devices[0].root.join("a.txt"), "v5");
+    w.settle().await;
+    w.same();
 }

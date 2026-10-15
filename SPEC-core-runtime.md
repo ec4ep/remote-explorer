@@ -58,6 +58,18 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 - **R7a (đã có, D46): heartbeat và thu hồi.** Máy gốc ký head `hub/th/<k>` (list mới nhất, `k` tăng, giờ phát) lúc khởi động, sau mỗi trust list mới và ít nhất mỗi 6 h; head được lưu bền như list (counter không lùi qua restart). Máy khác theo head mỗi vòng: không có head tươi (phát và nhận trong 72 h) thì `TrustStale` và không đồng bộ gì cho tới khi máy gốc lên tiếng lại (ADR-005 §2, Q5). `revoke(device)` (chỉ máy gốc, không thu hồi chính nó): trust list kế tiếp ghi máy đó `revoked` (depot từ chối nó ngay), head mới, khóa item sang epoch kế tiếp chỉ bọc cho máy còn hoạt động; nội dung mới niêm phong bằng khóa mới, nội dung cũ vẫn đọc được bằng khóa cũ; máy bị thu hồi chỉ còn những gì đã có (Q2). Máy thành viên tự nhận epoch mới mỗi vòng và khi khởi động. Sau review bảo mật R7a: counter head cao nhất (`trust.k`) và epoch đang dùng (`item.epoch`) được lưu bền; head đã hết hạn không bao giờ được nhận lại, máy gốc bỏ qua counter đã có trên depot (khởi động lại được sau nhiều ngày vắng hay sau crash giữa lúc đăng head, HIGH-1); thiếu bản bọc của epoch đã lưu thì máy dừng thay vì quay về khóa cũ mà máy bị thu hồi đang giữ (HIGH-2); khi khởi động máy nạp mọi khóa từ epoch đầu tới epoch đã lưu. Thu hồi theo thứ tự không bị crash tách đôi: lấy lại epoch mà lần trước đã đăng (không bao giờ sinh khóa thứ hai cho một epoch), khóa mới + bản bọc của máy gốc + mark epoch trước, rồi bọc cho máy còn lại, rồi list và head (MEDIUM-3). Máy gốc bọc mọi epoch cho mọi thành viên đang hoạt động, nên máy vào sau một lần xoay khóa vẫn đọc được nội dung cũ. Đồng hồ thật lùi quá 10 phút so với mốc cao nhất máy đã thấy (mark `clock.max`) thì máy dừng (`runtime.clock`, cần người dùng chỉnh giờ): lùi đồng hồ không kéo dài được một head cũ (LOW-5).
 - Binary `agent-desktop` chỉ còn đọc file cấu hình và gọi `round()` theo `interval`; chờ duyệt dòng `deny.toml` (pending-owner).
 
+## R7b. Dọn depot (D47)
+
+- Hub ghi lại blob mà các entry trong batch đang giữ trước khi phân xử; sau batch, blob nào không còn entry nào giữ (`blob_refs == 0`) thì vào danh sách chờ xóa (blob, chủ, hạn = giờ + `GC_GRACE` 24 h), lưu trong mark `gc` cùng transaction với event. Cuối mỗi vòng, blob đến hạn và vẫn không ai giữ thì bị xóa khỏi depot (máy gốc được xóa object của mọi máy); depot không còn nó thì bỏ khỏi danh sách.
+- Blob của file đã xóa vẫn được giữ (entry đã xóa vẫn tham chiếu nội dung: depot là thùng rác của nó). Blob tải lên mà chưa từng được đề xuất (crash) không bao giờ bị xóa: rò rỉ nhỏ, an toàn.
+- Máy thành viên chỉ tải nội dung hiện tại sau khi áp các segment đã đọc; nếu vẫn hỏi một blob đã bị dọn (đang chậm hơn một trang segment) thì `NotFound` chỉ làm nó chờ vòng sau, không thành finding.
+
+## R7b. Dọn depot (D47)
+
+- Hub ghi lại blob mà các entry trong batch đang giữ trước khi phân xử; sau batch, blob nào không còn entry nào giữ (`blob_refs == 0`) thì vào danh sách chờ xóa (blob, chủ, hạn = giờ + `GC_GRACE` 24 h), lưu trong mark `gc` cùng transaction với event. Cuối mỗi vòng, blob đến hạn và vẫn không ai giữ thì bị xóa khỏi depot (máy gốc được xóa object của mọi máy); depot không còn nó thì bỏ khỏi danh sách.
+- Blob của file đã xóa vẫn được giữ (entry đã xóa vẫn tham chiếu nội dung: depot là thùng rác của nó). Blob tải lên mà chưa từng được đề xuất (crash) không bao giờ bị xóa: rò rỉ nhỏ, an toàn.
+- Máy thành viên chỉ tải nội dung hiện tại sau khi áp các segment đã đọc; nếu vẫn hỏi một blob đã bị dọn (đang chậm hơn một trang segment) thì `NotFound` chỉ làm nó chờ vòng sau, không thành finding.
+
 ## Kiểm chứng
 
 `tests/hub_link.rs` trên `MemoryDepot` với khóa, trust list và `Store` SQLite thật:
@@ -83,4 +95,8 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 `tests/agent_safety.rs`: một depot thứ hai chỉ có list cũ hơn (ký hợp lệ) không kéo được máy về list cũ; máy chạy sai `kind` bị từ chối; máy gốc mất bản bọc của chính mình thì không khởi động thay vì sinh khóa thứ hai; khóa 0644 và khóa bị cắt ngắn bị từ chối, thư mục 0700, khóa 0600. Ca đối chứng đột biến: bỏ áp list đã lưu, bỏ điều kiện "chỉ lần đầu" → test fail.
 
 `tests/agent_revoke.rs`: ba agent (gốc, điện thoại, laptop) với depot thật trên loopback và một đồng hồ chung: chỉ máy gốc thu hồi được và không tự thu hồi; laptop bị thu hồi thì depot từ chối; khóa epoch 2 bọc cho điện thoại và máy gốc, không cho laptop; nội dung cũ còn, nội dung mới đi qua khóa mới, điện thoại khởi động lại dùng khóa mới nhất; điện thoại theo head sau 7 h, dừng (`TrustStale`) khi máy gốc im lặng 73 h, chạy lại khi máy gốc ký head mới. Ca đối chứng: bỏ kiểm head, bọc khóa mới cho cả máy bị thu hồi → test fail. Thêm: máy gốc khởi động lại sau 73 h khi counter kế tiếp đã có trên depot; depot giấu bản bọc epoch 2 thì điện thoại không khởi động; máy tính bảng vào sau lần xoay khóa đọc được nội dung epoch 1 (đối chứng: bỏ bước bỏ qua counter, bỏ mark epoch, chỉ bọc epoch hiện tại → test fail).
+
+`tests/end_to_end.rs` (R7b): ba phiên bản của một file và một file đã xóa: sau 23 h depot vẫn giữ cả bốn blob, sau 25 h chỉ còn bản hiện tại và blob của file đã xóa; hai máy vẫn giống nhau và tiếp tục sửa được (đối chứng: bỏ kiểm `blob_refs` → test fail).
+
+`tests/end_to_end.rs` (R7b): ba phiên bản của một file và một file đã xóa: sau 23 h depot vẫn giữ cả bốn blob (kể cả qua một lần hub khởi động lại), sau 25 h chỉ còn bản hiện tại và blob của file đã xóa; một máy hỏi blob đã mất thì chờ, không báo lỗi; hai máy vẫn giống nhau (đối chứng: bỏ kiểm `blob_refs` → test fail).
 
