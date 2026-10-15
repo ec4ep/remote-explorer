@@ -174,6 +174,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
         self
     }
 
+    pub fn link_mut(&mut self) -> &mut Link<C> {
+        &mut self.link
+    }
+
     /// Proposals sent or queued whose result has not arrived.
     pub fn pending(&self) -> usize {
         self.flying.len()

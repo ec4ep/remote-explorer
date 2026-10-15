@@ -6,16 +6,17 @@
 //! - The trust root is the hub of every item (D5'); it creates the item key once and wraps it to
 //!   itself too, so a restart takes it back from the depot like any member.
 use crate::{
-    AgentConfig, Fleet, Hub, Link, LinuxDisk, Member, RuntimeError, fetch_item_key, follow_trust,
-    publish_item_key, publish_trust_list,
+    AgentConfig, Fleet, HEAD_EVERY, Hub, Link, LinuxDisk, Member, RuntimeError, fetch_item_key,
+    follow_heads, follow_trust, publish_head, publish_item_key, publish_trust_list,
 };
 use cpfs_channel::{
     Connector, DepotClient, HttpClient,
     proto::{Signer, Verifier},
 };
-use cpfs_core_types::{Clock, DeviceId, DeviceKind, SyncItemId};
+use cpfs_core_types::{Clock, DeviceId, DeviceKind, MonoTime, SyncItemId};
 use cpfs_identity_crypto::{
-    EpochKey, Identity, Member as TrustMember, MemberStatus, PublicIdentity, Scope, TrustState,
+    CryptoError, EpochKey, Identity, Member as TrustMember, MemberStatus, PublicIdentity, Scope,
+    TrustState,
 };
 use cpfs_index::{MemberWrite, Store};
 use cpfs_path_model::Linux;
@@ -30,7 +31,8 @@ use std::{
 
 /// The device key in the state directory.
 pub const DEVICE_KEY: &str = "device.key";
-const EPOCH: u64 = 1;
+/// The epoch of an item's first key; each revocation moves to the next.
+const FIRST_EPOCH: u64 = 1;
 const TERM: u64 = 1;
 
 /// The state directory, private to this user (0700): it holds the device key and the index.
@@ -101,15 +103,36 @@ fn copy(id: &Identity) -> Identity {
 /// R4/R5, H1).
 const TRUST_MARK: &str = "trust.list";
 
+/// Mark holding the newest trust head this device accepted (its counter only grows).
+const HEAD_MARK: &str = "trust.head";
+
 fn save_trust(store: &mut Store, item: SyncItemId, fleet: &Fleet) -> Result<(), RuntimeError> {
+    let trust = fleet.trust();
+    let mut marks = vec![(TRUST_MARK, trust.signed_list())];
+    marks.extend(trust.signed_head().map(|h| (HEAD_MARK, h)));
     store.commit_member(
         item,
         &MemberWrite {
-            marks: &[(TRUST_MARK, fleet.trust().signed_list())],
+            marks: &marks,
             ..MemberWrite::default()
         },
     )?;
     Ok(())
+}
+
+/// The newest epoch whose item key this device holds or can take from the depot.
+async fn newest_epoch(
+    control: &Client,
+    identity: &Identity,
+    fleet: &mut Fleet,
+    item: SyncItemId,
+    from: u64,
+) -> Result<u64, RuntimeError> {
+    let mut epoch = from;
+    while fetch_item_key(control, identity, fleet, item, epoch + 1, TERM).await? {
+        epoch += 1;
+    }
+    Ok(epoch)
 }
 
 struct DeviceSigner(Identity);
@@ -154,6 +177,10 @@ pub struct Agent {
     hub: Option<(Hub<Client>, Store)>,
     /// The trust list the hub was built for and the keys were wrapped under.
     hub_trust: u64,
+    /// The epoch new content is sealed under.
+    epoch: u64,
+    /// On the root: when it last signed a trust head.
+    head_at: Option<MonoTime>,
 }
 
 impl Agent {
@@ -196,6 +223,7 @@ impl Agent {
             return Err("root: the trust root is the Ubuntu machine (D5')".into());
         }
         let control = Self::client(&config, &connector, &identity, &clock);
+        let mono_now = clock.mono();
         let member_dir = config
             .state_dir
             .join(config.item.to_string())
@@ -215,6 +243,14 @@ impl Agent {
                 .apply(list)
                 .map_err(|e| format!("saved trust list: {e}"))?;
         }
+        if let Some(head) = saved.marks.get(HEAD_MARK) {
+            // Keeps the head counter across restarts; an expired head simply is not taken.
+            if let Err(e) = trust.accept_head(head, &crate::bootstrap::ClockRef(&*clock))
+                && !matches!(e, CryptoError::Stale | CryptoError::Replay)
+            {
+                return Err(format!("saved trust head: {e}"));
+            }
+        }
         let mut fleet = Fleet::new(config.root.clone(), trust);
         fleet.set_hub(config.item, TERM, config.root.device_id());
         let failed = |what: &str, e: RuntimeError| format!("{what}: {e}");
@@ -233,6 +269,18 @@ impl Agent {
                 .await
                 .map_err(|e| failed("first trust list", e))?;
         }
+        // The root vouches for its newest list at once; any other device must have a fresh head
+        // from it (ADR-005 §2).
+        if is_root {
+            publish_head(&control, &identity, &mut fleet, &*clock)
+                .await
+                .map_err(|e| failed("trust head", e))?;
+        } else if !follow_heads(&control, &mut fleet, &*clock)
+            .await
+            .map_err(|e| failed("trust head", e))?
+        {
+            return Err(failed("trust head", RuntimeError::TrustStale));
+        }
         save_trust(&mut store, config.item, &fleet).map_err(|e| failed("index", e))?;
         // The kind decides the network profile (D17): it must be the one the root admitted.
         if let Some(admitted) = fleet
@@ -247,9 +295,16 @@ impl Agent {
                 admitted.kind.label()
             ));
         }
-        let have = fetch_item_key(&control, &identity, &mut fleet, config.item, EPOCH, TERM)
-            .await
-            .map_err(|e| failed("item key", e))?;
+        let have = fetch_item_key(
+            &control,
+            &identity,
+            &mut fleet,
+            config.item,
+            FIRST_EPOCH,
+            TERM,
+        )
+        .await
+        .map_err(|e| failed("item key", e))?;
         if !have {
             if !is_root {
                 return Err(
@@ -261,20 +316,28 @@ impl Agent {
             if !first {
                 return Err("item key: the root's own wrap is missing from the depot".into());
             }
-            let key = EpochKey::generate(config.root.device_id(), Scope::Item(config.item), EPOCH)
-                .map_err(|e| format!("item key: {e}"))?;
-            fleet.add_key(Scope::Item(config.item), EPOCH, key);
+            let key = EpochKey::generate(
+                config.root.device_id(),
+                Scope::Item(config.item),
+                FIRST_EPOCH,
+            )
+            .map_err(|e| format!("item key: {e}"))?;
+            fleet.add_key(Scope::Item(config.item), FIRST_EPOCH, key);
             publish_item_key(
                 &control,
                 &identity,
                 &fleet,
                 config.item,
-                EPOCH,
+                FIRST_EPOCH,
                 &identity.public(),
             )
             .await
             .map_err(|e| failed("item key", e))?;
         }
+        // After a revocation the key changed: new content goes under the newest one.
+        let epoch = newest_epoch(&control, &identity, &mut fleet, config.item, FIRST_EPOCH)
+            .await
+            .map_err(|e| failed("item key", e))?;
         let guarded = GuardedRoot::<Linux>::open(
             &config.item_root,
             std::slice::from_ref(&config.item_root),
@@ -288,7 +351,7 @@ impl Agent {
             Self::client(&config, &connector, &identity, &clock),
             copy(&identity),
             config.item,
-            EPOCH,
+            epoch,
         );
         let member = Member::open(
             link,
@@ -309,6 +372,8 @@ impl Agent {
             store,
             hub: None,
             hub_trust: 0,
+            epoch,
+            head_at: is_root.then_some(mono_now),
         };
         if agent.is_root() {
             agent.refresh_hub().await.map_err(|e| failed("hub", e))?;
@@ -355,7 +420,7 @@ impl Agent {
                 &self.identity,
                 &self.fleet,
                 self.config.item,
-                EPOCH,
+                self.epoch,
                 public,
             )
             .await?;
@@ -376,7 +441,7 @@ impl Agent {
             Self::client(&self.config, &self.connector, &self.identity, &self.clock),
             copy(&self.identity),
             self.config.item,
-            EPOCH,
+            self.epoch,
             TERM,
             &devices,
             &store,
@@ -417,7 +482,55 @@ impl Agent {
         follow_trust(&self.control, &mut self.fleet).await?;
         let n =
             publish_trust_list(&self.control, &self.identity, &mut self.fleet, &members).await?;
-        save_trust(&mut self.store, self.config.item, &self.fleet)?;
+        self.vouch().await?;
+        self.refresh_hub().await?;
+        Ok(n)
+    }
+
+    /// The root signs a head for its newest list now, and keeps both.
+    async fn vouch(&mut self) -> Result<(), RuntimeError> {
+        publish_head(&self.control, &self.identity, &mut self.fleet, &*self.clock).await?;
+        self.head_at = Some(self.clock.mono());
+        save_trust(&mut self.store, self.config.item, &self.fleet)
+    }
+
+    /// The root revokes a device (ADR-005 §5): the next trust list marks it revoked (the depot
+    /// refuses it from then on), a head goes out at once, and the item key moves to a new epoch
+    /// wrapped only to the devices still active. What was sealed before stays readable to them
+    /// with the older keys; the revoked device keeps only what it already had (Q2).
+    pub async fn revoke(&mut self, device: DeviceId) -> Result<u64, RuntimeError> {
+        if !self.is_root() || device == self.identity.public().device_id() {
+            return Err(RuntimeError::NotRoot);
+        }
+        follow_trust(&self.control, &mut self.fleet).await?;
+        let members: Vec<TrustMember> = self
+            .fleet
+            .trust()
+            .members()
+            .iter()
+            .map(|m| TrustMember {
+                status: if m.public.device_id() == device {
+                    MemberStatus::Revoked
+                } else {
+                    m.status
+                },
+                ..m.clone()
+            })
+            .collect();
+        let n =
+            publish_trust_list(&self.control, &self.identity, &mut self.fleet, &members).await?;
+        self.vouch().await?;
+        let next = self.epoch + 1;
+        let key = EpochKey::generate(
+            self.config.root.device_id(),
+            Scope::Item(self.config.item),
+            next,
+        )?;
+        self.fleet.add_key(Scope::Item(self.config.item), next, key);
+        self.epoch = next;
+        self.member.link_mut().set_epoch(next);
+        // Rebuilt with the active members only, wrapping the new key to each of them.
+        self.hub = None;
         self.refresh_hub().await?;
         Ok(n)
     }
@@ -425,12 +538,43 @@ impl Agent {
     /// One round: follow the trust lists, sync the member, and on the root run the hub. Returns
     /// whether anything happened or is still waiting.
     pub async fn round(&mut self) -> Result<bool, RuntimeError> {
-        let before = self.fleet.trust().version();
-        if follow_trust(&self.control, &mut self.fleet).await? != before {
-            save_trust(&mut self.store, self.config.item, &self.fleet)?;
-        }
+        let before = (
+            self.fleet.trust().version(),
+            self.fleet.trust().max_head_counter(),
+        );
+        follow_trust(&self.control, &mut self.fleet).await?;
         if self.is_root() {
+            let due = self
+                .head_at
+                .is_none_or(|at| self.clock.mono().since(at).is_none_or(|d| d >= HEAD_EVERY));
+            if due || self.fleet.trust().version() != before.0 {
+                self.vouch().await?;
+            }
             self.refresh_hub().await?;
+        } else {
+            // No fresh word from the root for 72 hours: stop before syncing anything (Q5).
+            if !follow_heads(&self.control, &mut self.fleet, &*self.clock).await? {
+                return Err(RuntimeError::TrustStale);
+            }
+            let epoch = newest_epoch(
+                &self.control,
+                &self.identity,
+                &mut self.fleet,
+                self.config.item,
+                self.epoch,
+            )
+            .await?;
+            if epoch != self.epoch {
+                self.epoch = epoch;
+                self.member.link_mut().set_epoch(epoch);
+            }
+        }
+        let after = (
+            self.fleet.trust().version(),
+            self.fleet.trust().max_head_counter(),
+        );
+        if after != before {
+            save_trust(&mut self.store, self.config.item, &self.fleet)?;
         }
         let clock = self.clock.clone();
         let mut busy = self

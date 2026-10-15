@@ -2,19 +2,94 @@
 //! - the trust root publishes trust lists in order as `trust/tl-<n>`; every device follows them
 //!   (the depot checks each list before storing it, every device checks it again);
 //! - the hub wraps each item key to each member as `hub/i/<item>/kw/<epoch>/<member>`; a member
-//!   unwraps only its own, issued by the hub of the item.
+//!   unwraps only its own, issued by the hub of the item;
+//! - the root signs a trust head `hub/th/<k>` (newest list, rising `k`, issue time) at least every
+//!   6 hours; a device that has seen no fresh head for 72 hours stops (ADR-005 §2): a withheld
+//!   revocation cannot last.
 use crate::{Fleet, RuntimeError};
 use cpfs_channel::{
     Channel, ChannelError,
     proto::{ObjectName, Prefix, number},
 };
-use cpfs_core_types::{DeviceId, SyncItemId};
+use cpfs_core_types::{Clock, DeviceId, SyncItemId};
 use cpfs_identity_crypto::{
-    Domain, Identity, Member, PublicIdentity, Scope, sign_trust_list, unwrap_key, wrap_key,
+    CryptoError, Domain, Identity, Member, PublicIdentity, Scope, sign_trust_head, sign_trust_list,
+    unwrap_key, wrap_key,
 };
 use cpfs_transfer::{Keyring, keywrap_name};
 
 const TRUST: &str = "trust/";
+const HEADS: &str = "hub/th/";
+/// The root signs a new head at least this often (ADR-005 §2).
+pub const HEAD_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+fn head_name(k: u64) -> Result<ObjectName, RuntimeError> {
+    Ok(ObjectName::parse(&format!("{HEADS}{k:016x}"))?)
+}
+
+/// The root signs and publishes the next trust head for its newest list.
+pub async fn publish_head<C: Channel>(
+    channel: &C,
+    root: &Identity,
+    fleet: &mut Fleet,
+    clock: &dyn Clock,
+) -> Result<u64, RuntimeError> {
+    let trust = fleet.trust();
+    let k = trust.max_head_counter() + 1;
+    let wall = clock.wall().map_err(|_| RuntimeError::Clock)?;
+    let head = sign_trust_head(root, trust.version(), k, trust.hash(), wall)?;
+    channel.create(&head_name(k)?, &head).await?;
+    fleet.trust_mut().accept_head(&head, &ClockRef(clock))?;
+    Ok(k)
+}
+
+/// Takes the newest head published after the one this device holds. Returns whether the device
+/// is fresh (a head for its newest list, issued and received within 72 hours).
+pub async fn follow_heads<C: Channel>(
+    channel: &C,
+    fleet: &mut Fleet,
+    clock: &dyn Clock,
+) -> Result<bool, RuntimeError> {
+    let prefix = Prefix::parse(HEADS)?;
+    // Only heads newer than the one held are listed.
+    let held = fleet.trust().max_head_counter();
+    let mut after = if held > 0 {
+        Some(head_name(held)?)
+    } else {
+        None
+    };
+    let mut newest = None;
+    for _ in 0..MAX_TRUST_PAGES {
+        let page = channel.list(&prefix, after.as_ref()).await?;
+        let Some(last) = page.last() else { break };
+        after = Some(last.name.clone());
+        newest = Some(last.name.clone());
+    }
+    if let Some(name) = newest {
+        let bytes = channel.get(&name, None).await?.bytes;
+        // An old or foreign head is simply not taken: freshness decides below.
+        if let Err(e) = fleet.trust_mut().accept_head(&bytes, &ClockRef(clock))
+            && !matches!(
+                e,
+                CryptoError::Replay | CryptoError::Stale | CryptoError::Domain
+            )
+        {
+            return Err(e.into());
+        }
+    }
+    Ok(fleet.trust().ensure_fresh(&ClockRef(clock)).is_ok())
+}
+
+/// `TrustState` takes a sized clock.
+pub(crate) struct ClockRef<'a>(pub(crate) &'a dyn Clock);
+impl Clock for ClockRef<'_> {
+    fn wall(&self) -> Result<cpfs_core_types::WallTime, cpfs_core_types::TimeError> {
+        self.0.wall()
+    }
+    fn mono(&self) -> cpfs_core_types::MonoTime {
+        self.0.mono()
+    }
+}
 /// Listing pages read for trust lists at most: a depot cannot keep a device listing forever.
 const MAX_TRUST_PAGES: usize = 64;
 

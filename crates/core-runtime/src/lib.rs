@@ -17,7 +17,10 @@ mod member;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use agent::{Agent, DEVICE_KEY, init_root, load_or_create_identity, public_hex};
-pub use bootstrap::{fetch_item_key, follow_trust, publish_item_key, publish_trust_list};
+pub use bootstrap::{
+    HEAD_EVERY, fetch_item_key, follow_heads, follow_trust, publish_head, publish_item_key,
+    publish_trust_list,
+};
 pub use config::{AgentConfig, parse_agent_config};
 pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_INLINE, Node, Scan, sha256, sha256_of};
 #[cfg(any(target_os = "linux", target_os = "android"))]

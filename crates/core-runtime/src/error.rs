@@ -25,6 +25,9 @@ pub enum RuntimeError {
     Random,
     /// Only the trust root may do this (admit a device).
     NotRoot,
+    /// No fresh trust head for 72 hours: a revocation may be withheld, so the item stops until
+    /// the root is heard from again (ADR-005 §2, Q5).
+    TrustStale,
 }
 
 impl From<TransferError> for RuntimeError {
@@ -72,7 +75,9 @@ impl Classify for RuntimeError {
             Self::Model(e) => e.class(),
             Self::Disk(e) => e.class(),
             Self::Gap | Self::Random => ErrorClass::Retryable,
-            Self::Fork | Self::MissingKey | Self::Clock | Self::NotRoot => ErrorClass::NeedsUser,
+            Self::Fork | Self::MissingKey | Self::Clock | Self::NotRoot | Self::TrustStale => {
+                ErrorClass::NeedsUser
+            }
         }
     }
     fn code(&self) -> &'static str {
@@ -88,6 +93,7 @@ impl Classify for RuntimeError {
             Self::Clock => "runtime.clock",
             Self::Random => "runtime.random",
             Self::NotRoot => "runtime.not_root",
+            Self::TrustStale => "runtime.trust_stale",
         }
     }
 }

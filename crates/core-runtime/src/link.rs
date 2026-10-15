@@ -62,6 +62,12 @@ impl<C: Channel> Link<C> {
         }
     }
 
+    /// Batches and blobs are sealed under this epoch's key from now on (after a key rotation);
+    /// what was sealed before stays readable with the older keys.
+    pub fn set_epoch(&mut self, epoch: u64) {
+        self.epoch = epoch;
+    }
+
     pub fn item(&self) -> SyncItemId {
         self.item
     }
