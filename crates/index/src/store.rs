@@ -2,14 +2,14 @@
 //! writer per database, every batch of events committed in a single transaction.
 use crate::{
     BlobId, Canonical, CanonicalParts, Content, ContentChange, EntryId, EntryKind, EntryState,
-    Event, ExistChange, Group, History, Mark, ModelError, NameChange, ProposalId, RejectCode, Seq,
-    Sha256, Status,
+    Event, ExistChange, Group, History, Mark, ModelError, NameChange, Proposal, ProposalId,
+    RejectCode, Seq, Sha256, Status, Synced, decode_proposal, encode_proposal,
 };
 use cpfs_core_types::{Classify, DeviceId, ErrorClass, SyncItemId};
 use cpfs_path_model::Name;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     fs::{File, OpenOptions, TryLockError},
     path::Path,
@@ -20,7 +20,8 @@ pub const DB_FILE: &str = "state.db";
 pub const LOCK_FILE: &str = "state.lock";
 
 /// Forward-only migrations; `PRAGMA user_version` is the number applied (ADR-008 §4).
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE kv (item BLOB NOT NULL, key TEXT NOT NULL, value INTEGER NOT NULL,
     PRIMARY KEY (item, key));
 CREATE TABLE entries (item BLOB NOT NULL, id BLOB NOT NULL, parent BLOB, name TEXT NOT NULL,
@@ -45,7 +46,22 @@ CREATE TABLE last_by (item BLOB NOT NULL, device BLOB NOT NULL, entry BLOB NOT N
     grp INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (item, device, entry, grp));
 CREATE TABLE aliases (item BLOB NOT NULL, entry BLOB NOT NULL, target BLOB NOT NULL,
     PRIMARY KEY (item, entry));
-"];
+",
+    "
+CREATE TABLE synced (item BLOB NOT NULL, entry BLOB NOT NULL, kind INTEGER NOT NULL,
+    content_seq INTEGER NOT NULL, exist_seq INTEGER NOT NULL, live INTEGER NOT NULL, sha256 BLOB,
+    name_seq INTEGER NOT NULL, parent BLOB, name TEXT NOT NULL,
+    held_content INTEGER, held_exist INTEGER, PRIMARY KEY (item, entry));
+CREATE TABLE file_ids (item BLOB NOT NULL, entry BLOB NOT NULL, file_id BLOB NOT NULL,
+    PRIMARY KEY (item, entry), UNIQUE (item, file_id));
+CREATE TABLE outbox (item BLOB NOT NULL, proposal BLOB NOT NULL, pos INTEGER NOT NULL,
+    bytes BLOB NOT NULL, PRIMARY KEY (item, proposal));
+CREATE TABLE cursors (item BLOB NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL,
+    PRIMARY KEY (item, name));
+CREATE TABLE intents (item BLOB NOT NULL, id INTEGER NOT NULL, kind TEXT NOT NULL,
+    body BLOB NOT NULL, step INTEGER NOT NULL, PRIMARY KEY (item, id));
+",
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoreError {
@@ -161,6 +177,9 @@ fn seq(v: i64) -> Result<Seq, StoreError> {
 fn position(v: usize) -> Result<i64, StoreError> {
     i64::try_from(v).map_err(|_| StoreError::Corrupt)
 }
+fn uint(v: i64) -> Result<u64, StoreError> {
+    u64::try_from(v).map_err(|_| StoreError::Corrupt)
+}
 fn int(v: u64) -> Result<i64, StoreError> {
     i64::try_from(v).map_err(|_| StoreError::Corrupt)
 }
@@ -255,8 +274,20 @@ impl Store {
         if events.last().is_some_and(|e| e.seq().get() != state.head()) {
             return Err(StoreError::Corrupt);
         }
-        let item = item.as_bytes().to_vec();
         let tx = self.conn.transaction()?;
+        Self::save_events(&tx, item, state, events)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The canonical part of a save, inside the caller's transaction.
+    fn save_events(
+        tx: &Transaction<'_>,
+        item: SyncItemId,
+        state: &Canonical,
+        events: &[Event],
+    ) -> Result<(), StoreError> {
+        let item = item.as_bytes().to_vec();
         let mut entries = BTreeSet::new();
         for event in events {
             if let Some(id) = touched(event) {
@@ -285,13 +316,12 @@ impl Store {
             }
         }
         for id in entries {
-            Self::write_entry(&tx, &item, state, id)?;
+            Self::write_entry(tx, &item, state, id)?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO kv VALUES (?1, 'head', ?2)",
             params![item, int(state.head())?],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -586,5 +616,283 @@ impl Store {
             parts.aliases.push((entry_id(a)?, entry_id(b)?));
         }
         Ok(Canonical::restore(parts)?)
+    }
+}
+
+/// What one sync round of a member changes, committed in one transaction (ADR-008 §3): canonical
+/// events, layer (b), the file-id map, the outbox and the cursors. The depot feed cursor is
+/// saved with the results it covers, never before (no change is skipped after a crash).
+#[derive(Default)]
+pub struct MemberWrite<'a> {
+    /// Events already applied to `state` (empty: the canonical state is unchanged).
+    pub events: &'a [Event],
+    pub state: Option<&'a Canonical>,
+    /// `None` removes the entry's layer (b).
+    pub synced: &'a [(EntryId, Option<Synced>)],
+    /// Platform file identity of an entry on this disk; `None` forgets it.
+    pub file_ids: &'a [(EntryId, Option<Vec<u8>>)],
+    /// Proposals frozen into the outbox, in send order.
+    pub queued: &'a [Proposal],
+    /// Proposals whose result arrived.
+    pub done: &'a [ProposalId],
+    pub cursors: &'a [(&'a str, u64)],
+}
+
+/// A member's persisted layer (b) and send state.
+#[derive(Debug, Default, PartialEq)]
+pub struct MemberState {
+    pub synced: BTreeMap<EntryId, Synced>,
+    pub file_ids: BTreeMap<EntryId, Vec<u8>>,
+    /// Outbox in send order, decoded from the frozen bytes.
+    pub outbox: Vec<Proposal>,
+    pub cursors: BTreeMap<String, u64>,
+}
+
+/// A multi-step disk operation in flight (ADR-008 §3): the runtime finishes or undoes it at
+/// start-up, before the first scan.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Intent {
+    pub id: u64,
+    pub kind: String,
+    pub body: Vec<u8>,
+    pub step: u32,
+}
+
+fn opt_int(v: Option<u64>) -> Result<Option<i64>, StoreError> {
+    v.map(int).transpose()
+}
+
+impl Store {
+    pub fn commit_member(
+        &mut self,
+        item: SyncItemId,
+        write: &MemberWrite<'_>,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        if let Some(state) = write.state {
+            if write
+                .events
+                .last()
+                .is_some_and(|e| e.seq().get() != state.head())
+            {
+                return Err(StoreError::Corrupt);
+            }
+            Self::save_events(&tx, item, state, write.events)?;
+        } else if !write.events.is_empty() {
+            return Err(StoreError::Corrupt);
+        }
+        let it = item.as_bytes().as_slice();
+        for (entry, synced) in write.synced {
+            match synced {
+                None => {
+                    tx.execute(
+                        "DELETE FROM synced WHERE item = ?1 AND entry = ?2",
+                        params![it, entry.as_bytes()],
+                    )?;
+                }
+                Some(b) => {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO synced VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        params![
+                            it,
+                            entry.as_bytes(),
+                            kind_code(b.kind),
+                            int(b.content_seq)?,
+                            int(b.exist_seq)?,
+                            b.live,
+                            b.sha256.map(|s| s.as_bytes().to_vec()),
+                            int(b.name_seq)?,
+                            b.parent.map(|p| p.as_bytes().to_vec()),
+                            b.name.as_str(),
+                            opt_int(b.held_base.map(|h| h.0))?,
+                            opt_int(b.held_base.map(|h| h.1))?,
+                        ],
+                    )?;
+                }
+            }
+        }
+        for (entry, file_id) in write.file_ids {
+            tx.execute(
+                "DELETE FROM file_ids WHERE item = ?1 AND entry = ?2",
+                params![it, entry.as_bytes()],
+            )?;
+            if let Some(id) = file_id {
+                tx.execute(
+                    "INSERT INTO file_ids VALUES (?1, ?2, ?3)",
+                    params![it, entry.as_bytes(), id],
+                )?;
+            }
+        }
+        for id in write.done {
+            tx.execute(
+                "DELETE FROM outbox WHERE item = ?1 AND proposal = ?2",
+                params![it, id.as_bytes()],
+            )?;
+        }
+        let next: i64 = tx.query_row(
+            "SELECT coalesce(max(pos), 0) + 1 FROM outbox WHERE item = ?1",
+            params![it],
+            |r| r.get(0),
+        )?;
+        for (offset, proposal) in write.queued.iter().enumerate() {
+            let bytes = encode_proposal(proposal)?;
+            // Frozen once: a proposal already queued keeps its first bytes (ADR-008 §2).
+            tx.execute(
+                "INSERT OR IGNORE INTO outbox VALUES (?1, ?2, ?3, ?4)",
+                params![it, proposal.id.as_bytes(), next + position(offset)?, bytes],
+            )?;
+        }
+        for (name, value) in write.cursors {
+            tx.execute(
+                "INSERT OR REPLACE INTO cursors VALUES (?1, ?2, ?3)",
+                params![it, name, int(*value)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_member(&self, item: SyncItemId) -> Result<MemberState, StoreError> {
+        let it = item.as_bytes().as_slice();
+        let mut state = MemberState::default();
+        let mut stmt = self.conn.prepare(
+            "SELECT entry, kind, content_seq, exist_seq, live, sha256, name_seq, parent, name,
+                    held_content, held_exist FROM synced WHERE item = ?1",
+        )?;
+        let rows = stmt.query_map(params![it], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, bool>(4)?,
+                r.get::<_, Option<Vec<u8>>>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, Option<Vec<u8>>>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, Option<i64>>(9)?,
+                r.get::<_, Option<i64>>(10)?,
+            ))
+        })?;
+        for row in rows {
+            let (entry, kind, cs, es, live, sha, ns, parent, text, hc, he) = row?;
+            let held_base = match (hc, he) {
+                (Some(c), Some(e)) => Some((uint(c)?, uint(e)?)),
+                (None, None) => None,
+                _ => return Err(StoreError::Corrupt),
+            };
+            state.synced.insert(
+                entry_id(entry)?,
+                Synced {
+                    kind: kind_of(kind)?,
+                    content_seq: uint(cs)?,
+                    exist_seq: uint(es)?,
+                    live,
+                    sha256: sha.map(|s| bytes(s).map(Sha256::from_bytes)).transpose()?,
+                    name_seq: uint(ns)?,
+                    parent: parent.map(entry_id).transpose()?,
+                    name: name(text)?,
+                    held_base,
+                },
+            );
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT entry, file_id FROM file_ids WHERE item = ?1")?;
+        for row in stmt.query_map(params![it], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })? {
+            let (entry, id) = row?;
+            state.file_ids.insert(entry_id(entry)?, id);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT bytes FROM outbox WHERE item = ?1 ORDER BY pos")?;
+        for row in stmt.query_map(params![it], |r| r.get::<_, Vec<u8>>(0))? {
+            state.outbox.push(decode_proposal(&row?)?);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, value FROM cursors WHERE item = ?1")?;
+        for row in stmt.query_map(params![it], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })? {
+            let (key, value) = row?;
+            state.cursors.insert(key, uint(value)?);
+        }
+        Ok(state)
+    }
+
+    /// Records an intent before its first disk step (committed, so a crash leaves it behind).
+    pub fn begin_intent(
+        &mut self,
+        item: SyncItemId,
+        kind: &str,
+        body: &[u8],
+    ) -> Result<u64, StoreError> {
+        let it = item.as_bytes().as_slice();
+        let tx = self.conn.transaction()?;
+        let id: i64 = tx.query_row(
+            "SELECT coalesce(max(id), 0) + 1 FROM intents WHERE item = ?1",
+            params![it],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO intents VALUES (?1, ?2, ?3, ?4, 0)",
+            params![it, id, kind, body],
+        )?;
+        tx.commit()?;
+        uint(id)
+    }
+
+    /// Marks a step of the intent done.
+    pub fn advance_intent(
+        &mut self,
+        item: SyncItemId,
+        id: u64,
+        step: u32,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE intents SET step = ?3 WHERE item = ?1 AND id = ?2",
+            params![item.as_bytes().as_slice(), int(id)?, step],
+        )?;
+        if changed == 1 {
+            Ok(())
+        } else {
+            Err(StoreError::Corrupt)
+        }
+    }
+
+    pub fn finish_intent(&mut self, item: SyncItemId, id: u64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM intents WHERE item = ?1 AND id = ?2",
+            params![item.as_bytes().as_slice(), int(id)?],
+        )?;
+        Ok(())
+    }
+
+    /// Intents left by a crash, oldest first.
+    pub fn open_intents(&self, item: SyncItemId) -> Result<Vec<Intent>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, kind, body, step FROM intents WHERE item = ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![item.as_bytes().as_slice()], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, u32>(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, kind, body, step) = row?;
+            Ok(Intent {
+                id: uint(id)?,
+                kind,
+                body,
+                step,
+            })
+        })
+        .collect()
     }
 }

@@ -44,7 +44,7 @@
 - [x] H7 — Depot ký phản hồi (M6 của review): khóa riêng của depot, client ghim qua `Verifier`; đối chứng 2/2.
 - [ ] H8 — Chạy depot thật trên Windows sau tunnel và chạy contract suite từ máy công ty (cần chủ dự án đồng ý gửi dữ liệu giả qua Internet).
 - [ ] R3 — sim-harness mở rộng: Drive giả (trễ, giao trùng, gộp), crash giữa bước, offline/mất index; I3/I7/I8 trên chuỗi ngẫu nhiên.
-- [ ] S2 — Phía thành viên trong index: lớp (b) `local_files`, outbox (byte đóng băng, ID sinh sẵn, `UploadState`), `drive_state` (page token cùng transaction), journal ý định.
+- [x] S2 — Codec nhị phân có giới hạn cho `Proposal`/`Batch` (property round-trip, byte ngẫu nhiên không panic); migration v2 (expand-only, backup `VACUUM INTO`): `synced` (lớp b), `file_ids`, `outbox` (byte đóng băng, giữ thứ tự), `cursors`, `intents`; `commit_member` một transaction cho sự kiện + lớp (b) + outbox + con trỏ; `load_member`; journal ý định. Ghi chú gốc của task: lớp (b) `local_files`, outbox (byte đóng băng, ID sinh sẵn, `UploadState`), `drive_state` (page token cùng transaction), journal ý định.
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 

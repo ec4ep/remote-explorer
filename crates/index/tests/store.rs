@@ -129,7 +129,7 @@ fn sample() -> (Canonical, Vec<Vec<Event>>) {
 fn saved_state_reloads_identically_across_items_and_reopens() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
     let (mut c, batches) = sample();
     store.save(item(1), &c, &batches[0]).unwrap();
     commit(&mut store, item(1), &mut c, &batches[1]);
@@ -161,6 +161,29 @@ fn one_writer_per_database() {
     assert_eq!(Store::open(dir.path()).err(), Some(StoreError::Locked));
     drop(first);
     assert!(Store::open(dir.path()).is_ok());
+}
+
+/// A version-1 index (canonical tables only) gains the member tables, after a backup, and keeps
+/// its data (ADR-008 §4, expand only).
+#[test]
+fn a_version_one_index_is_upgraded_after_a_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let (mut c, batches) = sample();
+    store.save(item(1), &c, &batches[0]).unwrap();
+    commit(&mut store, item(1), &mut c, &batches[1]);
+    drop(store);
+    let raw = rusqlite::Connection::open(dir.path().join(DB_FILE)).unwrap();
+    raw.execute_batch(
+        "DROP TABLE synced; DROP TABLE file_ids; DROP TABLE outbox; DROP TABLE cursors;
+         DROP TABLE intents; PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(raw);
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 2);
+    assert!(store.load(item(1)).unwrap() == c);
+    assert!(dir.path().join(format!("{DB_FILE}.bak-1")).exists());
 }
 
 #[test]
