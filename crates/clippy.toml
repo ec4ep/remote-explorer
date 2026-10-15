@@ -31,6 +31,10 @@ disallowed-methods = [
   { path = "tokio::net::TcpStream::connect", reason = "chỉ drive-channel/src/net, qua proxy trong config (D17)", allow-invalid = true },
   { path = "tokio::net::TcpSocket::connect", reason = "chỉ drive-channel/src/net, qua proxy trong config (D17)", allow-invalid = true },
   { path = "tokio::net::UdpSocket::bind", reason = "không có UDP sau proxy công ty (01)", allow-invalid = true },
+  # Bản *at của rustix (D29/G1): xóa, đổi tên chỉ trong platform-adapters/src/guarded_fs.
+  { path = "rustix::fs::unlinkat", reason = "đi qua lớp chặn path của platform-adapters", allow-invalid = true },
+  { path = "rustix::fs::renameat", reason = "đi qua lớp chặn path của platform-adapters", allow-invalid = true },
+  { path = "rustix::fs::renameat_with", reason = "đi qua lớp chặn path của platform-adapters", allow-invalid = true },
   # Đồng hồ: chỉ SystemClock của core-types được đọc (R11, SPEC.md §5).
   { path = "std::time::SystemTime::now", reason = "dùng trait Clock của core-types" },
   { path = "std::time::Instant::now", reason = "dùng trait Clock của core-types" },

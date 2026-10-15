@@ -48,7 +48,7 @@ Mỗi dòng ghi lệnh cho ra kết luận. Dòng nào có số mà không có l
 
 | Nhóm | Bị cấm | Chỉ được gọi ở | Lý do |
 |---|---|---|---|
-| Xóa, đổi tên, ghi đè | `std::fs::{remove_file, remove_dir, remove_dir_all, rename, copy, write}`, `File::create`, `OpenOptions::truncate` | `crates/platform-adapters/src/guarded_fs/` (lớp chặn path) | CLAUDE.md, I6, ADR-003 §7 |
+| Xóa, đổi tên, ghi đè | `std::fs::{remove_file, remove_dir, remove_dir_all, rename, copy, write}`, `File::create`, `OpenOptions::truncate`; `rustix::fs::{unlinkat, renameat, renameat_with}` (thêm 2026-10-15) | `crates/platform-adapters/src/guarded_fs/` (lớp chặn path) | CLAUDE.md, I6, ADR-003 §7 |
 | Mạng | `TcpStream::connect`, `TcpStream::connect_timeout`, `UdpSocket::bind` của `std::net`; `TcpStream::connect`, `TcpSocket::connect`, `UdpSocket::bind` của `tokio::net` (thêm 2026-10-15 theo D27, có ca đối chứng) | `crates/drive-channel/src/net/` | D17, proxy tường minh. Mạng công ty không có UDP (01) |
 | Đồng hồ | `SystemTime::now`, `Instant::now` | `crates/core-types/src/time.rs` (`SystemClock`) | R11, SPEC.md §5 (crate thuần không đọc đồng hồ) |
 | Biến môi trường | `std::env::var`, `std::env::var_os` | `crates/agent-desktop/src/main.rs`, chỉ để tìm thư mục config | D17: proxy chỉ lấy từ config, không lấy từ env |

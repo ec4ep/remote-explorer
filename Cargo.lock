@@ -235,6 +235,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpfs-platform-adapters"
+version = "0.1.0"
+dependencies = [
+ "cpfs-core-types",
+ "cpfs-path-model",
+ "getrandom 0.4.3",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "cpfs-sync-engine"
 version = "0.1.0"
 dependencies = [

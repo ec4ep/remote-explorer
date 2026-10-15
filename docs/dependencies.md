@@ -73,3 +73,7 @@ Không có dependency thường mới: chỉ `cpfs-core-types` và `cpfs-path-mo
 ## sync-engine — 2026-10-15
 
 Normal: `cpfs-core-types`, `cpfs-path-model`, `cpfs-index` (chiều CAPABILITY-MAP) và sha2 0.11.0 (bản đã duyệt ở identity-crypto) để tính `EntryId` tất định cho bản conflict. Dev: proptest 1.11.0. Crate thuần: không IO, không đồng hồ, không RNG.
+
+## platform-adapters — 2026-10-15
+
+Normal (chỉ Linux/Android): rustix 1.1.5 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; owner `sunfishcode`; [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix); đã có trong lockfile qua tempfile) với `std`, `fs` cho các syscall `*at`, `renameat2`, `statx` không cần `unsafe`; getrandom 0.4.3 (đã duyệt) cho tên tạm 128 bit. Dev: tempfile 3.27.0. Windows là lát riêng sau probe W1–W3.
