@@ -122,7 +122,7 @@ Hub là hàm `(trạng thái chuẩn, đề xuất, giờ của hub) → sự ki
 | `delete` | rỗng | Chấp nhận. Các máy đưa file vào thùng rác |
 | `delete` | `P` thắng | Chấp nhận. Hub tạo bản conflict từ nội dung hiện tại của bên kia, nếu bên kia đã sửa |
 | `delete` | `P` thua | Từ chối (`delete.edited_concurrently`). `P` tải bản hiện tại về |
-| `delete` | Entry đã bị xóa rồi | Không làm gì, không ghi sự kiện |
+| `delete` | Entry đã bị xóa rồi | Máy gửi đã thấy lần xóa đó (`base_exist` ≥ `ver_exist`): không làm gì, không ghi sự kiện. **Xóa đồng thời** (`base_exist` < `ver_exist`): vẫn ghi `accept` (entry giữ `deleted`, `ver_exist` thuộc máy này), để lệnh xóa được tính vào `S` của các bản sửa đồng thời đến sau. Sửa 2026-10-15 (D22): mô hình chạy được của Q9 cho thấy nếu bỏ qua, thì với U xóa, W sửa, A xóa và thứ tự A → U → W, bản sửa của W chỉ phải thắng A và làm file sống lại, trái D3 |
 | `delete` thư mục | — | `P` gửi `delete` cho từng entry con mà nó đã thấy (kèm base của từng cái), rồi mới tới thư mục. Thư mục chỉ bị xóa khi không còn con nào sống, bất kể con đó được tạo, được sửa hay được chuyển vào sau đó (`delete.not_empty`) |
 | `purge` (`v`) | — | Chấp nhận nếu nội dung hiện tại vẫn là `v`. Không thì `purge.newer_version` |
 | `edit`, `delete` trên entry đã bị xóa hẳn | — | `entry.purged`. Bản `edit` được gửi lại như một entry mới |
@@ -341,6 +341,10 @@ Trước khi được xác nhận, file được giữ nguyên, không bị gử
 | 10 | Phát hiện thay đổi và di chuyển (a–d) | Actionable, cộng rủi ro còn lại cho (a) | §10 |
 | 11 | Hub dựng lại từ checkpoint thiếu thông tin cần thiết | Actionable | §1, §9 |
 | 12 | ADR-006 mâu thuẫn; số mục tham chiếu đã cũ; luật "chuỗi mang ưu tiên" được chốt mà không hỏi | Actionable | ADR-006 đã sửa; §4 kèm Q6 |
+
+## Kiểm bằng mô hình chạy được (Q9, 2026-10-15)
+
+`crates/sync-engine` cài §4–§6 thành hàm thuần; `tests/order.rs` sinh đề xuất đồng thời của 3 máy và giao theo cả 6 thứ tự. Mô hình tìm ra một lỗi ở bảng §5.1 (xóa đồng thời lên entry đã xóa, xem dòng tương ứng) và xác nhận một hệ quả đúng I4b: nội dung bên trong một entry đã xóa có thể khác theo thứ tự, còn trạng thái đã xóa và việc giữ nội dung bên thua thì không đổi.
 
 ## Cần chủ dự án quyết
 

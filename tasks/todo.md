@@ -27,9 +27,10 @@
 - [x] D3c — `Uploader` resumable (get trước khi mở session, đồng bộ offset khi tiếp tục và sau lỗi, mở lại 1 lần khi session hết hạn, chặn stall/offset vô lý, `LocalIo`), `ChunkSizer` EWMA 1–16 MiB bội 256 KiB, `backoff` 2ⁿ s + jitter trần 64 s, timeout theo kích thước (DC4/DC6). 15 test (gồm DriveChannel kịch bản cho stall, offset vô lý, session mất giữa chừng, mất phản hồi chunk cuối) + 2 unit; đối chứng 3/3; `task` qua.
 - [x] K3 — Checkpoint Sprint 2: `tools/check.sh checkpoint` qua (57 s; gitleaks toàn lịch sử, property 10000, build chéo Windows, 49 controls; C14 Android SKIP, chưa kiểm). Review `security-auditor`: 0 Critical/High; đã sửa M (403 lạ → `Forbidden` NeedsUser thay vì `IdBurned`), range tràn số/trần 16 MiB, kiểm `Content-Range` 206, id/digest của object vừa tạo, 308 báo nhận vượt số đã gửi, `Debug` của `HttpResponse`, `Host` từ chối IPv4, status line CONNECT; thêm test biến môi trường proxy bị bỏ qua. Đối chứng 3/3. Trade-off giữ: bản sao form body token không zeroize sau khi vào hyper (D6).
 - [x] E1 — `cpfs-index` kiểu chuẩn (`EntryId`, `Seq`, `Mark`, `EntryState`, lịch sử, `Proposal`, `Event`, `RejectCode`) và `Canonical::apply` nguyên tử + `verify()`. Property `verify()` tìm ra 2 lỗi thật (thư mục còn con rời `Live`; dời thư mục vào con cháu) — đã sửa và ghim test; đối chứng 3/3; property 10000; `task` qua.
-- [ ] E2 — `sync-engine` phân xử nội dung–tồn tại (ADR-003 §5.1), verdict/stale/batch_reject, V5 mọi thứ tự.
-- [ ] E3 — Tên, tạo, trùng tên, khôi phục cha, gộp thư mục, vòng (§5.2).
-- [ ] E4 — Property thứ tự đến I3/I4/I8.
+- [x] E2 — `sync-engine::arbitrate` (§5.1 sửa/xóa/purge, verdict, stale, batch_reject, bản conflict id tất định), V5 cả 6 thứ tự; đối chứng 3/3.
+- [x] E3 — Move/name.lost/vòng/parent, create (gộp thư mục + alias, trùng hash, xếp hạng tên, `unseen`), khôi phục cha bị xóa (đổi tên nếu trùng), create dưới thư mục purged bị từ chối. 11 test luật.
+- [x] E4 — Property 6 thứ tự đến (I3/I4b/I2 phía hub/I4a/I8), 10000 ca. **Mô hình tìm ra lỗi ADR-003 §5.1**: xóa đồng thời lên entry đã xóa bị bỏ qua → bản sửa thấp hơn làm file sống lại; đã sửa (ghi lại lệnh xóa đồng thời), sửa ADR-003, ghim test hồi quy. `task` qua.
+- [ ] E4b — Mở rộng mô hình: tạo mới trùng tên, thư mục lồng, nhiều vòng đề xuất nối tiếp, Members có thiết bị cùng loại.
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 

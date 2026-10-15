@@ -23,6 +23,7 @@ D22/D25/D29: triển khai theo ADR-003 (bản 3), PROTOCOL §5, SPEC §6.2. `syn
 
 - Unit theo từng dòng bảng ADR-003 §5.1, §5.2, V5 (U, W, A cùng sửa từ v1).
 - Property (proptest, PROPTEST_CASES ở checkpoint): sinh đề xuất đồng thời ngẫu nhiên từ 3 thiết bị trên vài entry; với mọi hoán vị thứ tự đến của các batch, **bản thắng và trạng thái còn/mất giống nhau** (I4b, I3); mọi nội dung đề xuất hoặc được chấp nhận, hoặc thành bản conflict, hoặc bị từ chối với `conflict.lost` (máy gửi tự giữ, I2 phía hub); giao lại cùng batch không đổi trạng thái (I4a); sửa nối tiếp không sinh conflict (I8); chỉ mục tên khớp và không có hai entry `Live` trùng `NameKey` trong một thư mục.
+- Kết quả của E4 (2026-10-15): với xóa đồng thời với sửa, nội dung "bên trong" một entry đã xóa phụ thuộc thứ tự đến (nội dung gốc, hoặc nội dung của bên sửa đã thua). Đúng I4b: trạng thái đã xóa giống nhau, và nội dung bên sửa vẫn còn ở bản conflict hoặc quay về máy gửi kèm `conflict.lost`.
 - Không dùng chính engine để chấm engine: kỳ vọng tính từ "sự thật" của kịch bản (ai sửa từ base nào).
 
 ## Task

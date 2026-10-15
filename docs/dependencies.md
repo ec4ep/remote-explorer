@@ -67,3 +67,7 @@ Truy vấn `https://crates.io/api/v1/crates/<crate>` và `/owners` ngày 2026-10
 ## index — 2026-10-15
 
 Không có dependency thường mới: chỉ `cpfs-core-types` và `cpfs-path-model` (chiều CAPABILITY-MAP §3). Dev: proptest 1.11.0, cùng bản và cấu hình đã duyệt ở core-types. SQLite (`rusqlite` bundled, ADR-008) được thêm ở lát lưu trữ sau D29.
+
+## sync-engine — 2026-10-15
+
+Normal: `cpfs-core-types`, `cpfs-path-model`, `cpfs-index` (chiều CAPABILITY-MAP) và sha2 0.11.0 (bản đã duyệt ở identity-crypto) để tính `EntryId` tất định cho bản conflict. Dev: proptest 1.11.0. Crate thuần: không IO, không đồng hồ, không RNG.

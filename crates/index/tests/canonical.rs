@@ -90,6 +90,8 @@ fn creates_and_moves_keep_the_name_index_and_history() {
         Some(id(2))
     );
     assert_eq!(c.live_children(id(1)), vec![id(2)]);
+    assert!(c.key_taken(Some(id(1)), &NameKey::of(&Name::parse("F.Txt").unwrap())));
+    assert!(!c.key_taken(None, &NameKey::of(&Name::parse("f.txt").unwrap())));
     let mut moved = c.entry(&id(2)).unwrap().clone();
     moved.parent = None;
     moved.name = Name::parse("g.txt").unwrap();

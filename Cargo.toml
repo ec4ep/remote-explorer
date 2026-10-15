@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core-types", "crates/path-model", "crates/identity-crypto", "crates/drive-channel", "crates/index"]
+members = ["crates/core-types", "crates/path-model", "crates/identity-crypto", "crates/drive-channel", "crates/index", "crates/sync-engine"]
 exclude = ["spikes"]
 resolver = "3"
 
@@ -15,6 +15,7 @@ cpfs-path-model = { path = "crates/path-model" }
 cpfs-identity-crypto = { path = "crates/identity-crypto" }
 cpfs-drive-channel = { path = "crates/drive-channel" }
 cpfs-index = { path = "crates/index" }
+cpfs-sync-engine = { path = "crates/sync-engine" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

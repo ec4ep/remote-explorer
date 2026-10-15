@@ -58,6 +58,11 @@ impl Canonical {
         self.names.get(&(parent, NameKey::of(name))).copied()
     }
 
+    /// Whether a live entry in `parent` already holds this comparison key.
+    pub fn key_taken(&self, parent: Option<EntryId>, key: &NameKey) -> bool {
+        self.names.contains_key(&(parent, key.clone()))
+    }
+
     /// Live direct children of a directory, in a deterministic order.
     pub fn live_children(&self, dir: EntryId) -> Vec<EntryId> {
         self.names

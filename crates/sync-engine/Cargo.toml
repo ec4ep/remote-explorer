@@ -1,0 +1,18 @@
+[package]
+name = "cpfs-sync-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpfs-core-types.workspace = true
+cpfs-path-model.workspace = true
+cpfs-index.workspace = true
+sha2 = "=0.11.0"
+
+[dev-dependencies]
+proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true
