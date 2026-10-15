@@ -154,6 +154,13 @@ Nếu thay vào đó Android xóa và Windows sửa, thì W thắng: file vẫn 
 3. **Trùng tên do chính hub gây ra** (khôi phục một entry, di chuyển một thư mục): entry vừa được khôi phục hay vừa được dời tới nhận tên dạng conflict. Không gộp.
 4. **Không bao giờ có hai file trên cùng một đĩa ứng với một entry.** Máy được nối (bước 1) phải đổi tên file cục bộ về **đúng cách viết chuẩn**.
 
+*(Làm rõ 2026-10-15, D22, do `sim-harness` tìm ra; mỗi điểm có test luật và ca đối chứng.)*
+- "Tạo đồng thời" ở bước 1 **không** gồm entry do chính máy gửi tạo (trong cùng batch hay batch trước): máy đã tự tạo nó, nên cặp đó thuộc bước 2. Thiếu điểm này, Ubuntu gửi `a` và `A` trong một batch thì hai thư mục bị gộp.
+- Trong một batch, entry mà máy gửi vừa được gộp hay nối vào thì từ đó máy đã biết: đề xuất sau của batch không được gộp tiếp vào nó.
+- `parent` của `create`/`move` đi theo bảng alias tới thư mục còn lại. Nếu `parent` phải đi qua alias, máy gửi chưa thấy gì trong thư mục còn lại, nên mọi entry trùng khóa ở đó tính là đồng thời (file cùng nội dung thì nối, không đặt tên conflict).
+- `unseen` chỉ gồm entry **không có trên đĩa** của máy gửi, dưới tên nào cũng vậy. Một entry đang chờ đổi tên từ máy khác vẫn nằm trên đĩa dưới tên cũ; gộp thư mục mới vào nó sẽ cho hai thư mục ứng với một entry (bước 4), nên cặp đó thuộc bước 2.
+- Phía thành viên: được nối vào một entry mà đĩa đã giữ ở chỗ khác thì item cục bộ được gửi lại như item mới. Một chỗ bị chiếm bởi entry đang phải dời đi hay đã bị xóa thì entry đó được dời tạm sang tên `.cpfs-tmp-*` (có journal, §7) để gỡ bế tắc, rồi về chỗ của nó.
+
 Tên dạng conflict sinh bằng PM7. Nếu tên đó lại trùng, thêm hậu tố `-2`, `-3`… như PM7 quy định.
 
 ### 6. Bản conflict
@@ -345,7 +352,7 @@ Trước khi được xác nhận, file được giữ nguyên, không bị gử
 
 ## Kiểm bằng mô hình chạy được (Q9, 2026-10-15)
 
-`crates/sync-engine` cài §4–§6 thành hàm thuần; `tests/order.rs` sinh đề xuất đồng thời của 3 máy và giao theo cả 6 thứ tự. Mô hình tìm ra một lỗi ở bảng §5.1 (xóa đồng thời lên entry đã xóa, xem dòng tương ứng) và xác nhận một hệ quả đúng I4b: nội dung bên trong một entry đã xóa có thể khác theo thứ tự, còn trạng thái đã xóa và việc giữ nội dung bên thua thì không đổi.
+`crates/sync-engine` cài §4–§6 thành hàm thuần; `tests/order.rs` sinh đề xuất đồng thời của 3 máy và giao theo cả 6 thứ tự. `crates/sim-harness` chạy thêm phía thành viên (§2–§3) trên FS giả Ubuntu ↔ Windows với chuỗi thao tác ngẫu nhiên (I1, I2): tìm ra các điểm làm rõ ở §5.2 và ba lỗi phía thành viên (đã sửa trong SPEC-sync-engine SE4). Mô hình tìm ra một lỗi ở bảng §5.1 (xóa đồng thời lên entry đã xóa, xem dòng tương ứng) và xác nhận một hệ quả đúng I4b: nội dung bên trong một entry đã xóa có thể khác theo thứ tự, còn trạng thái đã xóa và việc giữ nội dung bên thua thì không đổi.
 
 ## Cần chủ dự án quyết
 

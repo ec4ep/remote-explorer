@@ -266,7 +266,8 @@ fn name_step(
 /// accepted `seq` with the values the device proposed, not whatever the disk holds now, so a
 /// later local edit becomes a follow-up edit on that `seq` (I8). When the hub gave the entry
 /// another name (`requested` is the name this device asked for), the disk still has the asked
-/// name: layer (b) keeps it at the old base, so reconcile moves the file to the hub's name.
+/// name: layer (b) records the asked name at the accepted `seq`, so reconcile moves the file to
+/// the hub's name, and a rename the user makes meanwhile is based on that `seq` (not stale).
 pub fn on_accept(
     synced: Option<&Synced>,
     proposal: &Proposal,
@@ -278,21 +279,29 @@ pub fn on_accept(
         None => Synced::of(state),
     };
     match &proposal.op {
-        Op::Create { parent, .. } => {
+        // The parent comes from the accepted state: the hub may have resolved a merged
+        // directory's alias, and the file sits in that same directory on this disk.
+        Op::Create { .. } => {
             next = Synced::of(state);
             if let Some(name) = requested {
-                next.parent = *parent;
                 next.name = name.clone();
-                next.name_seq = proposal.base_name;
             }
         }
-        Op::Edit { .. } | Op::Delete | Op::Purge => next.take_content(state),
-        Op::Move { parent, name } => {
+        Op::Edit { .. } | Op::Delete | Op::Purge => {
+            next.take_content(state);
+            // Reviving the entry may also have renamed it for a collision, at this accept's
+            // `seq` and in this device's name: layer (b) takes that `seq` but keeps the place it
+            // had, so reconcile moves the file to the hub's name (or proposes the user's newer
+            // name with a base the hub accepts).
+            let accept = state.ver_content.seq.max(state.ver_exist.seq);
+            if state.ver_name.seq == accept {
+                next.name_seq = accept.get();
+            }
+        }
+        Op::Move { name, .. } => {
             next.take_name(state);
-            if (state.parent, &state.name) != (*parent, name) {
-                next.parent = *parent;
+            if state.name != *name {
                 next.name = name.clone();
-                next.name_seq = proposal.base_name;
             }
         }
     }
@@ -373,22 +382,25 @@ pub fn on_reject(
 
 /// Live entries under `parent` whose name has the key of `name` that this device knows from the
 /// canonical state but does not have on disk, so the user could not see them when creating
-/// `name` (ADR-003 §3, fix #4). `on_disk` tells whether layer (b) has the entry live.
-pub fn unseen(
+/// `name` (ADR-003 §3, fix #4). `synced` is layer (b). An entry on disk under another name (a
+/// rename from another device not applied yet) counts as present: merging a new local directory
+/// into it would put two directories for one entry on this disk (ADR-003 §5.2 step 4), so the hub
+/// treats the pair as step 2 and renames the new one instead.
+pub fn unseen<'a>(
     canonical: &Canonical,
     parent: Option<EntryId>,
     name: &Name,
-    on_disk: impl Fn(EntryId) -> bool,
+    synced: impl Fn(EntryId) -> Option<&'a Synced>,
 ) -> Vec<EntryId> {
     let key = NameKey::of(name);
     canonical
         .live_in(parent)
         .into_iter()
-        .filter(|id| !on_disk(*id))
         .filter(|id| {
-            canonical
-                .entry(id)
-                .is_some_and(|state| NameKey::of(&state.name) == key)
+            !synced(*id).is_some_and(|b| b.live)
+                && canonical
+                    .entry(id)
+                    .is_some_and(|state| NameKey::of(&state.name) == key)
         })
         .collect()
 }

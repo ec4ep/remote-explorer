@@ -676,3 +676,187 @@ fn a_concurrent_twin_joins_even_after_a_collision_renamed_it() {
     );
     assert_eq!(hub.live().len(), 2);
 }
+
+/// A child created in the same batch as its merged directory, or later moved into it, lands in
+/// the surviving directory through the alias (ADR-003 §5.2).
+#[test]
+fn children_of_a_merged_directory_follow_its_alias() {
+    let mut hub = Hub::new();
+    hub.create_dir(W, id(1), None, "d");
+    let dir = hub.proposal(
+        id(2),
+        Op::Create {
+            parent: None,
+            name: name("D"),
+            kind: EntryKind::Dir,
+            content: None,
+            unseen: vec![],
+        },
+        0,
+    );
+    let child = hub.proposal(
+        id(3),
+        Op::Create {
+            parent: Some(id(2)),
+            name: name("a.txt"),
+            kind: EntryKind::File,
+            content: Some(content(5)),
+            unseen: vec![],
+        },
+        0,
+    );
+    let events = hub.send(U, 0, vec![dir, child]);
+    assert!(matches!(
+        events[..],
+        [
+            Event::Reject {
+                code: RejectCode::CreateMergedDir,
+                ..
+            },
+            Event::Accept { .. }
+        ]
+    ));
+    assert_eq!(hub.state.entry(&id(3)).unwrap().parent, Some(id(1)));
+    hub.create_file(U, id(4), None, "b.txt", 6);
+    let head = hub.state.head();
+    let moved = hub.one(
+        U,
+        id(4),
+        Op::Move {
+            parent: Some(id(2)),
+            name: name("b.txt"),
+        },
+        head,
+    );
+    assert!(matches!(moved[..], [Event::Accept { .. }]), "{moved:?}");
+    assert_eq!(hub.state.entry(&id(4)).unwrap().parent, Some(id(1)));
+}
+
+/// The sender's directory was merged (it had `d` in its log but not on its disk, so `unseen`):
+/// it never saw the surviving directory's files either, so a same-key, same-content file there
+/// is a concurrent twin even if the hub log already had it when the batch was built.
+#[test]
+fn a_file_in_a_merged_directory_joins_its_twin() {
+    let mut hub = Hub::new();
+    hub.create_dir(U, id(1), None, "d");
+    hub.create_file(U, id(2), Some(id(1)), "a.txt", 5);
+    let applied = hub.state.head();
+    let dir = hub.proposal(
+        id(3),
+        Op::Create {
+            parent: None,
+            name: name("D"),
+            kind: EntryKind::Dir,
+            content: None,
+            unseen: vec![id(1)],
+        },
+        0,
+    );
+    let child = hub.proposal(
+        id(4),
+        Op::Create {
+            parent: Some(id(3)),
+            name: name("A.txt"),
+            kind: EntryKind::File,
+            content: Some(content(5)),
+            unseen: vec![],
+        },
+        0,
+    );
+    let events = hub.send(W, applied, vec![dir, child]);
+    assert!(
+        matches!(
+            events[..],
+            [
+                Event::Reject {
+                    code: RejectCode::CreateMergedDir,
+                    ..
+                },
+                Event::Reject {
+                    code: RejectCode::CreateDuplicate,
+                    existing: Some(e),
+                    ..
+                }
+            ] if e == id(2)
+        ),
+        "{events:?}"
+    );
+}
+
+/// ADR-003 §5.2 step 2: Ubuntu holding `a` and `A` sends both in one batch. Its own creations
+/// are never concurrent, so the second gets a conflict name instead of being merged into the
+/// first (two directories) or joined (two files with the same content).
+#[test]
+fn same_key_names_from_one_sender_are_renamed_not_merged() {
+    for kind in [EntryKind::Dir, EntryKind::File] {
+        let mut hub = Hub::new();
+        let content = (kind == EntryKind::File).then(|| content(3));
+        let make = |hub: &mut Hub, n: u8, s: &str| {
+            hub.proposal(
+                id(n),
+                Op::Create {
+                    parent: None,
+                    name: name(s),
+                    kind,
+                    content,
+                    unseen: vec![],
+                },
+                0,
+            )
+        };
+        let (first, second) = (make(&mut hub, 1, "a"), make(&mut hub, 2, "A"));
+        let events = hub.send(U, 0, vec![first, second]);
+        assert!(
+            matches!(
+                events[..],
+                [
+                    Event::Accept { .. },
+                    Event::Accept {
+                        renamed_for_collision: true,
+                        ..
+                    }
+                ]
+            ),
+            "{kind:?}: {events:?}"
+        );
+    }
+}
+
+/// Ubuntu sends `d` and `D`, both unseen-listing Windows' `d`: its `d` merges into Windows' `d`,
+/// and from then on Ubuntu knows that directory, so its `D` is renamed, not merged too.
+#[test]
+fn a_sender_merged_into_a_directory_knows_it_for_the_rest_of_the_batch() {
+    let mut hub = Hub::new();
+    hub.create_dir(W, id(1), None, "d");
+    let make = |hub: &mut Hub, n: u8, s: &str| {
+        hub.proposal(
+            id(n),
+            Op::Create {
+                parent: None,
+                name: name(s),
+                kind: EntryKind::Dir,
+                content: None,
+                unseen: vec![id(1)],
+            },
+            0,
+        )
+    };
+    let (lower, upper) = (make(&mut hub, 2, "d"), make(&mut hub, 3, "D"));
+    let events = hub.send(U, 1, vec![lower, upper]);
+    assert!(
+        matches!(
+            events[..],
+            [
+                Event::Reject {
+                    code: RejectCode::CreateMergedDir,
+                    ..
+                },
+                Event::Accept {
+                    renamed_for_collision: true,
+                    ..
+                }
+            ]
+        ),
+        "{events:?}"
+    );
+}

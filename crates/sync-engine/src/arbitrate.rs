@@ -8,6 +8,7 @@ use cpfs_index::{
 };
 use cpfs_path_model::{Name, NameKey, conflict_name};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 /// Applies `batch` to `state` and returns the events, already applied. On `Err` the state
 /// is partially updated and must be discarded (the caller works inside a transaction).
@@ -22,6 +23,7 @@ pub fn arbitrate(
         members,
         time: hub_time,
         events: Vec::new(),
+        joined: BTreeSet::new(),
     };
     if members.kind(&batch.device).is_none() {
         let (id, device) = (batch.id, batch.device);
@@ -44,6 +46,8 @@ struct Hub<'a> {
     members: &'a Members,
     time: CivilDateTime,
     events: Vec<Event>,
+    /// Entries this batch's sender was merged or joined into: from then on it knows them.
+    joined: BTreeSet<EntryId>,
 }
 
 impl Hub<'_> {
@@ -62,6 +66,12 @@ impl Hub<'_> {
         existing: Option<EntryId>,
     ) -> Result<(), EngineError> {
         let (proposal, entry) = (p.id, p.entry);
+        if matches!(
+            code,
+            RejectCode::CreateMergedDir | RejectCode::CreateDuplicate
+        ) {
+            self.joined.extend(existing);
+        }
         self.emit(|seq| Event::Reject {
             seq,
             proposal,
@@ -178,6 +188,19 @@ impl Hub<'_> {
         .map(drop)
     }
 
+    /// A directory merged into another (`create.merged_dir`) is addressed through its alias, so
+    /// creates and moves into it in the same or a later batch land in the surviving directory.
+    fn resolve(&self, parent: Option<EntryId>) -> Option<EntryId> {
+        let mut current = parent?;
+        for _ in 0..MAX_DEPTH {
+            match self.state.alias(&current) {
+                Some(next) => current = next,
+                None => break,
+            }
+        }
+        Some(current)
+    }
+
     /// Makes `parent` live by undeleting deleted ancestors top-down (§5.1, "create into a
     /// deleted directory restores it"). Purged, missing or non-directory parents fail.
     fn revive_parents(
@@ -281,7 +304,10 @@ impl Hub<'_> {
             Op::Edit { content } => self.edit(by, p, *content),
             Op::Delete => self.delete(by, p),
             Op::Purge => self.purge(by, p),
-            Op::Move { parent, name } => self.move_entry(by, p, *parent, name),
+            Op::Move { parent, name } => {
+                let parent = self.resolve(*parent);
+                self.move_entry(by, p, parent, name)
+            }
             Op::Create { .. } => self.create(by, batch.applied_seq, p),
         }
     }
@@ -466,8 +492,7 @@ impl Hub<'_> {
         name: &Name,
         kind: EntryKind,
         content: Option<Content>,
-        applied_seq: u64,
-        unseen: &[EntryId],
+        is_concurrent: &dyn Fn(EntryId, Option<(u64, DeviceId)>) -> bool,
     ) -> Option<EntryId> {
         let key = NameKey::of(name);
         self.state.live_in(parent).into_iter().find(|id| {
@@ -475,7 +500,7 @@ impl Hub<'_> {
             else {
                 return false;
             };
-            let created = history.exist.first().map_or(0, |c| c.seq.get());
+            let created = history.exist.first().map(|c| (c.seq.get(), c.by));
             let original = history
                 .created_as
                 .as_ref()
@@ -486,7 +511,7 @@ impl Hub<'_> {
                 (None, None) => true,
                 _ => false,
             };
-            (created > applied_seq || unseen.contains(id))
+            is_concurrent(*id, created)
                 && original.as_ref() == Some(&key)
                 && state.kind == kind
                 && same_content
@@ -505,7 +530,16 @@ impl Hub<'_> {
         else {
             return self.reject(p, RejectCode::BatchInvalid, None);
         };
-        let (parent, kind, content) = (*parent, *kind, *content);
+        let (kind, content) = (*kind, *content);
+        // The sender's own directory was merged into this one: it never saw this directory's
+        // entries next to its file, so every same-key entry here counts as concurrent.
+        let resolved = self.resolve(*parent);
+        let applied_seq = if resolved == *parent { applied_seq } else { 0 };
+        let parent = resolved;
+        let joined = self.joined.clone();
+        let is_concurrent = |id: EntryId, created: Option<(u64, DeviceId)>| {
+            !joined.contains(&id) && concurrent(created, applied_seq, by, unseen.contains(&id))
+        };
         if self.state.entry(&p.entry).is_some() {
             return self.reject(p, RejectCode::EntryExists, None);
         }
@@ -518,7 +552,7 @@ impl Hub<'_> {
         // A concurrent twin created under the same original name (same kind, and same hash
         // for files) is the same thing, even if a collision has renamed it meanwhile;
         // otherwise the number of copies would depend on arrival order (E4b, 2026-10-15).
-        if let Some(twin) = self.concurrent_twin(parent, name, kind, content, applied_seq, unseen) {
+        if let Some(twin) = self.concurrent_twin(parent, name, kind, content, &is_concurrent) {
             let code = if kind == EntryKind::Dir {
                 RejectCode::CreateMergedDir
             } else {
@@ -538,8 +572,8 @@ impl Hub<'_> {
                 .state
                 .history(&x)
                 .and_then(|h| h.exist.first())
-                .map_or(0, |c| c.seq.get());
-            let concurrent = created > applied_seq || unseen.contains(&x);
+                .map(|c| (c.seq.get(), c.by));
+            let concurrent = is_concurrent(x, created);
             let same_content = matches!(
                 (existing.content, content),
                 (Some(a), Some(b)) if a.sha256 == b.sha256
@@ -586,3 +620,16 @@ impl Hub<'_> {
 
 /// Deeper chains than this are treated as corrupt rather than walked forever.
 const MAX_DEPTH: usize = 4096;
+
+/// ADR-003 §5.2 step 1: an existing entry is a concurrent create when the sender could not have
+/// seen it: created after the batch's `applied_seq` by another device, or listed in `unseen`.
+/// The sender's own creations (same batch or an earlier one) are never concurrent: it made them
+/// itself, so a same-key name next to one is step 2 (Ubuntu holding `a.txt` and `A.txt`).
+fn concurrent(
+    created: Option<(u64, DeviceId)>,
+    applied_seq: u64,
+    by: DeviceId,
+    unseen: bool,
+) -> bool {
+    unseen || created.is_some_and(|(seq, creator)| seq > applied_seq && creator != by)
+}

@@ -721,14 +721,23 @@ fn unseen_lists_same_key_entries_missing_from_this_disk() {
     let here = EntryId::from_bytes([2; 16]);
     hub.create(U, missing, "a.txt", 1);
     hub.create(U, here, "b.txt", 1);
+    let b_here = Synced::of(hub.0.entry(&here).unwrap());
+    let layer_b = |id: EntryId| (id == here).then_some(&b_here);
+    assert_eq!(unseen(&hub.0, None, &name("A.txt"), layer_b), vec![missing]);
+    assert_eq!(unseen(&hub.0, None, &name("B.txt"), layer_b), vec![]);
+    // Renamed to a.txt elsewhere but still under its old name here: on this disk, so seen.
+    let mut old_name = Synced::of(hub.0.entry(&missing).unwrap());
+    old_name.name = name("z.txt");
     assert_eq!(
-        unseen(&hub.0, None, &name("A.txt"), |id| id == here),
-        vec![missing]
-    );
-    assert_eq!(unseen(&hub.0, None, &name("A.txt"), |_| true), vec![]);
-    assert_eq!(
-        unseen(&hub.0, None, &name("B.txt"), |id| id == here),
+        unseen(&hub.0, None, &name("A.txt"), |id| (id == missing)
+            .then_some(&old_name)),
         vec![]
+    );
+    old_name.live = false;
+    assert_eq!(
+        unseen(&hub.0, None, &name("A.txt"), |id| (id == missing)
+            .then_some(&old_name)),
+        vec![missing]
     );
 }
 
@@ -751,4 +760,56 @@ fn rejects_without_a_safe_automatic_step_are_held_or_rebuilt() {
         on_reject(None, &p, DeleteNotEmpty, None),
         AfterReject::Refetch
     );
+}
+
+/// An edit that revives a deleted entry whose name was taken meanwhile: the hub renames it in
+/// the same accept. The editor keeps its place in layer (b) at that `seq`, then moves the file to
+/// the hub's name; a rename made meanwhile goes out with a base the hub accepts.
+#[test]
+fn an_edit_that_revives_under_a_conflict_name_moves_the_file_there() {
+    let mut hub = Hub(Canonical::new(), 0);
+    let entry = EntryId::from_bytes([1; 16]);
+    hub.create(U, entry, "a.txt", 1);
+    let synced = Synced::of(hub.0.entry(&entry).unwrap());
+    hub.propose(W, entry, Op::Delete, [1, 1, 1]);
+    hub.create(W, EntryId::from_bytes([2; 16]), "a.txt", 2);
+    let edit = Op::Edit {
+        content: content(3),
+    };
+    let events = hub.propose(U, entry, edit.clone(), [1, 1, 1]);
+    let (state, _) = accepted(&events);
+    assert_ne!(state.name, name("a.txt"));
+    let next = on_accept(
+        Some(&synced),
+        &op_proposal(entry, edit, [1, 1, 1]),
+        state,
+        None,
+    );
+    assert_eq!(
+        reconcile(hub.0.entry(&entry), Some(&next), &seen("a.txt", 3), false).name,
+        NameStep::Relocate {
+            parent: None,
+            name: state.name.clone()
+        }
+    );
+    let NameStep::ProposeMove { base_name, .. } =
+        reconcile(hub.0.entry(&entry), Some(&next), &seen("b.txt", 3), false).name
+    else {
+        panic!("expected a move");
+    };
+    let moved = Op::Move {
+        parent: None,
+        name: name("b.txt"),
+    };
+    let events = hub.propose(
+        U,
+        entry,
+        moved,
+        [
+            state.ver_content.seq.get(),
+            state.ver_exist.seq.get(),
+            base_name,
+        ],
+    );
+    assert!(matches!(events[..], [Event::Accept { .. }]), "{events:?}");
 }
