@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core-types", "crates/path-model", "crates/identity-crypto", "crates/channel", "crates/index", "crates/sync-engine", "crates/platform-adapters", "crates/sim-harness", "crates/depot"]
+members = ["crates/core-types", "crates/path-model", "crates/identity-crypto", "crates/channel", "crates/index", "crates/sync-engine", "crates/platform-adapters", "crates/sim-harness", "crates/depot", "crates/transfer"]
 exclude = ["spikes"]
 resolver = "3"
 
@@ -19,6 +19,7 @@ cpfs-sync-engine = { path = "crates/sync-engine" }
 cpfs-platform-adapters = { path = "crates/platform-adapters" }
 cpfs-sim-harness = { path = "crates/sim-harness" }
 cpfs-depot = { path = "crates/depot" }
+cpfs-transfer = { path = "crates/transfer" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

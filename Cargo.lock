@@ -284,6 +284,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpfs-transfer"
+version = "0.1.0"
+dependencies = [
+ "cpfs-channel",
+ "cpfs-core-types",
+ "cpfs-identity-crypto",
+ "cpfs-index",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

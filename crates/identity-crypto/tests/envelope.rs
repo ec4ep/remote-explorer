@@ -1,7 +1,8 @@
 #![cfg(test)]
 use cpfs_core_types::{DeviceId, SyncItemId};
 use cpfs_identity_crypto::{
-    CryptoError, Domain, EpochKey, Identity, ObjectKind, Scope, seal_object, verify_object,
+    BLOB_CLAIM_LEN, CryptoError, Domain, EpochKey, Identity, ObjectKind, Scope,
+    claimed_blob_domain, claimed_domain, encrypt_blob, seal_object, verify_object,
 };
 use proptest::prelude::*;
 
@@ -70,11 +71,54 @@ fn names_and_content_are_encrypted_authenticated_and_bound() {
     trailing.push(0);
     assert!(verify_object(&trailing, ObjectKind::Segment, &domain, auth).is_err());
 }
+#[test]
+fn claims_read_the_domain_without_trusting_it() {
+    let identity = Identity::from_secrets([4; 32], [5; 32]);
+    let domain = context();
+    let key = EpochKey::from_bytes(domain.root, domain.scope, domain.epoch, [6; 32]).unwrap();
+    let bytes = seal_object(&identity, &key, ObjectKind::Batch, &domain, b"body").unwrap();
+    assert_eq!(
+        claimed_domain(&bytes),
+        Ok((
+            ObjectKind::Batch,
+            identity.public().device_id(),
+            domain.clone()
+        ))
+    );
+    // A forged claim reads back, but verification against it fails.
+    let mut forged = bytes.clone();
+    // Header: magic 4, kind 1, length 4, v 1, kind 1, then the domain; trust_n is its last field.
+    forged[11 + 89 - 1] ^= 1;
+    let (_, _, claimed) = claimed_domain(&forged).unwrap();
+    assert_eq!(claimed.trust_n, domain.trust_n ^ 1);
+    let auth = |_, _, _: &Domain| Ok(identity.public());
+    assert!(verify_object(&forged, ObjectKind::Batch, &claimed, auth).is_err());
+    let mut kinds = bytes.clone();
+    kinds[4] = ObjectKind::Segment as u8;
+    for bad in [&bytes[..40], &kinds[..], b"CPF1"] {
+        assert!(claimed_domain(bad).is_err());
+    }
+    let mut blob = Vec::new();
+    let blob_domain = Domain {
+        term: 0,
+        trust_n: 0,
+        ..domain
+    };
+    encrypt_blob(&mut &b"plain"[..], &mut blob, &key, &blob_domain, 5).unwrap();
+    assert_eq!(
+        claimed_blob_domain(&blob[..BLOB_CLAIM_LEN]),
+        Ok(blob_domain)
+    );
+    assert!(claimed_blob_domain(&blob[..BLOB_CLAIM_LEN - 1]).is_err());
+    assert!(claimed_blob_domain(&bytes).is_err());
+}
 proptest! {
     #[test]
     fn hostile_framing_is_total(input in proptest::collection::vec(any::<u8>(),0..1200)) {
         let result=verify_object(&input,ObjectKind::Batch,&context(),|_,_,_|Err(CryptoError::Domain));
         prop_assert!(result.is_err());
+        prop_assert!(claimed_domain(&input).is_err() || input.starts_with(b"CPF2"));
+        prop_assert!(claimed_blob_domain(&input).is_err() || input.starts_with(b"CPB2"));
     }
 }
 

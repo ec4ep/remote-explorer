@@ -99,7 +99,7 @@ Viết theo thứ tự build trong CAPABILITY-MAP §4. Mỗi spec được duy�
 | 3 | `identity-crypto` | — | Chưa viết |
 | 4 | `index`, `platform-adapters` | — | Chưa viết. `platform-adapters` chờ kết quả Windows probe (G1.2) |
 | 5 | `sync-engine`, `sim-harness` | — | Chưa viết. `sim-harness` chờ S-OQ7 |
-| 6 | `scanner`, `transfer` | — | Chưa viết |
+| 6 | `scanner`, `transfer` | `SPEC-transfer.md` (T1–T4) | `transfer`: đã có (D43); `scanner`: chưa viết |
 | 7 | `core-runtime` → `agent-desktop` | — | Chưa viết |
 | 8 | `core-ffi` → `android-app` | — | Chưa viết. `android-app` chờ lượt đo chạy nền A/B (G1.2) |
 | 9 | `browse` | — | Chưa viết |

@@ -116,6 +116,24 @@ impl VerifiedEnvelope<'_> {
         .map_err(|_| CryptoError::Authentication)
     }
 }
+/// What an envelope says about itself, unchecked: kind, author and domain. Only for choosing what
+/// `verify_object` expects (epoch key, trust list); it checks every field again.
+pub fn claimed_domain(bytes: &[u8]) -> Result<(ObjectKind, DeviceId, Domain), CryptoError> {
+    let mut r = Reader { bytes, offset: 0 };
+    if r.take(4)? != b"CPF2" {
+        return Err(CryptoError::Malformed);
+    }
+    let kind = ObjectKind::decode(r.byte()?)?;
+    if u32::from_be_bytes(r.array()?) as usize != HEADER_SIZE
+        || r.byte()? != 2
+        || ObjectKind::decode(r.byte()?)? != kind
+    {
+        return Err(CryptoError::Malformed);
+    }
+    let domain = decode_domain(&mut r)?;
+    let author = DeviceId::from_bytes(r.array()?);
+    Ok((kind, author, domain))
+}
 /// Authorizer must resolve the pinned active signer/current hub from the trust state.
 /// It receives the signed domain, never untrusted Drive metadata.
 pub fn verify_object<'a>(

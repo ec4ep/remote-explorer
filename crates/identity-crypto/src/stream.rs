@@ -116,6 +116,22 @@ pub fn encrypt_blob(
         size,
     })
 }
+/// Bytes at the start of a blob that `claimed_blob_domain` reads.
+pub const BLOB_CLAIM_LEN: usize = 8 + 1 + 89;
+
+/// The domain a blob claims, unchecked: only for choosing the epoch key; `decrypt_blob` checks
+/// it again against what the caller expects.
+pub fn claimed_blob_domain(prefix: &[u8]) -> Result<Domain, CryptoError> {
+    let mut r = Reader {
+        bytes: prefix,
+        offset: 0,
+    };
+    if r.take(4)? != b"CPB2" || r.array::<4>()? != (HEADER as u32).to_be_bytes() || r.byte()? != 2 {
+        return Err(CryptoError::Malformed);
+    }
+    decode_domain(&mut r)
+}
+
 pub fn decrypt_blob(
     input: &mut impl Read,
     quarantine: &mut impl Write,

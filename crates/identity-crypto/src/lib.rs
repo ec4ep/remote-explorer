@@ -18,11 +18,13 @@ pub use pairing::{
     verify_join,
 };
 mod wrap;
-pub use stream::{BlobDigest, CHUNK_SIZE, decrypt_blob, encrypt_blob};
+pub use stream::{
+    BLOB_CLAIM_LEN, BlobDigest, CHUNK_SIZE, claimed_blob_domain, decrypt_blob, encrypt_blob,
+};
 pub use wrap::{unwrap_key, wrap_key};
 mod wire;
 pub use context::{Domain, EpochKey, Scope};
-pub use envelope::{ObjectKind, VerifiedEnvelope, seal_object, verify_object};
+pub use envelope::{ObjectKind, VerifiedEnvelope, claimed_domain, seal_object, verify_object};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use zeroize::Zeroizing;
