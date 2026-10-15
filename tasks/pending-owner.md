@@ -15,14 +15,18 @@ Theo yêu cầu D25, file này giữ các mục cần chủ dự án trả lời
 - ADR-004 §10 sửa: giữ mọi `trust_list` trên Drive (nhỏ) để máy offline lâu nối lại chuỗi; trước đây giữ 2 bản sẽ làm máy lỡ ≥ 2 lần đổi bị kẹt.
 - Khi được chạy contract suite trên Drive thật, phải kiểm các điểm emulator đang giả định (UNVERIFIED): upload resumable 0 byte hoàn tất bằng `Content-Range: bytes */0`; object ở gốc My Drive trả `parents` là ID gốc thật (client hiện map "không có parents" thành `None`); tạo lại với ID đã xóa trả 409.
 
-## Cần trả lời sau Sprint cuối
+## Đã trả lời (2026-10-15)
 
-| Mục | Câu hỏi / quyền chưa có | Công việc tiếp tục trong lúc chờ |
+Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39 trong DECISIONS.
+
+## Việc chủ dự án cần tự làm khi tới lúc
+
+| Việc | Cho | Khi nào |
 |---|---|---|
-| Deadline | Ngày/giờ deadline và phần bắt buộc có trên ba thiết bị? | Triển khai đầy đủ MVP đã chốt, không đặt một deadline giả |
-| Google Drive thật | Cung cấp cấu hình OAuth cho app và cho phép chạy kiểm Drive thật sau khi xem artifact? | Build client, fake/proxy/quota/resume tests; hướng dẫn cấu hình, không tạo Cloud project hay gọi API thật |
-| Thiết bị | Cho phép chạy thẩm định Windows/Ubuntu công ty/CPH2743 và oracle tên? | Cross-build/check, giả lập và artifact cục bộ; không chạy lệnh máy khác |
-| Dữ liệu / deploy | Cho phép pilot với một thư mục riêng và cài agent/service sau khi review? | Dữ liệu giả, rollback/runbook và package; không chạm dữ liệu thật hay cài service |
-| Git | Khi nào được push, remote private/public? (Commit local đã được cho phép, D28) | Commit local nguyên tử; không thêm remote hay push |
+| Tạo repo private trên GitHub cá nhân và cấp quyền push (deploy key hoặc token chỉ cho repo đó) | D33, D32 | Khi tiện; agent push ở checkpoint kế tiếp |
+| Tạo OAuth client (desktop + Android) trong Cloud project, thêm GitHub Pages vào Branding và publish | D31, D32 | Trước S0 trên Drive thật |
+| Tạo khóa SSH mới cho máy làm việc vào máy Ubuntu 26.04, giới hạn `from=` 172.30.41.34 | D34 | Khi cần thẩm định trên 26.04 |
+| Chạy gói thử Windows (agent chuẩn bị) bằng một tài khoản Windows riêng, gửi lại file báo cáo | D30 | Khi gói sẵn sàng |
+| Cắm điện thoại CPH2743, bật USB debugging | D34 | Khi tới lát Android |
 
 Các kiểm thẩm định bên ngoài chưa chạy sẽ ghi rõ là chưa kiểm chứng, không đổi thành PASS để coi kế hoạch hoàn thành.
