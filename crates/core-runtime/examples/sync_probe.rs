@@ -1,9 +1,11 @@
-//! `cargo run --release -p cpfs-core-runtime --example sync_probe -- <files> <runs>`
+//! `cargo run --release -p cpfs-core-runtime --example sync_probe -- <files> <runs> [<big MiB>]`
 //!
 //! PERF.md "Quét ban đầu" / "Quét lại khi không thay đổi": one device holds `<files>` small
 //! files (50 per directory) in a temporary directory; a second device and the hub run on the
 //! in-memory depot. Prints, per run, the time until both disks agree and the time of one idle
-//! round of both members, then median and p95. Fake data only, nothing leaves the machine.
+//! round of both members, then median and p95. With `<big MiB>`, the files are instead one file
+//! of that size (pseudo-random bytes): PERF.md "Truyền file lớn". Fake data only, nothing leaves
+//! the machine.
 use cpfs_channel::memory::{MemoryChannel, MemoryDepot};
 use cpfs_core_runtime::{Fleet, Hub, Link, LinuxDisk, Member};
 use cpfs_core_types::{Clock, DeviceKind, MonoTime, SyncItemId, SystemClock};
@@ -90,7 +92,28 @@ fn since(clock: &SystemClock, start: MonoTime) -> Duration {
     clock.mono().since(start).unwrap_or(Duration::ZERO)
 }
 
-async fn run(files: usize, clock: &SystemClock) -> Result<(Duration, Duration, usize), String> {
+/// Pseudo-random bytes (xorshift), written in 1 MiB pieces: no memory in proportion to the file.
+fn big_file(path: &Path, mib: usize) -> Result<(), String> {
+    let mut file = fs::File::create_new(path).map_err(|e| e.to_string())?;
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut piece = vec![0u8; 1 << 20];
+    for _ in 0..mib {
+        for chunk in piece.chunks_mut(8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            chunk.copy_from_slice(&state.to_le_bytes()[..chunk.len()]);
+        }
+        file.write_all(&piece).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+async fn run(
+    files: usize,
+    big: Option<usize>,
+    clock: &SystemClock,
+) -> Result<(Duration, Duration, usize), String> {
     let base = tempfile::tempdir().map_err(|e| e.to_string())?;
     let depot = MemoryDepot::new(identity(0).public().device_id());
     let fleet = fleet()?;
@@ -112,6 +135,9 @@ async fn run(files: usize, clock: &SystemClock) -> Result<(Duration, Duration, u
     )
     .map_err(|e| e.to_string())?;
     let root0 = base.path().join("device-0/root");
+    if let Some(mib) = big {
+        big_file(&root0.join("big.bin"), mib)?;
+    }
     for d in 0..files.div_ceil(50) {
         let dir = root0.join(format!("d{d}"));
         fs::create_dir(&dir).map_err(|e| e.to_string())?;
@@ -171,10 +197,11 @@ fn main() -> ExitCode {
         .skip(1)
         .filter_map(|a| a.parse().ok())
         .collect();
-    let (files, runs) = match args.as_slice() {
-        [f, r] if *f > 0 && *r > 0 => (*f, *r),
+    let (files, runs, big) = match args.as_slice() {
+        [f, r] if *f > 0 && *r > 0 => (*f, *r, None),
+        [f, r, b] if *r > 0 && *b > 0 => (*f, *r, Some(*b)),
         _ => {
-            say_err!("usage: sync_probe <files> <runs>");
+            say_err!("usage: sync_probe <files> <runs> [<big MiB>]");
             return ExitCode::from(2);
         }
     };
@@ -188,7 +215,7 @@ fn main() -> ExitCode {
     };
     let (mut settle, mut idle) = (Vec::new(), Vec::new());
     for i in 0..runs {
-        match runtime.block_on(run(files, &clock)) {
+        match runtime.block_on(run(files, big, &clock)) {
             Ok((s, d, rounds)) => {
                 say!(
                     "run {i}: settle {:.1} ms in {rounds} rounds, idle round {:.1} ms",
@@ -204,7 +231,7 @@ fn main() -> ExitCode {
             }
         }
     }
-    say!("files {files}, runs {runs}");
+    say!("files {files}, big {big:?} MiB, runs {runs}");
     summary("settle", settle);
     summary("idle round (both members)", idle);
     ExitCode::SUCCESS

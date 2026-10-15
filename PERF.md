@@ -47,4 +47,11 @@ Mục tiêu độ trễ đã chốt: desktop ≤ 1 phút; Android chạy nền k
 | 1 000 | 159 ms / 167 ms | 8,4 ms / 8,5 ms |
 | 10 000 | 2 739 ms / 2 760 ms | 115 ms / 118 ms |
 
-- **Còn lại / chưa đo:** CPU và RAM đỉnh; file lớn (hiện đọc cả file vào RAM, trần 256 MiB); đường mạng thật (proxy + tunnel, H8 chờ đồng ý); vòng rảnh vẫn tuyến tính theo số file (quét + đối chiếu mọi entry) — chấp nhận ở cỡ hiện tại.
+### P2 — Một file lớn qua file nháp (R6), 2026-10-15
+
+- **Lệnh:** `/usr/bin/time -v target/release/examples/sync_probe 0 3 512` (một file 512 MiB byte giả ngẫu nhiên, 3 lần). Cùng máy, `/tmp` tmpfs, depot trong bộ nhớ.
+- **Kết quả:** tới khi hai đĩa giống nhau median 3 954 ms, p95 4 004 ms (min 3 941) ≈ 130 MiB/s cho cả chuỗi (băm khi quét, mã hóa vào file nháp, upload, tải theo Range, giải mã + kiểm vào file nháp, đặt vào chỗ).
+- **RAM đỉnh của cả tiến trình:** 560 MiB, gần hết là ciphertext 512 MiB do **depot trong bộ nhớ** giữ (cùng tiến trình); phía máy thành viên chỉ giữ vài chunk ≤ 16 MiB. Trước R6 file này không đồng bộ được (trần 256 MiB, đọc cả file vào RAM).
+- **Chưa đo:** đĩa thật (fsync), đường mạng thật, RAM riêng của agent khi depot ở máy khác.
+
+- **Còn lại / chưa đo (P1):** CPU và RAM đỉnh; đường mạng thật (proxy + tunnel, H8 chờ đồng ý); vòng rảnh vẫn tuyến tính theo số file (quét + đối chiếu mọi entry) — chấp nhận ở cỡ hiện tại.
