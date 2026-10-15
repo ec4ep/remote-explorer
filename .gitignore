@@ -5,6 +5,8 @@ __pycache__/
 
 # Rust
 target/
+tools/.platforms/
+android/.gradle/
 
 # Keys, certs, secrets: never commit (CLAUDE.md)
 *.pem

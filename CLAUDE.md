@@ -10,21 +10,27 @@ Stack: Rust core/agent + app Android Kotlin. Kênh trao đổi giữa các máy 
 4. Trạng thái hiện tại: `tasks/todo.md` (nếu có), `git status`, `git log --oneline -20`.
 
 ## Quy tắc cứng
-- **Quyết định mới** (SPEC/DECISIONS chưa trả lời, mà ảnh hưởng hành vi, kiến trúc hoặc phạm vi) → hỏi chủ dự án qua skill `interview-me`, mỗi lần một câu, kèm phỏng đoán → ghi vào DECISIONS với ID mới (`Supersedes Dx` nếu thay thế quyết định cũ). Không suy diễn "đã duyệt" từ hội thoại cũ.
+- **Quyết định kỹ thuật/quy trình mới:** chủ dự án đã ủy quyền agent tự chốt theo D22. Chọn phương án phù hợp cho ứng dụng cá nhân, ghi lý do vào DECISIONS với ID mới và kiểm chứng; ưu tiên hoạt động đúng, an toàn dữ liệu và hiệu năng có số đo. Các cổng duyệt tài liệu/kế hoạch của HANDOFF dùng làm điểm tự kiểm kỹ thuật, không hỏi lại từng chi tiết. Chỉ hỏi khi cần quyền chưa được cấp hoặc đổi mục đích/phạm vi sử dụng; quyết định thay thế vẫn ghi `Supersedes Dx`. Không coi quyền tự quyết là bằng chứng bản nháp đã qua kiểm chứng.
 - **Không lách proxy công ty**: không VPN, không reverse tunnel, không tunnel qua DNS, không ngụy trang traffic. Chỉ dùng `HTTP CONNECT` qua proxy chính thức tới các endpoint đã chốt trong DECISIONS (hiện là Google API, theo D13).
 - **Không chạm dữ liệu thật trước Phase 5.** Test chỉ trên thư mục tạm hoặc dữ liệu giả. Mọi thao tác xóa/di chuyển/ghi đè phải đi qua lớp thao tác path có giới hạn: root trong allowlist, `realpath` trước khi kiểm tra, sâu ≥1 cấp dưới root, có bằng chứng sở hữu.
 - **Không commit secret**: khóa thiết bị, private key, token (kể cả OAuth client secret và refresh token của Google), thông tin đăng nhập. Log ở mức `info` không được chứa nội dung file hay đường dẫn đầy đủ.
 - **Không upload dữ liệu ra Internet để test** (vd `proxy_probe.py --upload-test`) khi chưa được chủ dự án đồng ý.
 - **Hành động khó đảo ngược** (deploy, xóa dữ liệu kể cả trên Drive, thay đổi Google Cloud project/OAuth, cài service lên máy công ty) → dừng lại và xin xác nhận.
 - Proxy cho service phải **cấu hình tường minh**. Trên máy 26.04 thật, cả shell lẫn unit `systemd --user` đều không có biến proxy (xem `docs/discovery/03-relay-spike.md` mục 5).
+- **Đọc CONSTRAINTS.md trước khi code, không hạ bar để cho pass.**
 
 ## Skills pack
-- Vị trí trên máy này: `/root/.claude/plugins/marketplaces/addy-agent-skills/` (`skills/`, `agents/`, `references/`).
-- Skill: gọi bằng Skill tool theo tên (vd `spec-driven-development`). Slash command: `/spec` `/plan` `/build` `/test` `/review` `/ship` `/constraints`.
-- Persona: dùng Agent tool với `subagent_type` = `code-reviewer` | `security-auditor` | `test-engineer`. Persona không được gọi persona khác.
+- Vị trí trên máy này: `/home/tun/.codex/plugins/cache/agent-skills/agent-skills/0.6.12/` (`skills/`, `agents/`, `references/`). Plugin của Addy Osmani; manifest marketplace ghi `addy-agent-skills`.
+- Skill: nạp `skills/<tên>/SKILL.md` trước khi dùng workflow; tên trong danh mục phiên Codex có tiền tố `agent-skills:` (vd `agent-skills:spec-driven-development`). Trong Claude Code, gọi bằng Skill tool theo tên. Slash command: `/spec` `/plan` `/build` `/test` `/review` `/ship` `/constraints`.
+- Persona: `code-reviewer` | `security-auditor` | `test-engineer`, hướng dẫn nằm ở `agents/<persona>.md`. Khi workflow yêu cầu review bằng persona, nạp hướng dẫn tương ứng cho agent review. Trong Claude Code, dùng Agent tool với `subagent_type` tương ứng. Persona không được gọi persona khác.
 
 ## Lệnh
-Sẽ chốt trong `SPEC.md` ở Phase 1. Dự kiến: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; Android: `./gradlew testDebugUnitTest`.
+Theo D25, triển khai liên tục các Sprint; không dừng ở gate tài liệu hay để hỏi từng mục. Ghi quyết định/câu hỏi vào `tasks/pending-owner.md`, gom một lần sau Sprint cuối. Tự xử lý lỗi kiểm tra, không hạ bar; giữ các lệnh cấm thao tác cụ thể ở trên.
+
+Lệnh build và test ở `SPEC.md` §3. Các kiểm tra chất lượng chạy theo giai đoạn (`CONSTRAINTS.md` §4):
+- `tools/check.sh fast` sau mỗi lần sửa file;
+- `tools/check.sh task` trước khi báo xong một task và trước mỗi commit;
+- `tools/check.sh checkpoint` ở mỗi checkpoint (thay cho CI khi chưa có CI).
 
 ## Kết thúc mỗi phiên
 Ghi vào `tasks/todo.md`: task đã xong, task kế tiếp, file đã thay đổi, lệnh verify kèm kết quả, câu hỏi/rủi ro còn mở, và các phê duyệt đang chờ.
