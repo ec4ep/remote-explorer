@@ -23,6 +23,8 @@ pub enum RuntimeError {
     MissingKey,
     Clock,
     Random,
+    /// Only the trust root may do this (admit a device).
+    NotRoot,
 }
 
 impl From<TransferError> for RuntimeError {
@@ -70,7 +72,7 @@ impl Classify for RuntimeError {
             Self::Model(e) => e.class(),
             Self::Disk(e) => e.class(),
             Self::Gap | Self::Random => ErrorClass::Retryable,
-            Self::Fork | Self::MissingKey | Self::Clock => ErrorClass::NeedsUser,
+            Self::Fork | Self::MissingKey | Self::Clock | Self::NotRoot => ErrorClass::NeedsUser,
         }
     }
     fn code(&self) -> &'static str {
@@ -85,6 +87,7 @@ impl Classify for RuntimeError {
             Self::MissingKey => "runtime.missing_key",
             Self::Clock => "runtime.clock",
             Self::Random => "runtime.random",
+            Self::NotRoot => "runtime.not_root",
         }
     }
 }

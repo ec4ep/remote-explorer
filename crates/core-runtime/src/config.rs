@@ -1,0 +1,270 @@
+//! The agent's configuration (CAPABILITY-MAP `core-runtime`: configuration model, explicit
+//! proxy; D17). `key = value` lines; a line whose first character is `#` is a comment; every key
+//! at most once, nothing unknown. The proxy comes only from here, never from the environment.
+//!
+//! ```text
+//! kind = ubuntu
+//! state_dir = /home/me/.local/state/cpfs
+//! depot_host = depot.example.org
+//! # the depot's reply key, pinned (128 hex)
+//! depot_key = <128 hex>
+//! # mandatory on ubuntu (the company proxy), refused with loopback_port
+//! proxy = http://proxy.example.com:80
+//! # only on the machine that runs the depot: reach it on 127.0.0.1
+//! loopback_port = 8787
+//! root = <128 hex>
+//! item = <26 base32>
+//! item_root = /home/me/Sync
+//! home_trash = /home/me/.local/share/Trash
+//! interval_secs = 30
+//! ```
+use cpfs_channel::{
+    Connector, Host, NetConfig, NetProfile, ProxyAddr, TlsRoots,
+    proto::{hex_array, number},
+};
+use cpfs_core_types::{DeviceKind, SyncItemId};
+use cpfs_identity_crypto::PublicIdentity;
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+
+#[derive(Clone, Debug)]
+pub struct AgentConfig {
+    pub kind: DeviceKind,
+    pub state_dir: PathBuf,
+    pub depot_host: Host,
+    pub depot_key: PublicIdentity,
+    pub proxy: Option<ProxyAddr>,
+    pub loopback_port: Option<u16>,
+    pub root: PublicIdentity,
+    pub item: SyncItemId,
+    pub item_root: PathBuf,
+    pub home_trash: PathBuf,
+    pub interval: Duration,
+}
+
+const KEYS: [&str; 11] = [
+    "kind",
+    "state_dir",
+    "depot_host",
+    "depot_key",
+    "proxy",
+    "loopback_port",
+    "root",
+    "item",
+    "item_root",
+    "home_trash",
+    "interval_secs",
+];
+
+fn public(text: &str, key: &str) -> Result<PublicIdentity, String> {
+    let bytes: [u8; 64] =
+        hex_array(text).map_err(|_| format!("{key}: 128 lowercase hex digits"))?;
+    let (signing, exchange) = bytes.split_at(32);
+    PublicIdentity::new(
+        signing.try_into().map_err(|_| key.to_owned())?,
+        exchange.try_into().map_err(|_| key.to_owned())?,
+    )
+    .map_err(|_| format!("{key}: not a valid public identity"))
+}
+
+pub fn parse_agent_config(text: &str) -> Result<AgentConfig, String> {
+    let mut values = HashMap::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .map(|(k, v)| (k.trim(), v.trim()))
+            .ok_or(format!("line {}: expected key = value", i + 1))?;
+        if !KEYS.contains(&key) {
+            return Err(format!("line {}: unknown key {key}", i + 1));
+        }
+        if values.insert(key, value).is_some() {
+            return Err(format!("line {}: {key} given twice", i + 1));
+        }
+    }
+    let get = |key: &str| values.get(key).copied().ok_or(format!("missing {key}"));
+    let kind = match get("kind")? {
+        "ubuntu" => DeviceKind::Ubuntu,
+        "windows" => DeviceKind::Windows,
+        "android" => DeviceKind::Android,
+        _ => return Err("kind: ubuntu, windows or android".into()),
+    };
+    let proxy = values
+        .get("proxy")
+        .map(|p| ProxyAddr::parse(p).map_err(|_| "proxy: http://host:port".to_owned()))
+        .transpose()?;
+    let loopback_port = values
+        .get("loopback_port")
+        .map(|p| {
+            number(p)
+                .ok()
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p != 0)
+                .ok_or("loopback_port: 1-65535".to_owned())
+        })
+        .transpose()?;
+    let interval = values
+        .get("interval_secs")
+        .map(|s| {
+            number(s)
+                .ok()
+                .filter(|s| (5..=3600).contains(s))
+                .ok_or("interval_secs: 5-3600".to_owned())
+        })
+        .transpose()?
+        .unwrap_or(30);
+    let config = AgentConfig {
+        kind,
+        state_dir: PathBuf::from(get("state_dir")?),
+        depot_host: Host::parse(get("depot_host")?)
+            .map_err(|_| "depot_host: a lowercase DNS name".to_owned())?,
+        depot_key: public(get("depot_key")?, "depot_key")?,
+        proxy,
+        loopback_port,
+        root: public(get("root")?, "root")?,
+        item: SyncItemId::parse(get("item")?).map_err(|_| "item: 26 base32 characters")?,
+        item_root: PathBuf::from(get("item_root")?),
+        home_trash: PathBuf::from(get("home_trash")?),
+        interval: Duration::from_secs(interval),
+    };
+    // Checked now, before anything starts: a company machine without its proxy, or one that
+    // tries the loopback route, is a configuration error (D17).
+    config.connector_checked()?;
+    Ok(config)
+}
+
+impl AgentConfig {
+    /// The Ubuntu machine always goes through the company proxy; the others may use one.
+    pub fn net(&self) -> Result<NetConfig, String> {
+        let profile = match self.kind {
+            DeviceKind::Ubuntu => NetProfile::CompanyProxy,
+            DeviceKind::Windows | DeviceKind::Android => NetProfile::Open,
+        };
+        NetConfig::new(profile, self.proxy.clone())
+            .map_err(|_| "proxy: mandatory on ubuntu (the company proxy, D17)".to_owned())
+    }
+
+    fn connector_checked(&self) -> Result<(), String> {
+        let net = self.net()?;
+        if let Some(port) = self.loopback_port {
+            if self.proxy.is_some() {
+                return Err("loopback_port: not with a proxy".into());
+            }
+            Connector::loopback(&net, port)
+                .map_err(|_| "loopback_port: only where the depot runs, never on ubuntu")?;
+        }
+        Ok(())
+    }
+
+    /// How this device reaches the depot: on 127.0.0.1 where it runs, else HTTPS (through the
+    /// proxy when one is set) with the Mozilla roots.
+    pub fn connector(&self) -> Result<Connector, String> {
+        let net = self.net()?;
+        match self.loopback_port {
+            Some(port) => Connector::loopback(&net, port).map_err(|e| format!("depot: {e}")),
+            None => Ok(Connector::new(
+                net,
+                &TlsRoots::webpki().map_err(|e| format!("tls: {e}"))?,
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpfs_identity_crypto::Identity;
+
+    fn hex_of(id: &Identity) -> String {
+        let public = id.public();
+        let mut keys = public.signing_key().to_vec();
+        keys.extend_from_slice(public.exchange_key());
+        cpfs_channel::proto::hex(&keys)
+    }
+
+    fn text(kind: &str, net: &str) -> String {
+        let depot = Identity::from_secrets([1; 32], [2; 32]);
+        let root = Identity::from_secrets([3; 32], [4; 32]);
+        format!(
+            "# agent\nkind = {kind}\nstate_dir = /var/x#1\ndepot_host = depot.example.org\n\
+             depot_key = {}\nroot = {}\nitem = {}\nitem_root = /home/me/Sync\n\
+             home_trash = /home/me/.local/share/Trash\n{net}",
+            hex_of(&depot),
+            hex_of(&root),
+            SyncItemId::from_bytes([7; 16])
+        )
+    }
+
+    #[test]
+    fn a_complete_config_parses() {
+        let c =
+            parse_agent_config(&text("ubuntu", "proxy = http://proxy.example.com:80\n")).unwrap();
+        assert_eq!(c.kind, DeviceKind::Ubuntu);
+        assert_eq!(c.interval, Duration::from_secs(30));
+        assert_eq!(c.state_dir, PathBuf::from("/var/x#1"));
+        assert_eq!(c.root, Identity::from_secrets([3; 32], [4; 32]).public());
+        assert!(c.connector().is_ok());
+        let w = parse_agent_config(&text(
+            "windows",
+            "loopback_port = 8787\ninterval_secs = 5\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            (w.loopback_port, w.interval),
+            (Some(8787), Duration::from_secs(5))
+        );
+        assert!(w.connector().is_ok());
+        assert!(
+            parse_agent_config(&text("android", ""))
+                .unwrap()
+                .connector()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn anything_unexpected_is_refused() {
+        for (bad, why) in [
+            (text("ubuntu", ""), "mandatory on ubuntu"),
+            (
+                text(
+                    "ubuntu",
+                    "proxy = http://p.example.com:80\nloopback_port = 1\n",
+                ),
+                "not with a proxy",
+            ),
+            (
+                text(
+                    "windows",
+                    "proxy = http://p.example.com:80\nloopback_port = 1\n",
+                ),
+                "not with a proxy",
+            ),
+            (text("macos", ""), "kind"),
+            (text("windows", "loopback_port = 0\n"), "loopback_port"),
+            (text("windows", "interval_secs = 1\n"), "interval_secs"),
+            (text("windows", "proxy = proxy.example.com:80\n"), "proxy"),
+            (text("windows", "kind = windows\n"), "twice"),
+            (text("windows", "token = x\n"), "unknown"),
+            (text("windows", "garbage\n"), "key = value"),
+            (text("windows", "").replace("item = ", "item = X"), "item"),
+            (
+                text("windows", "").replace("depot_key = ", "depot_key = 0"),
+                "depot_key",
+            ),
+            (
+                text("windows", "").replace("\nroot = ", "\n#"),
+                "missing root",
+            ),
+            (
+                text("windows", "").replace("depot.example.org", "Depot.example.org"),
+                "depot_host",
+            ),
+        ] {
+            let error = parse_agent_config(&bad).err().unwrap_or_default();
+            assert!(error.contains(why), "{why}: {error}");
+        }
+    }
+}

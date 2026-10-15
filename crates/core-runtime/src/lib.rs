@@ -4,7 +4,10 @@
 //! crash at any point resumes without losing or repeating an effect.
 #![forbid(unsafe_code)]
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod agent;
 mod bootstrap;
+mod config;
 mod disk;
 mod error;
 mod fleet;
@@ -12,7 +15,10 @@ mod hub;
 mod link;
 mod member;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use agent::{Agent, DEVICE_KEY, init_root, load_or_create_identity, public_hex};
 pub use bootstrap::{fetch_item_key, follow_trust, publish_item_key, publish_trust_list};
+pub use config::{AgentConfig, parse_agent_config};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use disk::LinuxDisk;
 pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_FILE, Node, Scan, sha256};

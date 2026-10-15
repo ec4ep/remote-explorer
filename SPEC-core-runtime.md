@@ -42,6 +42,13 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 - Gốc tin cậy ký trust list kế tiếp và đăng `trust/tl-<n>` (`publish_trust_list`); gửi lại sau khi mất phản hồi vô hại (cùng list, cùng byte). Mọi máy theo các list theo thứ tự, dừng ở số thiếu (`follow_trust`); tên lạ dưới `trust/` bị bỏ qua.
 - Hub bọc khóa item của một epoch cho từng thành viên (`publish_item_key`, `hub/i/<item>/kw/<epoch>/<member>`, domain gắn root, item, epoch và người nhận). Thành viên chỉ mở được bản của mình, do hub của term phát hành (`fetch_item_key`); chưa có thì `Ok(false)`.
 
+## R5. Agent (`AgentConfig`, `Agent`, D45)
+
+- `parse_agent_config`: `kind`, `state_dir`, `depot_host`, `depot_key` (khóa trả lời của depot, ghim), `proxy` (bắt buộc trên Ubuntu, D17), `loopback_port` (chỉ máy chạy depot; cấm trên Ubuntu và cấm cùng proxy), `root`, `item`, `item_root`, `home_trash`, `interval_secs` (5–3600, mặc định 30). Khóa lạ, khóa lặp, dòng sai đều bị từ chối; không đọc biến môi trường.
+- `init_root` đánh dấu thư mục item (việc của người dùng, một lần). `Agent::start`: khóa thiết bị → theo trust list → lấy khóa item (máy gốc tạo lần đầu và tự bọc cho mình) → mở member, và hub trên máy gốc. `admit(public, kind)` chỉ máy gốc làm: trust list kế tiếp, bọc khóa cho thành viên mới, dựng lại hub. `round()`: theo trust list, member, hub.
+- `start_with(config, connector, clock)` nhận đường tới depot từ ngoài (test dùng loopback); `start` lấy từ cấu hình.
+- Binary `agent-desktop` chỉ còn đọc file cấu hình và gọi `round()` theo `interval`; chờ duyệt dòng `deny.toml` (pending-owner).
+
 ## Kiểm chứng
 
 `tests/hub_link.rs` trên `MemoryDepot` với khóa, trust list và `Store` SQLite thật:
@@ -59,4 +66,6 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 `tests/bootstrap.rs`: hai trust list theo thứ tự, tên lạ dưới `trust/`; khóa item chưa có → có; khóa của thành viên mở được batch ở hub; máy khác không mở được bản bọc cho thành viên; thiếu hub hay thiếu khóa thì từ chối.
 
 `tests/http_stack.rs` (toàn tuyến trên một máy): server `cpfs-depot` thật trên loopback (request và reply có ký, luật vùng tên của depot), gốc tin cậy đăng trust list và khóa item, máy kia vào fleet qua depot, hai máy đồng bộ thư mục tạm thật (tên tiếng Việt). Depot không từ chối request nào (0 lần 401/403): bố cục object của `transfer` khớp vùng tên của depot. `cpfs-depot` chỉ là dev-dependency của test này.
+
+`tests/agent.rs`: hai agent từ file cấu hình với depot thật trên loopback: máy chưa được kết nạp bị từ chối, máy gốc `admit` bằng khóa công khai, máy mới vào được, hai bên đồng bộ (tên tiếng Việt), không còn đề xuất treo; máy không phải gốc không `admit` được; máy gốc cấu hình sai loại không khởi động; máy gốc khởi động lại lấy lại khóa item và không còn việc gì.
 
