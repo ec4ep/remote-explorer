@@ -1,0 +1,31 @@
+# SPEC-core-runtime (vòng điều phối, D44)
+
+D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phân xử, đối chiếu), `transfer` (niêm phong, vùng tên) và `channel` (depot). Theo CAPABILITY-MAP §3 nó được phụ thuộc mọi module lõi. Bản đầu (R1, R2) chưa chạm đĩa người dùng; phần đĩa (scanner, áp thay đổi qua lớp chặn path) là R3.
+
+## R1. Hub (`Hub`)
+
+- Mỗi vòng: với từng thành viên của item (kể cả chính hub), liệt kê `dev/<device>/i/<item>/b/` sau mark `in:<device>`, mở từng batch (`open_batch`), `arbitrate`, rồi commit **trong một transaction**: event, state, log (bảng `log`), mark `in:<device>` = tên batch vừa lấy. Sau đó đăng log theo segment.
+- Batch không mở được (không phải envelope, sai tác giả, sai tên, quá `body_limit`): hub phát `BatchReject { BatchInvalid }` và đi tiếp; không kẹt. Batch dưới trust list mới hơn hay epoch chưa có khóa: dừng thiết bị đó tới vòng sau (không tiến mark). Lỗi mạng: dừng vòng, state trong RAM nạp lại từ store.
+- Đăng: `log_after(published, SEGMENT_EVENTS = 256)` → `seal_segment` với `prev` (mark `seg_prev`) → `create`. Commit cursor `published`, mark `seg_prev`, `seg_name`.
+- Mất phản hồi của lần đăng trước: trước khi niêm phong, hub liệt kê sau `seg_name`; segment đầu tiên ở đó phải thuộc term của hub và bắt đầu ở `published + 1`, có đúng `prev` và là phần đầu của log chưa đăng, thì được nhận (adopt); khác đi là `Fork`. Không bao giờ có hai segment chồng nhau do hub sinh ra.
+
+## R2. Liên kết thành viên (`Link`)
+
+- `pull(fleet, after, head, prev)`: đọc một trang segment sau `after`. Segment bắt đầu ≤ `head` hoặc `prev` không khớp → `Fork`; thiếu segment kế tiếp mà có segment sau → `Gap` (khi chưa đọc được gì). Không commit: người gọi áp event, xử lý kết quả đề xuất của mình, rồi commit tất cả cùng mark `seg_name`, `seg_prev` trong một transaction (một crash không làm mất kết quả của đề xuất đang bay).
+- `push(store, fleet, applied_seq)`: đề xuất trong outbox có vị trí > cursor `sent`, tối đa `BATCH_PROPOSALS` = 256, giảm một nửa khi không vừa một envelope. Giữ chỗ `batch_pos` (commit) **trước** khi upload, nên crash sau upload không dùng lại vị trí (hub đọc theo thứ tự tên). Upload xong mới commit `sent`. Gửi lặp vô hại: hub trả `Verdict` cho đề xuất đã xử lý.
+- `Fleet` là `Keyring` thật: gốc tin cậy pin, `TrustState` hiện hành, khóa theo scope/epoch, hub theo (item, term).
+
+## R3 (việc sau). Đĩa
+
+- Scanner Linux (inode ↔ entry qua `file_ids`), áp `reconcile` qua `platform-adapters::guarded_fs` (stage → commit_replace/keep_as, trash freedesktop), intent cho thao tác nhiều bước, blob qua `transfer` vào quarantine.
+- Windows chờ kết quả `windows-probe` (D30).
+
+## Kiểm chứng
+
+`tests/hub_link.rs` trên `MemoryDepot` với khóa, trust list và `Store` SQLite thật:
+- đề xuất tới hub và log quay về; hub khởi động lại không lấy lại batch, không đăng lại; segment sau nối chuỗi;
+- mất phản hồi khi gửi batch (gửi lặp → `Verdict`), lỗi trước và mất phản hồi sau khi đăng (đúng một segment);
+- batch hỏng → `BatchReject` cả batch; tên lạ trong vùng của thiết bị bị bỏ qua;
+- batch dưới trust list mới hơn chờ tới khi hub có list đó;
+- `Gap`, `Fork` ở thành viên (prev sai, chồng lấn) và ở hub (segment lạ sau segment cuối).
+- Ca đối chứng đột biến: bỏ kiểm `prev` ở `pull`, bỏ so sánh khi hub nhận segment cũ → test fail.

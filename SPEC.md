@@ -100,7 +100,7 @@ Viết theo thứ tự build trong CAPABILITY-MAP §4. Mỗi spec được duy�
 | 4 | `index`, `platform-adapters` | — | Chưa viết. `platform-adapters` chờ kết quả Windows probe (G1.2) |
 | 5 | `sync-engine`, `sim-harness` | — | Chưa viết. `sim-harness` chờ S-OQ7 |
 | 6 | `scanner`, `transfer` | `SPEC-transfer.md` (T1–T4) | `transfer`: đã có (D43); `scanner`: chưa viết |
-| 7 | `core-runtime` → `agent-desktop` | — | Chưa viết |
+| 7 | `core-runtime` → `agent-desktop` | `SPEC-core-runtime.md` (R1–R3) | R1 hub, R2 liên kết thành viên: đã có (D44); R3 đĩa, `agent-desktop`: chưa viết |
 | 8 | `core-ffi` → `android-app` | — | Chưa viết. `android-app` chờ lượt đo chạy nền A/B (G1.2) |
 | 9 | `browse` | — | Chưa viết |
 

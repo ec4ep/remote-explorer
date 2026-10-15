@@ -1,0 +1,26 @@
+[package]
+name = "cpfs-core-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Coordination loops of the hub and the members (CAPABILITY-MAP core-runtime)."
+
+[dependencies]
+cpfs-core-types.workspace = true
+cpfs-identity-crypto.workspace = true
+cpfs-channel.workspace = true
+cpfs-index.workspace = true
+cpfs-sync-engine.workspace = true
+cpfs-transfer.workspace = true
+getrandom = "=0.4.3"
+
+[dev-dependencies]
+cpfs-core-types = { workspace = true, features = ["testing"] }
+cpfs-channel = { workspace = true, features = ["testing"] }
+cpfs-path-model.workspace = true
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "macros"] }
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true

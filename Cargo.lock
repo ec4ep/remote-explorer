@@ -183,6 +183,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpfs-core-runtime"
+version = "0.1.0"
+dependencies = [
+ "cpfs-channel",
+ "cpfs-core-types",
+ "cpfs-identity-crypto",
+ "cpfs-index",
+ "cpfs-path-model",
+ "cpfs-sync-engine",
+ "cpfs-transfer",
+ "getrandom 0.4.3",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "cpfs-core-types"
 version = "0.1.0"
 dependencies = [
