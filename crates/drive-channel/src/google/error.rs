@@ -16,8 +16,9 @@ fn reason(body: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Classifies a non-success response. Unknown 403 reasons are treated as lost access, which
-/// callers handle like a missing object and never turn into a local delete (ADR-004 §7).
+/// Classifies a non-success response. Only the two per-object reasons mean "this object is
+/// gone for us" (ADR-004 §11); any other 403, including an HTML page from a front end, may
+/// hit every object at once, so it stops the item instead of burning IDs.
 pub fn classify(status: u16, body: &[u8]) -> DriveError {
     match status {
         401 => DriveError::Unauthorized,
@@ -27,7 +28,8 @@ pub fn classify(status: u16, body: &[u8]) -> DriveError {
             Some("storageQuotaExceeded") => DriveError::StorageQuota,
             Some("activeItemCreationLimitExceeded") => DriveError::ItemCreationLimit,
             Some("numChildrenInNonRootLimitExceeded") => DriveError::ChildrenLimit,
-            _ => DriveError::NoAccess,
+            Some("appNotAuthorizedToFile" | "insufficientFilePermissions") => DriveError::NoAccess,
+            _ => DriveError::Forbidden,
         },
         404 => DriveError::NotFound,
         409 => DriveError::AlreadyExists,
@@ -68,14 +70,17 @@ mod tests {
             ),
             ("appNotAuthorizedToFile", DriveError::NoAccess),
             ("insufficientFilePermissions", DriveError::NoAccess),
-            ("somethingNew", DriveError::NoAccess),
+            ("accessNotConfigured", DriveError::Forbidden),
+            ("insufficientPermissions", DriveError::Forbidden),
+            ("domainPolicy", DriveError::Forbidden),
+            ("somethingNew", DriveError::Forbidden),
         ];
         for (reason, expected) in cases {
             assert_eq!(classify(403, &body(reason)), expected, "{reason}");
         }
         assert_eq!(
             classify(403, b"<html>proxy page</html>"),
-            DriveError::NoAccess
+            DriveError::Forbidden
         );
         for (status, expected) in [
             (401, DriveError::Unauthorized),
@@ -104,7 +109,7 @@ mod tests {
             b"{\"error\":{\"errors\":[]}}",
             b"\xff",
         ] {
-            assert_eq!(classify(403, raw), DriveError::NoAccess);
+            assert_eq!(classify(403, raw), DriveError::Forbidden);
         }
     }
 }

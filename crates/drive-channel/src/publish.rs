@@ -19,18 +19,25 @@ pub enum PublishOutcome {
     Tampered(ObjectMeta),
 }
 
-fn classify(found: ObjectMeta, new: &NewObject, bytes: &[u8]) -> PublishOutcome {
+fn classify(
+    found: ObjectMeta,
+    new: &NewObject,
+    bytes: &[u8],
+) -> Result<PublishOutcome, DriveError> {
     classify_digest(found, new, bytes.len() as u64, Md5::digest(bytes).into())
 }
 
-/// Same rules from size and MD5, for uploads whose bytes are not in memory.
+/// Same rules from size and MD5, for uploads whose bytes are not in memory. A reply about
+/// another ID is a broken server or channel, never a statement about our object.
 pub(crate) fn classify_digest(
     found: ObjectMeta,
     new: &NewObject,
     size: u64,
     md5: [u8; 16],
-) -> PublishOutcome {
-    if found.trashed {
+) -> Result<PublishOutcome, DriveError> {
+    Ok(if found.id != new.id {
+        return Err(DriveError::Malformed);
+    } else if found.trashed {
         PublishOutcome::IdBurned
     } else if found.kind != ObjectKind::File || found.size != size || found.md5 != Some(md5) {
         PublishOutcome::Tampered(found)
@@ -38,6 +45,14 @@ pub(crate) fn classify_digest(
         PublishOutcome::Misplaced(found)
     } else {
         PublishOutcome::AlreadyPresent(found)
+    })
+}
+
+/// What Drive returned for our own create: matching means we created it.
+pub(crate) fn as_created(outcome: PublishOutcome) -> PublishOutcome {
+    match outcome {
+        PublishOutcome::AlreadyPresent(meta) => PublishOutcome::Created(meta),
+        other => other,
     }
 }
 
@@ -50,16 +65,16 @@ pub async fn publish_small<D: DriveChannel>(
     bytes: &[u8],
 ) -> Result<PublishOutcome, DriveError> {
     match drive.get(&new.id).await {
-        Ok(found) => return Ok(classify(found, new, bytes)),
+        Ok(found) => return classify(found, new, bytes),
         Err(DriveError::NoAccess) => return Ok(PublishOutcome::IdBurned),
         Err(DriveError::NotFound) => {}
         Err(other) => return Err(other),
     }
     match drive.create_small(new, bytes).await {
-        Ok(created) => Ok(PublishOutcome::Created(created)),
+        Ok(created) => classify(created, new, bytes).map(as_created),
         // 409 then 404 is not proof of delivery: the object existed and vanished (C2).
         Err(DriveError::AlreadyExists) => match drive.get(&new.id).await {
-            Ok(found) => Ok(classify(found, new, bytes)),
+            Ok(found) => classify(found, new, bytes),
             Err(DriveError::NotFound | DriveError::NoAccess) => Ok(PublishOutcome::IdBurned),
             Err(other) => Err(other),
         },

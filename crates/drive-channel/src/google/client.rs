@@ -29,6 +29,8 @@ const MAX_JSON: usize = 1024 * 1024;
 const MAX_WHOLE_DOWNLOAD: usize = MAX_SMALL_OBJECT;
 const PAGE_SIZE: u32 = 100;
 const MAX_GENERATED_IDS: u16 = 1000;
+/// Ranged reads are chunk-sized; larger requests are a caller bug.
+const MAX_RANGE: u64 = crate::MAX_CHUNK;
 
 /// Percent-encodes everything except RFC 3986 unreserved bytes.
 pub fn percent_encode(s: &str) -> String {
@@ -153,6 +155,28 @@ fn multipart(meta: &Value, bytes: &[u8]) -> (String, Vec<u8>) {
     body.extend_from_slice(bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--").as_bytes());
     (format!("multipart/related; boundary={boundary}"), body)
+}
+
+/// A 206 must describe exactly the bytes in its body, starting where we asked and not past
+/// our end; a short tail is the end of the object (RFC 9110 §14.4).
+fn check_content_range(response: &HttpResponse, asked: ByteRange) -> Result<(), DriveError> {
+    let (span, _) = response
+        .header("content-range")
+        .and_then(|v| v.strip_prefix("bytes "))
+        .and_then(|v| v.split_once('/'))
+        .ok_or(DriveError::Malformed)?;
+    let (start, end) = span.split_once('-').ok_or(DriveError::Malformed)?;
+    let start: u64 = start.parse().map_err(|_| DriveError::Malformed)?;
+    let end: u64 = end.parse().map_err(|_| DriveError::Malformed)?;
+    let consistent = start == asked.start()
+        && end >= start
+        && end <= asked.end_inclusive()
+        && end - start + 1 == response.body.len() as u64;
+    if consistent {
+        Ok(())
+    } else {
+        Err(DriveError::Malformed)
+    }
 }
 
 fn json_body(response: &HttpResponse) -> Result<Value, DriveError> {
@@ -390,21 +414,25 @@ impl<T: HttpTransport> DriveChannel for GoogleDrive<T> {
     async fn download(&self, id: &FileId, range: Option<ByteRange>) -> Result<Vec<u8>, DriveError> {
         let mut call = Call::get(format!("/drive/v3/files/{}?alt=media", id.as_str()));
         call.max_body = MAX_WHOLE_DOWNLOAD;
-        let ok: &[u16] = match range {
-            None => &[200],
-            Some(range) => {
-                let len = range.end_inclusive() - range.start() + 1;
-                call.max_body = usize::try_from(len).map_err(|_| DriveError::Limit)?;
-                call.timeout = transfer_timeout(call.max_body);
-                let value = format!("bytes={}-{}", range.start(), range.end_inclusive());
-                call.headers.push((
-                    RANGE,
-                    HeaderValue::from_str(&value).map_err(|_| DriveError::Limit)?,
-                ));
-                &[206]
-            }
+        let Some(range) = range else {
+            return Ok(expect(self.call(call).await?, &[200])?.body);
         };
-        Ok(expect(self.call(call).await?, ok)?.body)
+        let len = range
+            .end_inclusive()
+            .checked_sub(range.start())
+            .and_then(|d| d.checked_add(1))
+            .filter(|len| *len <= MAX_RANGE)
+            .ok_or(DriveError::Limit)?;
+        call.max_body = usize::try_from(len).map_err(|_| DriveError::Limit)?;
+        call.timeout = transfer_timeout(call.max_body);
+        let value = format!("bytes={}-{}", range.start(), range.end_inclusive());
+        call.headers.push((
+            RANGE,
+            HeaderValue::from_str(&value).map_err(|_| DriveError::Limit)?,
+        ));
+        let response = expect(self.call(call).await?, &[206])?;
+        check_content_range(&response, range)?;
+        Ok(response.body)
     }
 
     async fn start_page_token(&self) -> Result<PageToken, DriveError> {
@@ -626,6 +654,36 @@ mod tests {
         );
         assert_eq!(progress(response(503, None)), Err(DriveError::Server));
         assert_eq!(progress(response(200, None)), Err(DriveError::Malformed));
+    }
+
+    #[test]
+    fn partial_content_must_match_the_requested_range() {
+        let response = |range: Option<&str>, len: usize| HttpResponse {
+            status: 206,
+            headers: range
+                .map(|r| (CONTENT_RANGE, HeaderValue::from_str(r).unwrap()))
+                .into_iter()
+                .collect(),
+            body: vec![0; len],
+        };
+        let asked = ByteRange::new(0, 1023).unwrap();
+        assert!(check_content_range(&response(Some("bytes 0-1023/5000"), 1024), asked).is_ok());
+        assert!(check_content_range(&response(Some("bytes 0-9/10"), 10), asked).is_ok());
+        for (header, len) in [
+            (Some("bytes 500-509/510"), 10),
+            (Some("bytes 0-1023/5000"), 1000),
+            (Some("bytes 0-2047/5000"), 2048),
+            (Some("bytes 9-0/10"), 0),
+            (Some("bytes */10"), 0),
+            (Some("items 0-9/10"), 10),
+            (None, 1024),
+        ] {
+            assert_eq!(
+                check_content_range(&response(header, len), asked),
+                Err(DriveError::Malformed),
+                "{header:?}"
+            );
+        }
     }
 
     #[test]

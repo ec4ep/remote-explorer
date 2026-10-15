@@ -16,7 +16,7 @@ use hyper::header::{HeaderName, HeaderValue};
 use md5::{Digest, Md5};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -145,6 +145,7 @@ struct Emulator {
     next_session: AtomicU64,
     tokens_issued: AtomicU64,
     reject_next_call: AtomicBool,
+    raw_next_calls: Mutex<VecDeque<HttpResponse>>,
     calls: Mutex<Vec<(Method, String)>>,
 }
 
@@ -156,6 +157,7 @@ impl Emulator {
             next_session: AtomicU64::new(0),
             tokens_issued: AtomicU64::new(0),
             reject_next_call: AtomicBool::new(false),
+            raw_next_calls: Mutex::new(VecDeque::new()),
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -333,10 +335,20 @@ impl Emulator {
                             .split_once('-')
                             .unwrap();
                         let range = ByteRange::new(a.parse().unwrap(), b.parse().unwrap()).unwrap();
+                        let body = self.drive.download(&id, Some(range)).await?;
+                        let size = self.drive.get(&id).await?.size;
+                        let span = format!(
+                            "bytes {}-{}/{size}",
+                            range.start(),
+                            range.start() + body.len() as u64 - 1
+                        );
                         Ok(HttpResponse {
                             status: 206,
-                            headers: vec![],
-                            body: self.drive.download(&id, Some(range)).await?,
+                            headers: vec![(
+                                HeaderName::from_static("content-range"),
+                                HeaderValue::from_str(&span).unwrap(),
+                            )],
+                            body,
                         })
                     }
                 }
@@ -420,6 +432,10 @@ impl HttpTransport for Emulator {
             .lock()
             .unwrap()
             .push((request.method, request.path.clone()));
+        let raw = self.raw_next_calls.lock().unwrap().pop_front();
+        if let Some(raw) = raw {
+            return Ok(raw);
+        }
         if self.reject_next_call.swap(false, Ordering::SeqCst) {
             return Ok(error(DriveError::Unauthorized));
         }
@@ -538,4 +554,104 @@ async fn publish_over_rest_survives_a_lost_response() {
         publish_small(&client, &new, b"batch").await,
         Ok(PublishOutcome::Misplaced(_))
     ));
+}
+
+fn raw(status: u16, body: &str) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: vec![],
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+async fn pending(client: &GoogleDrive<Emulator>) -> NewObject {
+    NewObject {
+        id: client.generate_ids(1).await.unwrap().remove(0),
+        parent: None,
+        name: ObjectName::parse("b-9").unwrap(),
+        app_properties: AppProperties::new(),
+    }
+}
+
+/// Security review 2026-10-15 (M): a 403 about the account or project must not look like
+/// "this object is gone", or every publish would burn its ID.
+#[tokio::test]
+async fn account_wide_403s_stop_instead_of_burning_ids() {
+    let (client, emulator, _) = google();
+    let new = pending(&client).await;
+    for body in [
+        "<html><title>Sorry...</title></html>",
+        r#"{"error":{"errors":[{"reason":"accessNotConfigured"}],"code":403}}"#,
+        r#"{"error":{"errors":[{"reason":"insufficientPermissions"}],"code":403}}"#,
+    ] {
+        emulator
+            .raw_next_calls
+            .lock()
+            .unwrap()
+            .push_back(raw(403, body));
+        assert_eq!(
+            publish_small(&client, &new, b"x").await,
+            Err(DriveError::Forbidden),
+            "{body}"
+        );
+    }
+    let gone = r#"{"error":{"errors":[{"reason":"appNotAuthorizedToFile"}],"code":403}}"#;
+    emulator
+        .raw_next_calls
+        .lock()
+        .unwrap()
+        .push_back(raw(403, gone));
+    assert_eq!(
+        publish_small(&client, &new, b"x").await,
+        Ok(PublishOutcome::IdBurned)
+    );
+}
+
+#[tokio::test]
+async fn a_create_reply_about_another_object_is_malformed() {
+    let (client, emulator, _) = google();
+    let new = pending(&client).await;
+    let other = json!({"id": "OTHER", "name": "b-9", "size": "999",
+        "mimeType": "application/octet-stream", "md5Checksum": "00000000000000000000000000000000"});
+    {
+        let mut queue = emulator.raw_next_calls.lock().unwrap();
+        queue.push_back(raw(404, "{}"));
+        queue.push_back(reply(200, other));
+    }
+    assert_eq!(
+        publish_small(&client, &new, b"x").await,
+        Err(DriveError::Malformed)
+    );
+}
+
+#[tokio::test]
+async fn ranges_are_bounded_and_partial_replies_must_match() {
+    let (client, emulator, _) = google();
+    let new = pending(&client).await;
+    client.create_small(&new, &[7; 100]).await.unwrap();
+    for (a, b) in [(0, u64::MAX), (0, 16 * 1024 * 1024)] {
+        let range = ByteRange::new(a, b).unwrap();
+        assert_eq!(
+            client.download(&new.id, Some(range)).await,
+            Err(DriveError::Limit)
+        );
+    }
+    let range = ByteRange::new(10, 19).unwrap();
+    assert_eq!(
+        client.download(&new.id, Some(range)).await.unwrap(),
+        vec![7; 10]
+    );
+    let wrong = HttpResponse {
+        status: 206,
+        headers: vec![(
+            HeaderName::from_static("content-range"),
+            HeaderValue::from_static("bytes 50-59/100"),
+        )],
+        body: vec![7; 10],
+    };
+    emulator.raw_next_calls.lock().unwrap().push_back(wrong);
+    assert_eq!(
+        client.download(&new.id, Some(range)).await,
+        Err(DriveError::Malformed)
+    );
 }

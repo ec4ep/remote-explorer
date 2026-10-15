@@ -60,11 +60,23 @@ pub struct HttpRequest {
     pub max_body: usize,
 }
 
-#[derive(Debug)]
 pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub body: Vec<u8>,
+}
+
+/// Header values can carry an upload session URI (a write capability, DC1), so only names
+/// and sizes are printed.
+impl std::fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("headers", &names)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 impl HttpResponse {
@@ -243,6 +255,21 @@ mod tests {
             assert!(!valid_path(bad), "{bad:?}");
         }
         assert!(!valid_path(&format!("/{}", "a".repeat(8192))));
+    }
+
+    #[test]
+    fn response_debug_hides_header_values_and_body() {
+        let response = HttpResponse {
+            status: 200,
+            headers: vec![(
+                hyper::header::LOCATION,
+                HeaderValue::from_static("https://x/?upload_id=SECRETCAP"),
+            )],
+            body: b"secret body".to_vec(),
+        };
+        let printed = format!("{response:?}");
+        assert!(printed.contains("location") && printed.contains("body_len: 11"));
+        assert!(!printed.contains("SECRETCAP") && !printed.contains("secret body"));
     }
 
     #[test]

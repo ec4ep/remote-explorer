@@ -394,3 +394,31 @@ async fn http_errors_from_the_tunnel_are_preserved() {
     assert_eq!(denied.err(), Some(DriveError::ProxyDenied));
     assert_eq!(client.connections_opened(), 0);
 }
+
+/// D17: proxy variables in the environment never override the configured proxy. Re-runs one
+/// test of this binary with hostile values: a dead proxy everywhere and `NO_PROXY=*`. An
+/// env-aware client would fail or bypass the configured proxy; the child must still pass.
+#[test]
+fn proxy_environment_variables_are_ignored() {
+    let dead = "http://127.0.0.1:9";
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args([
+        "--exact",
+        "traffic_goes_through_connect_to_the_named_host_and_tls_is_verified",
+    ]);
+    for name in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        child.env(name, dead);
+    }
+    child.env("NO_PROXY", "*").env("no_proxy", "*");
+    let output = child.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}

@@ -16,7 +16,13 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PROXY_RESPONSE: usize = 8 * 1024;
 
 fn dns_name(s: &str) -> bool {
-    !s.is_empty()
+    // A numeric last label would make this an IPv4 literal (RFC 1123 §2.1).
+    let numeric_tld = s
+        .rsplit('.')
+        .next()
+        .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()));
+    !numeric_tld
+        && !s.is_empty()
         && s.len() <= 253
         && s.split('.').all(|label| {
             !label.is_empty()
@@ -214,6 +220,7 @@ async fn proxy_connect(stream: &mut TcpStream, host: &Host, port: u16) -> Result
     }
     let status = head
         .strip_prefix(b"HTTP/1.")
+        .filter(|rest| matches!(rest.get(..2), Some(b"0 " | b"1 ")))
         .and_then(|rest| rest.get(2..5))
         .and_then(|code| std::str::from_utf8(code).ok())
         .and_then(|code| code.parse::<u16>().ok())
@@ -239,6 +246,7 @@ mod tests {
             "-a.com",
             "a-.com",
             "1.2.3.4:80",
+            "10.0.0.1",
             "a b",
             "ạ.vn",
         ] {

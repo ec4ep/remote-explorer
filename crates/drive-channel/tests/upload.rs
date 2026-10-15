@@ -369,6 +369,14 @@ async fn impossible_offsets_from_the_server_are_malformed() {
         scripted_run(vec![past_end]).await.0,
         Err(DriveError::Malformed)
     );
+    // Within the file but beyond the 1 MiB just sent: an acknowledgement for unsent bytes.
+    let unsent = Ok(UploadProgress::Incomplete {
+        received: 2 * MIB as u64,
+    });
+    assert_eq!(
+        scripted_run(vec![unsent]).await.0,
+        Err(DriveError::Malformed)
+    );
     let partial = Ok(UploadProgress::Incomplete {
         received: 512 * 1024,
     });

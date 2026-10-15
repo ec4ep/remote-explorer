@@ -2,7 +2,8 @@
 //! Never re-encrypts: every retry reads the same ciphertext bytes from `ChunkSource`.
 use crate::{
     DriveChannel, DriveError, NewObject, ObjectMeta, PublishOutcome, UPLOAD_GRANULARITY,
-    UploadProgress, UploadSession, publish::classify_digest,
+    UploadProgress, UploadSession,
+    publish::{as_created, classify_digest},
 };
 use cpfs_core_types::Clock;
 use std::{future::Future, io, time::Duration};
@@ -147,13 +148,10 @@ impl<D: DriveChannel, S: ChunkSource> Uploader<'_, D, S> {
         meta: ObjectMeta,
         state: &mut UploadState,
         persist: &mut (impl FnMut(&UploadState) + Send),
-    ) -> PublishOutcome {
+    ) -> Result<PublishOutcome, DriveError> {
         *state = UploadState::default();
         persist(state);
-        match classify_digest(meta, target.new, target.total, target.md5) {
-            PublishOutcome::AlreadyPresent(meta) => PublishOutcome::Created(meta),
-            other => other,
-        }
+        classify_digest(meta, target.new, target.total, target.md5).map(as_created)
     }
 
     /// ADR-004 §9: look for the finished object before opening any session.
@@ -180,7 +178,7 @@ impl<D: DriveChannel, S: ChunkSource> Uploader<'_, D, S> {
             found => found,
         };
         match existing {
-            Ok(found) => Ok(Err(classify_digest(found, new, target.total, target.md5))),
+            Ok(found) => Ok(Err(classify_digest(found, new, target.total, target.md5)?)),
             Err(DriveError::NotFound | DriveError::NoAccess) => Ok(Err(PublishOutcome::IdBurned)),
             Err(other) => Err(other),
         }
@@ -198,7 +196,7 @@ impl<D: DriveChannel, S: ChunkSource> Uploader<'_, D, S> {
                 // Resuming: the server's offset wins over what was persisted.
                 match self.drive.upload_status(&session, total).await? {
                     UploadProgress::Complete(meta) => {
-                        return Ok(Self::finish(target, meta, state, persist));
+                        return Self::finish(target, meta, state, persist);
                     }
                     UploadProgress::Incomplete { received } => {
                         state.received = received;
@@ -226,10 +224,11 @@ impl<D: DriveChannel, S: ChunkSource> Uploader<'_, D, S> {
                 .await;
             match reply {
                 Ok(UploadProgress::Complete(meta)) => {
-                    return Ok(Self::finish(target, meta, state, persist));
+                    return Self::finish(target, meta, state, persist);
                 }
                 Ok(UploadProgress::Incomplete { received }) => {
-                    if received < offset || received > total {
+                    // Never accept an acknowledgement for bytes that were not sent.
+                    if received < offset || received > offset + len {
                         return Err(DriveError::Malformed);
                     }
                     stalls = if received == offset { stalls + 1 } else { 0 };
@@ -250,7 +249,7 @@ impl<D: DriveChannel, S: ChunkSource> Uploader<'_, D, S> {
                     // this chunk (V9), then hand the error to the caller's backoff.
                     return match self.drive.upload_status(&session, total).await {
                         Ok(UploadProgress::Complete(meta)) => {
-                            Ok(Self::finish(target, meta, state, persist))
+                            Self::finish(target, meta, state, persist)
                         }
                         Ok(UploadProgress::Incomplete { received }) => {
                             state.received = received;

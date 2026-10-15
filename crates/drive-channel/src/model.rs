@@ -37,6 +37,8 @@ pub enum DriveError {
     Limit,
     /// Reading the local ciphertext file failed; the upload resumes later.
     LocalIo,
+    /// A 403 that is not about one object (API disabled, scope, abuse page): stop and show it.
+    Forbidden,
 }
 
 impl Classify for DriveError {
@@ -56,7 +58,8 @@ impl Classify for DriveError {
             | Self::StorageQuota
             | Self::ItemCreationLimit
             | Self::Tls
-            | Self::Config => ErrorClass::NeedsUser,
+            | Self::Config
+            | Self::Forbidden => ErrorClass::NeedsUser,
             Self::NotFound
             | Self::AlreadyExists
             | Self::NoAccess
@@ -89,6 +92,7 @@ impl Classify for DriveError {
             Self::Malformed => "drive.malformed",
             Self::Limit => "drive.limit",
             Self::LocalIo => "drive.local_io",
+            Self::Forbidden => "drive.forbidden",
         }
     }
 }
@@ -404,6 +408,7 @@ mod tests {
             Malformed,
             Limit,
             LocalIo,
+            Forbidden,
         ];
         let codes: HashSet<_> = all.iter().map(Classify::code).collect();
         assert_eq!(codes.len(), all.len());
@@ -427,5 +432,6 @@ mod tests {
         assert_eq!(ProxyDenied.class(), ErrorClass::Retryable);
         assert_eq!(NoAccess.class(), ErrorClass::Rejected);
         assert_eq!(LocalIo.class(), ErrorClass::Retryable);
+        assert_eq!(Forbidden.class(), ErrorClass::NeedsUser);
     }
 }
