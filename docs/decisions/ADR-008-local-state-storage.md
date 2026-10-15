@@ -34,7 +34,7 @@ Riêng máy làm hub còn phải giữ:
 
 ### 1. SQLite qua `rusqlite`, bản SQLite đóng gói kèm
 
-- Dùng `rusqlite` 0.40.x với feature `bundled` (`libsqlite3-sys` 0.38.x). Cả hai phát hành ngày 2026-08-08, đã kiểm trên crates.io ngày 2026-10-02.
+- Dùng `rusqlite` 0.40.x với feature `bundled` (`libsqlite3-sys` 0.38.x). Cả hai phát hành ngày 2026-08-08, đã kiểm trên crates.io ngày 2026-10-02. Triển khai 2026-10-15: 0.40.2 với `default-features = false` (bỏ `cache`, vì nó kéo `foldhash` license Zlib ngoài allowlist).
 - SQLite được build từ mã nguồn bằng compiler C của từng target. Toolchain cho NDK clang và mingw đã chạy được ở spike P1.2.
 - **Một file DB** cho mỗi máy và mỗi user của hệ điều hành:
 

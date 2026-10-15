@@ -1,13 +1,15 @@
-//! Local state of each device. This slice holds the canonical model used by the hub log,
-//! members and `sync-engine` (D29); SQLite storage follows (ADR-008).
+//! Local state of each device: the canonical model used by the hub log, members and
+//! `sync-engine` (D29), and its SQLite storage (ADR-008).
 #![forbid(unsafe_code)]
 
 mod canonical;
 mod model;
+mod store;
 
-pub use canonical::Canonical;
+pub use canonical::{Canonical, CanonicalParts};
 pub use model::{
     Batch, BatchId, BlobId, Content, ContentChange, EntryId, EntryKind, EntryState, Event,
     ExistChange, Group, History, MAX_SEQ, Mark, ModelError, NameChange, Op, Proposal, ProposalId,
     RejectCode, Seq, Sha256, Status,
 };
+pub use store::{DB_FILE, LOCK_FILE, Store, StoreError};

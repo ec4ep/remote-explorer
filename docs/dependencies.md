@@ -68,6 +68,8 @@ Truy vấn `https://crates.io/api/v1/crates/<crate>` và `/owners` ngày 2026-10
 
 Không có dependency thường mới: chỉ `cpfs-core-types` và `cpfs-path-model` (chiều CAPABILITY-MAP §3). Dev: proptest 1.11.0, cùng bản và cấu hình đã duyệt ở core-types. SQLite (`rusqlite` bundled, ADR-008) được thêm ở lát lưu trữ sau D29.
 
+**S1 lưu trữ (2026-10-15):** rusqlite 0.40.2 + libsqlite3-sys 0.38.2, MIT, phát hành 2026-08-08; owners `thomcc`, `gwenn`; [rusqlite/rusqlite](https://github.com/rusqlite/rusqlite). `default-features = false`, chỉ `bundled`: feature mặc định `cache` kéo `hashlink → hashbrown → foldhash` (license Zlib, ngoài allowlist; C8 đã chặn), mà code không dùng statement cache. Cây còn lại: bitflags, fallible-iterator, fallible-streaming-iterator, smallvec (MIT/Apache) và build-deps cc, pkg-config, vcpkg, shlex, find-msvc-tools. Dev: tempfile 3.27.0 (MIT OR Apache-2.0, owner `Stebalien`) cho thư mục tạm tự dọn. Build chéo Windows (`tools/cross-windows.sh check`) qua; Android NDK chưa kiểm trên máy này.
+
 ## sync-engine — 2026-10-15
 
 Normal: `cpfs-core-types`, `cpfs-path-model`, `cpfs-index` (chiều CAPABILITY-MAP) và sha2 0.11.0 (bản đã duyệt ở identity-crypto) để tính `EntryId` tất định cho bản conflict. Dev: proptest 1.11.0. Crate thuần: không IO, không đồng hồ, không RNG.

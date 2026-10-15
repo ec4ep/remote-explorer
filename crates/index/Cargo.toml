@@ -8,9 +8,11 @@ publish.workspace = true
 [dependencies]
 cpfs-core-types.workspace = true
 cpfs-path-model.workspace = true
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
 proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
+tempfile = "=3.27.0"
 
 [lints]
 workspace = true

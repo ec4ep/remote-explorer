@@ -10,6 +10,17 @@ use std::collections::BTreeMap;
 
 type DeviceKey = [u8; 32];
 
+/// Everything that is stored; derived indexes are rebuilt by [`Canonical::restore`].
+#[derive(Clone, Debug, Default)]
+pub struct CanonicalParts {
+    pub head: u64,
+    pub entries: Vec<(EntryId, EntryState)>,
+    pub history: Vec<(EntryId, History)>,
+    pub processed: Vec<(ProposalId, Seq)>,
+    pub last_by: Vec<(DeviceId, EntryId, Group, Seq)>,
+    pub aliases: Vec<(EntryId, EntryId)>,
+}
+
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct Canonical {
     head: u64,
@@ -103,11 +114,68 @@ impl Canonical {
         std::iter::successors(start, |id| self.entries.get(id).and_then(|s| s.parent)).take(limit)
     }
 
+    /// Rebuilds a state from stored parts and refuses anything `verify` would refuse.
+    pub fn restore(parts: CanonicalParts) -> Result<Self, ModelError> {
+        let mut state = Self {
+            head: parts.head,
+            entries: parts.entries.into_iter().collect(),
+            history: parts.history.into_iter().collect(),
+            processed: parts.processed.into_iter().collect(),
+            last_by_device: parts
+                .last_by
+                .into_iter()
+                .map(|(d, e, g, s)| ((*d.as_bytes(), e, g), s))
+                .collect(),
+            aliases: parts.aliases.into_iter().collect(),
+            ..Self::default()
+        };
+        for (id, entry) in &state.entries {
+            if entry.status == Status::Live {
+                state
+                    .names
+                    .insert((entry.parent, NameKey::of(&entry.name)), *id);
+            }
+            if let (true, Some(content)) = (entry.status != Status::Purged, entry.content) {
+                *state.blob_refs.entry(content.blob).or_default() += 1;
+            }
+        }
+        state.verify()?;
+        Ok(state)
+    }
+
+    pub fn processed_all(&self) -> impl Iterator<Item = (ProposalId, Seq)> + '_ {
+        self.processed.iter().map(|(p, s)| (*p, *s))
+    }
+
+    /// `last_by` rows of one entry.
+    pub fn last_by_of(&self, entry: EntryId) -> Vec<(DeviceId, Group, Seq)> {
+        self.last_by_device
+            .iter()
+            .filter(|((_, e, _), _)| *e == entry)
+            .map(|((d, _, g), s)| (DeviceId::from_bytes(*d), *g, *s))
+            .collect()
+    }
+
+    pub fn aliases_all(&self) -> impl Iterator<Item = (EntryId, EntryId)> + '_ {
+        self.aliases.iter().map(|(a, b)| (*a, *b))
+    }
+
     /// Recomputes every derived structure from the entries and compares. For property tests,
     /// and for state loaded from a checkpoint or the database, which is not trusted as is.
     pub fn verify(&self) -> Result<(), ModelError> {
         let mut names = BTreeMap::new();
         let mut blobs: BTreeMap<BlobId, u32> = BTreeMap::new();
+        let within = |seq: Seq| seq.get() <= self.head;
+        let marks_ok = self.entries.values().all(|s| {
+            within(s.ver_content.seq) && within(s.ver_name.seq) && within(s.ver_exist.seq)
+        });
+        if !marks_ok
+            || !self.processed.values().all(|s| within(*s))
+            || !self.last_by_device.values().all(|s| within(*s))
+            || self.history.keys().any(|id| !self.entries.contains_key(id))
+        {
+            return Err(ModelError::Invariant);
+        }
         for (id, state) in &self.entries {
             if self.ancestors(state.parent).any(|a| a == *id) {
                 return Err(ModelError::Invariant);

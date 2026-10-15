@@ -32,6 +32,8 @@
 - [x] E4 — Property 6 thứ tự đến (I3/I4b/I2 phía hub/I4a/I8), 10000 ca. **Mô hình tìm ra lỗi ADR-003 §5.1**: xóa đồng thời lên entry đã xóa bị bỏ qua → bản sửa thấp hơn làm file sống lại; đã sửa (ghi lại lệnh xóa đồng thời), sửa ADR-003, ghim test hồi quy. `task` qua.
 - [x] E4b — Property tạo đồng thời (file/thư mục, gốc và trong thư mục, tên trùng khóa, nội dung trùng): tìm ra và sửa (1) bản sinh đôi đã bị đổi tên không được nối → thêm `concurrent_twin` theo tên gốc; (2) tên yêu cầu bị mất khi hub cấp tên conflict lúc tạo → `Accept.requested_name`, `History.created_as`. Hai ngoại lệ I4b được ghi (cách viết của entry gộp; entry giữ tên khi có gộp). 10000 ca qua.
 - [ ] E4c — Ưu tiên của cả nhóm gộp (ghi máy đã nối vào, đổi tên dây chuyền) để entry giữ tên không phụ thuộc thứ tự; mở rộng mô hình nhiều vòng và thư mục lồng.
+- [x] S1 — `index::Store` SQLite (rusqlite 0.40.2 bundled, không `cache`): schema v1 + migration chỉ đi tới (backup `VACUUM INTO`), từ chối schema mới hơn, WAL + `synchronous=FULL`, khóa một writer (`File::try_lock`), file 0600; `save` một transaction theo batch sự kiện, `load` → `Canonical::restore` + `verify`. 7 test gồm property mọi tiền tố lưu/nạp đúng; đối chứng 3/3; C8 bắt `foldhash` Zlib → tắt default features; `task` qua 19 s.
+- [ ] S2 — Phía thành viên trong index: lớp (b) `local_files`, outbox (byte đóng băng, ID sinh sẵn, `UploadState`), `drive_state` (page token cùng transaction), journal ý định.
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
