@@ -149,6 +149,41 @@ fn listing_reads_without_following() {
     assert_eq!(top.entries.len(), 5);
 }
 
+/// GF9: a working file is private, readable and writable through its handle, removed only while
+/// its name is still the inode this layer created.
+#[test]
+fn scratch_files_are_private_and_only_ever_remove_themselves() {
+    use std::io::{Seek, SeekFrom};
+    let f = fixture();
+    let root = f.root();
+    let mut s = root.scratch().unwrap();
+    s.file().write_all(b"ciphertext").unwrap();
+    s.file().seek(SeekFrom::Start(0)).unwrap();
+    let mut back = String::new();
+    s.file().read_to_string(&mut back).unwrap();
+    assert_eq!(back, "ciphertext");
+    let path = f.root.join(s.temp_name());
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    root.drop_scratch(s).unwrap();
+    assert!(!path.exists());
+    // Something else under its name: left alone, the handle comes back.
+    let s = root.scratch().unwrap();
+    let path = f.root.join(s.temp_name());
+    sh(&[
+        "mv",
+        "-f",
+        f.outside.join("secret").to_str().unwrap(),
+        path.to_str().unwrap(),
+    ]);
+    let (error, s) = root.drop_scratch(s).unwrap_err();
+    assert_eq!(error, GuardError::Raced);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "secret");
+    assert!(s.temp_name().starts_with(".cpfs-tmp-"));
+}
+
 #[test]
 fn roots_need_the_allowlist_and_this_items_marker() {
     let f = fixture();

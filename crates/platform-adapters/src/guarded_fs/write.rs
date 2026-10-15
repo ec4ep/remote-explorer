@@ -194,6 +194,32 @@ enum SwapBack {
     Empty,
 }
 
+/// A private working file this layer created in the root's top directory (GF9): ciphertext or
+/// plaintext on its way to or from the depot. Its name is a temp name, so the scanner never
+/// takes it for content; only `drop_scratch` removes it, and only while it is this very inode.
+pub struct Scratch {
+    dir: OwnedFd,
+    name: String,
+    ident: Ident,
+    file: File,
+}
+
+impl Scratch {
+    /// Read, write and seek: the handle is the one this layer opened, never reopened by name.
+    pub fn file(&mut self) -> &mut File {
+        &mut self.file
+    }
+    pub fn temp_name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Debug for Scratch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Scratch({})", self.name)
+    }
+}
+
 /// Writes `source` to a fresh private temp file in `dir`, fsynced.
 fn stage_in(dir: OwnedFd, leaf: &str, source: &mut dyn Read) -> Result<Staged, GuardError> {
     let temp = temp_name()?;
@@ -255,6 +281,36 @@ impl<P: Profile> GuardedRoot<P> {
         let durable = fsync(&dir).is_ok();
         let meta = entry_meta(&dir, leaf)?.ok_or(GuardError::Raced)?;
         Ok(Placed { meta, durable })
+    }
+
+    /// A new private working file (`O_EXCL`, 0600) in the root's top directory (GF9).
+    pub fn scratch(&self) -> Result<Scratch, GuardError> {
+        self.guard()?;
+        let dir = openat(&self.fd, ".", super::DIR_FLAGS, Mode::empty()).map_err(errno)?;
+        let name = temp_name()?;
+        let fd = openat(
+            &dir,
+            name.as_str(),
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(errno)?;
+        let ident = meta(&fstat(&fd).map_err(errno)?).ident;
+        Ok(Scratch {
+            dir,
+            name,
+            ident,
+            file: File::from(fd),
+        })
+    }
+
+    /// Removes a working file, only while its name is still this very inode (GF6); otherwise
+    /// the handle comes back.
+    pub fn drop_scratch(&self, scratch: Scratch) -> Result<(), (GuardError, Scratch)> {
+        match unlink_ours(&scratch.dir, &scratch.name, scratch.ident) {
+            Ok(()) => Ok(()),
+            Err(e) => Err((e, scratch)),
+        }
     }
 
     /// Writes `source` under a temp name next to `path`; nothing visible changes yet.

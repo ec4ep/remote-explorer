@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 pub use trash::{Restored, TrashBin, TrashStamps, Trashed};
-pub use write::{Displaced, Failure, Held, Placed, Rollback, Staged};
+pub use write::{Displaced, Failure, Held, Placed, Rollback, Scratch, Staged};
 
 /// Ownership evidence: a regular file holding the item's id (GF1).
 pub const MARKER: &str = ".cpfs-root";
