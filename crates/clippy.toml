@@ -1,0 +1,40 @@
+# Cấu hình clippy cho mọi crate sản phẩm (CONSTRAINTS.md §3).
+# File nằm trong crates/ chứ không ở root, để không áp lên code bỏ đi trong spikes/:
+# clippy tìm clippy.toml từ thư mục của crate đi ngược lên các thư mục cha.
+
+# Test được phép unwrap, expect, panic, dbg và print. Code thật thì không (lint ở [workspace.lints]).
+# Các khóa này chỉ có tác dụng trong #[test] và dưới #[cfg(test)]: helper của integration test
+# phải nằm trong file có #![cfg(test)] hoặc trong một #[cfg(test)] mod (đã thử, CONSTRAINTS.md §3.1).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+
+# Luật cứng của CLAUDE.md, ép bằng compiler. Chỉ module được nêu trong .constraintsignore mới
+# được #[allow(clippy::disallowed_methods, reason = "...")], và phải có reason.
+disallowed-methods = [
+  # Xóa, đổi tên, ghi đè chỉ đi qua lớp chặn path của platform-adapters (CLAUDE.md, I6, ADR-003 §7).
+  { path = "std::fs::remove_file", reason = "đi qua lớp chặn path của platform-adapters" },
+  { path = "std::fs::remove_dir", reason = "đi qua lớp chặn path của platform-adapters" },
+  { path = "std::fs::remove_dir_all", reason = "đi qua lớp chặn path của platform-adapters" },
+  { path = "std::fs::rename", reason = "đi qua lớp chặn path (đổi chỗ nguyên tử, ADR-003 §7)" },
+  { path = "std::fs::copy", reason = "ghi đè đích: đi qua platform-adapters" },
+  { path = "std::fs::write", reason = "ghi đè tại chỗ: dùng file tạm rồi đổi chỗ (ADR-006 luật 6)" },
+  { path = "std::fs::File::create", reason = "cắt cụt file đang có: đi qua platform-adapters" },
+  { path = "std::fs::OpenOptions::truncate", reason = "cắt cụt file đang có: đi qua platform-adapters" },
+  # Mạng chỉ đi qua drive-channel, với proxy trong config (D17). Không có UDP (01).
+  { path = "std::net::TcpStream::connect", reason = "chỉ drive-channel, qua proxy trong config (D17)" },
+  { path = "std::net::TcpStream::connect_timeout", reason = "chỉ drive-channel, qua proxy trong config (D17)" },
+  { path = "std::net::UdpSocket::bind", reason = "không có UDP sau proxy công ty (01)" },
+  # Bản async của cùng các API (D27). allow-invalid: crate không dùng tokio thì path không tồn tại.
+  { path = "tokio::net::TcpStream::connect", reason = "chỉ drive-channel/src/net, qua proxy trong config (D17)", allow-invalid = true },
+  { path = "tokio::net::TcpSocket::connect", reason = "chỉ drive-channel/src/net, qua proxy trong config (D17)", allow-invalid = true },
+  { path = "tokio::net::UdpSocket::bind", reason = "không có UDP sau proxy công ty (01)", allow-invalid = true },
+  # Đồng hồ: chỉ SystemClock của core-types được đọc (R11, SPEC.md §5).
+  { path = "std::time::SystemTime::now", reason = "dùng trait Clock của core-types" },
+  { path = "std::time::Instant::now", reason = "dùng trait Clock của core-types" },
+  # Biến môi trường không được vượt mặt config, nhất là proxy (D17, ADR-004 §1).
+  { path = "std::env::var", reason = "cấu hình đọc từ config.toml" },
+  { path = "std::env::var_os", reason = "cấu hình đọc từ config.toml" },
+]

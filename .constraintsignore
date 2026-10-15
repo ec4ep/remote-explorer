@@ -1,0 +1,28 @@
+# Miễn trừ cho tools/floor-guard.mjs (CONSTRAINTS.md §1 và §6).
+# Mỗi dòng có một trong hai dạng:
+#   <glob>              miễn cả file hay cả thư mục
+#   <glob> :: <regex>   chỉ miễn những dòng thêm vào khớp <regex>, trong file khớp <glob>
+# Thêm một dòng ở đây là thay đổi thanh chất lượng: phải có lý do, và phải được chủ dự án duyệt.
+
+# Code bỏ đi của Phase 1 (HANDOFF 3.2), không thuộc sản phẩm.
+spikes/**
+
+# Chính floor guard, và bộ ca đối chứng của nó, chứa các pattern mà guard đi tìm.
+tools/floor-guard.mjs
+tools/selftest-constraints.sh
+
+# Ngoại lệ có cấu trúc: chỉ một dòng allow có lý do, chỉ ở đúng module được phép (CONSTRAINTS.md §6).
+# expect cho một bất biến cục bộ, có lý do ngay tại chỗ (SPEC.md §5).
+crates/** :: #\[allow\(clippy::expect_used, reason = "[^"]+"\)\]
+# Lớp chặn path là nơi duy nhất được gọi API xóa, đổi tên, ghi đè của std::fs (CLAUDE.md, I6).
+crates/platform-adapters/src/guarded_fs/** :: #\[allow\(clippy::disallowed_methods, reason = "[^"]+"\)\]
+# drive-channel là nơi duy nhất mở kết nối mạng, và luôn đi qua proxy trong config (D17).
+crates/drive-channel/src/net/** :: #\[allow\(clippy::disallowed_methods, reason = "[^"]+"\)\]
+# SystemClock là nơi duy nhất đọc đồng hồ hệ thống (R11, SPEC-core-types CT4).
+crates/core-types/src/time.rs :: #\[allow\(clippy::disallowed_methods, reason = "[^"]+"\)\]
+# agent-desktop đọc biến môi trường lúc khởi động, chỉ để tìm file config (không bao giờ để lấy proxy).
+crates/agent-desktop/src/main.rs :: #\[allow\(clippy::disallowed_methods, reason = "[^"]+"\)\]
+# Hai crate duy nhất được dùng unsafe (SPEC.md §5). Mỗi khối unsafe còn phải có comment SAFETY
+# (lint clippy::undocumented_unsafe_blocks).
+crates/platform-adapters/** :: #\[allow\(unsafe_code, reason = "[^"]+"\)\]
+crates/core-ffi/** :: #\[allow\(unsafe_code, reason = "[^"]+"\)\]

@@ -1,0 +1,66 @@
+# cargo-deny (CONSTRAINTS.md §2, §3): lỗ hổng, license, nguồn, và chiều phụ thuộc giữa các crate.
+# Chạy: cargo deny check   (từ root của workspace; có từ S0)
+
+[graph]
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "x86_64-pc-windows-gnu",
+  "aarch64-linux-android",
+]
+all-features = true
+
+[advisories]
+# Từ cargo-deny 0.16, mọi advisory lỗ hổng đều là lỗi. Ở đây chặn thêm crate không còn bảo trì,
+# crate unsound và bản bị yank. Bỏ qua một advisory phải có dòng tương ứng trong
+# CONSTRAINTS.md §6 (chủ, hạn), và floor guard bắt mọi `ignore` mới.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# cargo-deny 0.20.2 otherwise skips crates reachable only through dev-dependencies.
+include-dev = true
+# Đúng các license mà cây dependency tokio + rustls của spike rust-proxy-ws dùng (đo 2026-10-02).
+# Thêm một license tức là nới bar: floor guard sẽ báo, và việc đó đi cùng việc thêm dependency (Ask first).
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "CDLA-Permissive-2.0", # webpki-roots: bộ CA của Mozilla
+]
+confidence-threshold = 0.93
+# Crate của workspace không publish (publish = false) nên không cần trường license.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+# Không dùng OpenSSL: TLS là rustls (ADR-004 §1).
+deny = [
+  { name = "openssl", reason = "TLS dùng rustls (ADR-004 §1)" },
+  { name = "openssl-sys", reason = "TLS dùng rustls (ADR-004 §1)" },
+  { name = "native-tls", reason = "TLS dùng rustls (ADR-004 §1)" },
+
+  # Chiều phụ thuộc theo CAPABILITY-MAP §2–3 (đã duyệt ở G1.3). Mỗi dòng: chỉ những crate trong
+  # `wrappers` được phụ thuộc trực tiếp vào crate đó. core-types được mọi crate dùng, nên không có dòng.
+  { name = "cpfs-path-model", wrappers = ["cpfs-index", "cpfs-platform-adapters", "cpfs-scanner", "cpfs-sync-engine", "cpfs-browse", "cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3" },
+  { name = "cpfs-identity-crypto", wrappers = ["cpfs-transfer", "cpfs-browse", "cpfs-core-runtime"], reason = "CAPABILITY-MAP §3" },
+  { name = "cpfs-drive-channel", wrappers = ["cpfs-transfer", "cpfs-browse", "cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3" },
+  { name = "cpfs-index", wrappers = ["cpfs-scanner", "cpfs-sync-engine", "cpfs-transfer", "cpfs-browse", "cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3" },
+  { name = "cpfs-platform-adapters", wrappers = ["cpfs-scanner", "cpfs-transfer", "cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3" },
+  { name = "cpfs-scanner", wrappers = ["cpfs-core-runtime"], reason = "CAPABILITY-MAP §3 (sim-harness thêm vào nếu S-OQ7 được duyệt)" },
+  { name = "cpfs-sync-engine", wrappers = ["cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3" },
+  { name = "cpfs-transfer", wrappers = ["cpfs-browse", "cpfs-core-runtime"], reason = "CAPABILITY-MAP §3 (sim-harness thêm vào nếu S-OQ7 được duyệt)" },
+  { name = "cpfs-browse", wrappers = ["cpfs-core-runtime"], reason = "CAPABILITY-MAP §3" },
+  { name = "cpfs-core-runtime", wrappers = ["cpfs-agent-desktop", "cpfs-core-ffi"], reason = "CAPABILITY-MAP §3 (sim-harness thêm vào nếu S-OQ7 được duyệt)" },
+  { name = "cpfs-agent-desktop", wrappers = [], reason = "binary, không ai được phụ thuộc vào" },
+  { name = "cpfs-core-ffi", wrappers = [], reason = "cdylib cho Android, không ai được phụ thuộc vào" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
