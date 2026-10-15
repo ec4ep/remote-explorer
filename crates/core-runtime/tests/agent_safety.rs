@@ -211,7 +211,7 @@ async fn trust_never_goes_back_and_the_item_key_is_never_made_twice() {
         .await
         .err()
         .unwrap();
-    assert!(refused.contains("wrap is missing"), "{refused}");
+    assert!(refused.contains("missing from the depot"), "{refused}");
 }
 
 #[test]

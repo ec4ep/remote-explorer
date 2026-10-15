@@ -20,6 +20,8 @@ use cpfs_transfer::{Keyring, keywrap_name};
 
 const TRUST: &str = "trust/";
 const HEADS: &str = "hub/th/";
+/// Head counters already taken that `publish_head` steps over at most.
+const MAX_HEAD_SKIP: usize = 1024;
 /// The root signs a new head at least this often (ADR-005 §2).
 pub const HEAD_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
@@ -34,13 +36,25 @@ pub async fn publish_head<C: Channel>(
     fleet: &mut Fleet,
     clock: &dyn Clock,
 ) -> Result<u64, RuntimeError> {
-    let trust = fleet.trust();
-    let k = trust.max_head_counter() + 1;
     let wall = clock.wall().map_err(|_| RuntimeError::Clock)?;
-    let head = sign_trust_head(root, trust.version(), k, trust.hash(), wall)?;
-    channel.create(&head_name(k)?, &head).await?;
-    fleet.trust_mut().accept_head(&head, &ClockRef(clock))?;
-    Ok(k)
+    let mut k = fleet.trust().max_head_counter() + 1;
+    // A head with this counter may exist already (a crash before it was recorded): counters
+    // only need to rise, so the next free one is taken (review of R7a, HIGH-1).
+    for _ in 0..MAX_HEAD_SKIP {
+        let trust = fleet.trust();
+        let head = sign_trust_head(root, trust.version(), k, trust.hash(), wall)?;
+        match channel.create(&head_name(k)?, &head).await {
+            Ok(_) => {
+                fleet.trust_mut().accept_head(&head, &ClockRef(clock))?;
+                return Ok(k);
+            }
+            Err(ChannelError::AlreadyExists) => k += 1,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(RuntimeError::Transfer(
+        cpfs_transfer::TransferError::Channel(ChannelError::AlreadyExists),
+    ))
 }
 
 /// Takes the newest head published after the one this device holds. Returns whether the device

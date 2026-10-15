@@ -97,12 +97,16 @@ impl Verifier for Pins {
 }
 
 fn client(port: u16, who: &Identity) -> DepotClient<HttpClient> {
+    client_at(port, who, clock())
+}
+
+fn client_at(port: u16, who: &Identity, time: Arc<dyn Clock>) -> DepotClient<HttpClient> {
     DepotClient::new(
-        HttpClient::new(route(port), clock()),
+        HttpClient::new(route(port), time.clone()),
         Host::parse(HOST).unwrap(),
         Arc::new(Signs(who.duplicate())),
         Arc::new(Pins(Identity::from_secrets([9; 32], [10; 32]).public())),
-        clock(),
+        time,
     )
 }
 
@@ -244,4 +248,97 @@ async fn without_the_root_for_72_hours_devices_stop_until_it_vouches_again() {
     // Once it runs again, it vouches and the phone resumes.
     f.root.round().await.unwrap();
     assert!(f.phone.round().await.is_ok());
+}
+
+/// The root comes back after 73 hours away, also when a head counter it is about to use is
+/// already on the depot (a crash after publishing it): it vouches again and everyone resumes
+/// (review of R7a, HIGH-1).
+#[tokio::test(flavor = "current_thread")]
+async fn the_root_comes_back_after_days_away() {
+    let (mut f, _laptop) = three().await;
+    f.time.advance(Duration::from_secs(73 * 3600)).unwrap();
+    assert_eq!(f.phone.round().await, Err(RuntimeError::TrustStale));
+    drop(f.root);
+    // A head with the next counter is already there.
+    let mut other = cpfs_core_runtime::Fleet::new(
+        f.root_id.public(),
+        cpfs_identity_crypto::TrustState::for_root(&f.root_id),
+    );
+    let shared: Arc<dyn Clock> = f.time.clone();
+    let control = client_at(f.port, &f.root_id, shared.clone());
+    cpfs_core_runtime::follow_trust(&control, &mut other)
+        .await
+        .unwrap();
+    cpfs_core_runtime::publish_head(&control, &f.root_id, &mut other, &*shared)
+        .await
+        .unwrap();
+    let mut root = Agent::start_with(f.configs[0].clone(), route(f.port), shared)
+        .await
+        .unwrap();
+    root.round().await.unwrap();
+    assert!(f.phone.round().await.is_ok());
+}
+
+/// After a rotation, a depot that hides the newest wrap cannot take a device back to the old
+/// key: the device refuses to start (review of R7a, HIGH-2). A device admitted after the
+/// rotation reads what was sealed before it.
+#[tokio::test(flavor = "current_thread")]
+async fn epochs_never_go_back_and_newcomers_read_the_past() {
+    let (mut f, mut laptop) = three().await;
+    put(
+        &f.configs[1].item_root,
+        "before.txt",
+        "sealed under epoch 1",
+    );
+    settle(&mut [&mut f.root, &mut f.phone, &mut laptop]).await;
+    f.root.revoke(laptop.device().device_id()).await.unwrap();
+    f.phone.round().await.unwrap();
+    // A newcomer after the rotation.
+    let base = f.configs[0].state_dir.parent().unwrap().parent().unwrap();
+    let depot_key = Identity::from_secrets([9; 32], [10; 32]);
+    let tablet_config = parse_agent_config(&config(
+        base,
+        "tablet",
+        "android",
+        &depot_key,
+        &public_hex(&f.root_id.public()),
+    ))
+    .unwrap();
+    init_root(&tablet_config).unwrap();
+    let tablet_id = load_or_create_identity(&tablet_config.state_dir).unwrap();
+    f.root
+        .admit(tablet_id.public(), DeviceKind::Android)
+        .await
+        .unwrap();
+    let shared: Arc<dyn Clock> = f.time.clone();
+    let mut tablet = Agent::start_with(tablet_config.clone(), route(f.port), shared.clone())
+        .await
+        .unwrap();
+    settle(&mut [&mut f.root, &mut f.phone, &mut tablet]).await;
+    assert_eq!(
+        fs::read_to_string(tablet_config.item_root.join("before.txt")).unwrap(),
+        "sealed under epoch 1"
+    );
+    assert!(tablet.findings().is_empty(), "{:?}", tablet.findings());
+    // The depot hides the phone's wrap of epoch 2: the phone does not fall back to epoch 1.
+    drop(f.phone);
+    let wrap = keywrap_name(ITEM, 2, tablet_id.public().device_id()).unwrap();
+    let phone_wrap = keywrap_name(
+        ITEM,
+        2,
+        load_or_create_identity(&f.configs[1].state_dir)
+            .unwrap()
+            .public()
+            .device_id(),
+    )
+    .unwrap();
+    let control = client(f.port, &f.root_id);
+    assert!(control.get(&wrap, None).await.is_ok());
+    let digest = control.get(&phone_wrap, None).await.unwrap().digest;
+    control.delete(&phone_wrap, digest).await.unwrap();
+    let refused = Agent::start_with(f.configs[1].clone(), route(f.port), shared)
+        .await
+        .err()
+        .unwrap();
+    assert!(refused.contains("epoch 2"), "{refused}");
 }
