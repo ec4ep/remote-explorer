@@ -1,0 +1,352 @@
+#![cfg(test)]
+#![cfg(target_os = "linux")]
+//! Two members on real temporary directories (Linux disks through the bounded path layer), the
+//! hub, and the in-memory depot: what one user does on one disk reaches the other, versions
+//! that lose are kept, nothing leaves a trash of its own, and a restart resumes.
+use cpfs_channel::memory::{MemoryChannel, MemoryDepot};
+use cpfs_core_runtime::{Fleet, Hub, Link, LinuxDisk, Member};
+use cpfs_core_types::{DeviceId, DeviceKind, FakeClock, MonoTime, SyncItemId, WallTime};
+use cpfs_identity_crypto::{
+    EpochKey, Identity, Member as TrustMember, MemberStatus, Scope, TrustState, sign_trust_list,
+};
+use cpfs_index::Store;
+use cpfs_platform_adapters::guarded_fs::GuardedRoot;
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+const ITEM: SyncItemId = SyncItemId::from_bytes([7; 16]);
+
+fn ids() -> [Identity; 2] {
+    [
+        Identity::from_secrets([1; 32], [2; 32]),
+        Identity::from_secrets([3; 32], [4; 32]),
+    ]
+}
+const KINDS: [DeviceKind; 2] = [DeviceKind::Ubuntu, DeviceKind::Windows];
+
+fn fleet() -> Fleet {
+    let [root, other] = ids();
+    let mut members: Vec<TrustMember> = [&root, &other]
+        .iter()
+        .zip(KINDS)
+        .map(|(id, kind)| TrustMember {
+            public: id.public(),
+            kind,
+            status: MemberStatus::Active,
+        })
+        .collect();
+    members.sort_by(|x, y| {
+        x.public
+            .device_id()
+            .as_bytes()
+            .cmp(y.public.device_id().as_bytes())
+    });
+    let mut trust = TrustState::for_root(&root);
+    let list = sign_trust_list(&root, &trust, &members).unwrap();
+    trust.apply(&list).unwrap();
+    let mut fleet = Fleet::new(root.public(), trust);
+    let device = root.public().device_id();
+    let key = EpochKey::from_bytes(device, Scope::Item(ITEM), 1, [9; 32]).unwrap();
+    fleet.add_key(Scope::Item(ITEM), 1, key);
+    fleet.set_hub(ITEM, 1, device);
+    fleet
+}
+
+fn clock() -> FakeClock {
+    FakeClock::new(
+        WallTime::new(1_760_000_000_000, 25_200).unwrap(),
+        MonoTime::from_elapsed(Duration::ZERO),
+    )
+}
+
+struct Device {
+    root: PathBuf,
+    trash: PathBuf,
+    state: PathBuf,
+    store: Store,
+    member: Member<MemoryChannel, LinuxDisk>,
+}
+
+fn open_member(
+    depot: &MemoryDepot,
+    n: usize,
+    root: &Path,
+    trash: &Path,
+    store: &Store,
+) -> Member<MemoryChannel, LinuxDisk> {
+    let id = &ids()[n];
+    let device = id.public().device_id();
+    let guarded = GuardedRoot::open(root, &[root.to_path_buf()], ITEM).unwrap();
+    let bin = guarded.open_trash(trash).unwrap();
+    let link = Link::new(depot.handle(device), identity(n), ITEM, 1);
+    Member::open(
+        link,
+        LinuxDisk::new(guarded, bin, KINDS[n]),
+        device,
+        KINDS[n],
+        ITEM,
+        store,
+    )
+    .unwrap()
+}
+
+struct World {
+    _base: tempfile::TempDir,
+    depot: MemoryDepot,
+    fleet: Fleet,
+    hub: Hub<MemoryChannel>,
+    hub_store: Store,
+    devices: Vec<Device>,
+}
+
+/// Test identities come from fixed secrets: each call gives the same identity again.
+fn identity(n: usize) -> Identity {
+    ids().into_iter().nth(n).unwrap()
+}
+
+fn world() -> World {
+    let base = tempfile::tempdir().unwrap();
+    let depot = MemoryDepot::new(ids()[0].public().device_id());
+    let hub_dir = base.path().join("hub-state");
+    fs::create_dir(&hub_dir).unwrap();
+    let hub_store = Store::open(&hub_dir).unwrap();
+    let members: Vec<(DeviceId, DeviceKind)> = ids()
+        .iter()
+        .zip(KINDS)
+        .map(|(i, k)| (i.public().device_id(), k))
+        .collect();
+    let hub = Hub::new(
+        depot.handle(members[0].0),
+        identity(0),
+        ITEM,
+        1,
+        1,
+        &members,
+        &hub_store,
+    )
+    .unwrap();
+    let mut devices = Vec::new();
+    for n in 0..2 {
+        let dir = base.path().join(format!("device-{n}"));
+        let (root, state) = (dir.join("root"), dir.join("state"));
+        let trash = dir.join("home/.local/share/Trash");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(trash.parent().unwrap()).unwrap();
+        GuardedRoot::<cpfs_path_model::Linux>::init(&root, std::slice::from_ref(&root), ITEM)
+            .unwrap();
+        let store = Store::open(&state).unwrap();
+        let member = open_member(&depot, n, &root, &trash, &store);
+        devices.push(Device {
+            root,
+            trash,
+            state,
+            store,
+            member,
+        });
+    }
+    World {
+        _base: base,
+        depot,
+        fleet: fleet(),
+        hub,
+        hub_store,
+        devices,
+    }
+}
+
+/// User-side changes, outside the crate.
+fn put(path: &Path, text: &str) {
+    fs::File::create_new(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+fn sh(args: &[&str]) {
+    assert!(
+        Command::new(args[0])
+            .args(&args[1..])
+            .status()
+            .unwrap()
+            .success(),
+        "{args:?}"
+    );
+}
+fn edit(path: &Path, text: &str) {
+    // Like an editor: a new file renamed over the old one.
+    let temp = path.with_extension("swp-user");
+    put(&temp, text);
+    sh(&["mv", "-f", temp.to_str().unwrap(), path.to_str().unwrap()]);
+}
+
+/// Path → content (`None` for a directory), `.cpfs` names left out.
+fn tree(root: &Path) -> BTreeMap<String, Option<String>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        for e in fs::read_dir(&dir).unwrap() {
+            let e = e.unwrap();
+            let name = e.file_name().into_string().unwrap();
+            if name.starts_with(".cpfs") {
+                continue;
+            }
+            let path = format!("{prefix}{name}");
+            if e.file_type().unwrap().is_dir() {
+                out.insert(path.clone(), None);
+                stack.push((e.path(), format!("{path}/")));
+            } else {
+                out.insert(path, Some(fs::read_to_string(e.path()).unwrap()));
+            }
+        }
+    }
+    out
+}
+fn trashed(trash: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(trash.join("files"))
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+impl World {
+    /// Rounds of every member and the hub until nothing moves; the number of rounds.
+    async fn settle(&mut self) -> usize {
+        let clock = clock();
+        for round in 1..=30 {
+            let mut busy = false;
+            for d in &mut self.devices {
+                busy |= d
+                    .member
+                    .sync(&mut d.store, &self.fleet, &clock)
+                    .await
+                    .unwrap();
+                let hub = self
+                    .hub
+                    .round(&mut self.hub_store, &self.fleet, &clock)
+                    .await
+                    .unwrap();
+                busy |= hub.events > 0;
+            }
+            if !busy {
+                return round;
+            }
+        }
+        for (n, d) in self.devices.iter().enumerate() {
+            eprintln!(
+                "device {n}: tree {:?} pending {} progress {} findings {:?}",
+                tree(&d.root),
+                d.member.pending(),
+                d.member.progressed(),
+                d.member.findings
+            );
+        }
+        panic!("no convergence");
+    }
+    fn tree(&self, n: usize) -> BTreeMap<String, Option<String>> {
+        tree(&self.devices[n].root)
+    }
+    fn same(&self) {
+        assert_eq!(self.tree(0), self.tree(1));
+        for d in &self.devices {
+            assert!(d.member.findings.is_empty(), "{:?}", d.member.findings);
+        }
+    }
+    /// Drops the member and its store (releasing the writer lock), then opens both again.
+    fn reopen(&mut self, n: usize) {
+        let Device {
+            root, trash, state, ..
+        } = self.devices.remove(n);
+        let store = Store::open(&state).unwrap();
+        let member = open_member(&self.depot, n, &root, &trash, &store);
+        self.devices.insert(
+            n,
+            Device {
+                root,
+                trash,
+                state,
+                store,
+                member,
+            },
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn changes_on_one_disk_reach_the_other() {
+    let mut w = world();
+    fs::create_dir(w.devices[0].root.join("Docs")).unwrap();
+    put(&w.devices[0].root.join("Docs/a.txt"), "hello");
+    put(&w.devices[0].root.join("Tài liệu.txt"), "xin chào");
+    w.settle().await;
+    w.same();
+    assert_eq!(w.tree(1).get("Docs/a.txt"), Some(&Some("hello".to_owned())));
+    // An edit on the other side; the replaced version goes to the first device's trash.
+    edit(&w.devices[1].root.join("Docs/a.txt"), "hello again");
+    w.settle().await;
+    w.same();
+    assert_eq!(
+        w.tree(0).get("Docs/a.txt"),
+        Some(&Some("hello again".to_owned()))
+    );
+    assert_eq!(trashed(&w.devices[0].trash), ["a.txt"]);
+    // A rename, then a delete.
+    sh(&[
+        "mv",
+        w.devices[0].root.join("Docs").to_str().unwrap(),
+        w.devices[0].root.join("Papers").to_str().unwrap(),
+    ]);
+    w.settle().await;
+    w.same();
+    assert!(w.tree(1).contains_key("Papers/a.txt"));
+    sh(&[
+        "rm",
+        w.devices[1].root.join("Papers/a.txt").to_str().unwrap(),
+    ]);
+    w.settle().await;
+    w.same();
+    assert!(!w.tree(0).contains_key("Papers/a.txt"));
+    assert_eq!(trashed(&w.devices[0].trash), ["a.txt", "a.txt.2"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn concurrent_edits_keep_both_versions() {
+    let mut w = world();
+    put(&w.devices[0].root.join("a.txt"), "base");
+    w.settle().await;
+    edit(&w.devices[0].root.join("a.txt"), "from ubuntu");
+    edit(&w.devices[1].root.join("a.txt"), "from windows");
+    w.settle().await;
+    w.same();
+    let tree = w.tree(0);
+    let mut versions: Vec<&str> = tree.values().flatten().map(String::as_str).collect();
+    versions.sort();
+    assert_eq!(versions, ["from ubuntu", "from windows"], "{tree:?}");
+    assert!(
+        tree.keys().any(|k| k.starts_with("a.conflict-")),
+        "{tree:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_restarted_member_resumes_without_repeating() {
+    let mut w = world();
+    put(&w.devices[0].root.join("a.txt"), "one");
+    w.settle().await;
+    w.reopen(0);
+    w.reopen(1);
+    assert_eq!(w.settle().await, 1, "nothing left to do after a restart");
+    put(&w.devices[1].root.join("b.txt"), "two");
+    w.settle().await;
+    w.same();
+    assert_eq!(w.tree(0).len(), 2);
+}

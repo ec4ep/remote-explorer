@@ -1,3 +1,4 @@
+use crate::DiskError;
 use cpfs_channel::ChannelError;
 use cpfs_core_types::{Classify, ErrorClass};
 use cpfs_index::{ModelError, StoreError};
@@ -11,6 +12,7 @@ pub enum RuntimeError {
     Store(StoreError),
     Engine(EngineError),
     Model(ModelError),
+    Disk(DiskError),
     /// The depot holds a segment that does not continue the log this device has: dropped,
     /// replaced, or a second hub wrote the same range (PROTOCOL §6, `chain.fork`).
     Fork,
@@ -59,6 +61,7 @@ impl Classify for RuntimeError {
             Self::Store(e) => e.class(),
             Self::Engine(e) => e.class(),
             Self::Model(e) => e.class(),
+            Self::Disk(e) => e.class(),
             Self::Gap | Self::Random => ErrorClass::Retryable,
             Self::Fork | Self::MissingKey | Self::Clock => ErrorClass::NeedsUser,
         }
@@ -69,6 +72,7 @@ impl Classify for RuntimeError {
             Self::Store(e) => e.code(),
             Self::Engine(e) => e.code(),
             Self::Model(e) => e.code(),
+            Self::Disk(e) => e.code(),
             Self::Fork => "runtime.fork",
             Self::Gap => "runtime.gap",
             Self::MissingKey => "runtime.missing_key",

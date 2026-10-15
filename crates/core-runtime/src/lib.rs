@@ -9,6 +9,7 @@ mod error;
 mod fleet;
 mod hub;
 mod link;
+mod member;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use disk::LinuxDisk;
@@ -17,3 +18,4 @@ pub use error::RuntimeError;
 pub use fleet::Fleet;
 pub use hub::{Hub, HubRound, SEGMENT_EVENTS};
 pub use link::{BATCH_POS, BATCH_PROPOSALS, Link, Pulled, SEG_NAME, SEG_PREV, SENT};
+pub use member::Member;

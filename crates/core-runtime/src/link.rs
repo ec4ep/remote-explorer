@@ -6,14 +6,16 @@
 //!   reuses it (the hub reads names in order); a batch sent twice is harmless, the hub answers
 //!   repeated proposals with verdicts.
 use crate::{Fleet, RuntimeError};
-use cpfs_channel::{Channel, proto::ObjectName};
-use cpfs_core_types::{DeviceId, SyncItemId};
+use cpfs_channel::{Channel, ChunkSizer, proto::ObjectName};
+use cpfs_core_types::{Clock, DeviceId, SyncItemId};
 use cpfs_identity_crypto::{CryptoError, Identity, Scope};
-use cpfs_index::{Batch, BatchId, Event, MemberWrite, Store};
+use cpfs_index::{Batch, BatchId, BlobId, Content, Event, MemberWrite, Sha256, Store};
 use cpfs_transfer::{
-    Context, Keyring, TransferError, batch_name, open_segment, parse_segment_name, seal_batch,
-    segment_prefix,
+    Context, Keyring, Progress, TransferError, Upload, batch_name, blob_name, ciphertext_size,
+    digest_of, fetch_blob, open_blob, open_segment, parse_segment_name, seal_batch, seal_blob,
+    segment_prefix, send_blob,
 };
+use std::io::Cursor;
 
 /// Proposals per batch at most; fewer when they do not fit one envelope.
 pub const BATCH_PROPOSALS: usize = 256;
@@ -50,6 +52,10 @@ impl<C: Channel> Link<C> {
             item,
             epoch,
         }
+    }
+
+    pub fn item(&self) -> SyncItemId {
+        self.item
     }
 
     fn device(&self) -> DeviceId {
@@ -165,5 +171,69 @@ impl<C: Channel> Link<C> {
             },
         )?;
         Ok(batch.proposals.len())
+    }
+
+    /// Encrypts `data` as blob `blob` of this device and uploads it (in chunks, resuming within
+    /// the call). Returns its plaintext hash and size for the proposal's content.
+    pub async fn upload_blob(
+        &self,
+        fleet: &Fleet,
+        clock: &dyn Clock,
+        blob: BlobId,
+        data: &[u8],
+    ) -> Result<(Sha256, u64), RuntimeError> {
+        let key = fleet
+            .key(Scope::Item(self.item), self.epoch)
+            .ok_or(RuntimeError::MissingKey)?;
+        let at = Context {
+            root: fleet.root(),
+            item: self.item,
+            epoch: self.epoch,
+            trust_n: fleet.trust_n(),
+        };
+        let mut sealed = Vec::new();
+        let digest = seal_blob(
+            &mut &data[..],
+            &mut sealed,
+            key,
+            &at,
+            blob,
+            data.len() as u64,
+        )?;
+        let name = blob_name(self.device(), self.item, blob)?;
+        let upload = Upload {
+            name: &name,
+            size: sealed.len() as u64,
+            digest: digest_of(&mut &sealed[..])?,
+            source: &mut Cursor::new(sealed),
+        };
+        send_blob(&self.channel, clock, upload, &mut Progress::default()).await?;
+        Ok((Sha256::from_bytes(digest.hash), digest.size))
+    }
+
+    /// Downloads and decrypts `content`, uploaded by `owner`; only exactly the signed content
+    /// comes back.
+    pub async fn fetch_blob(
+        &self,
+        fleet: &Fleet,
+        clock: &dyn Clock,
+        owner: DeviceId,
+        content: &Content,
+    ) -> Result<Vec<u8>, RuntimeError> {
+        let name = blob_name(owner, self.item, content.blob)?;
+        let mut sealed = Cursor::new(Vec::new());
+        fetch_blob(
+            &self.channel,
+            clock,
+            &name,
+            &mut sealed,
+            ciphertext_size(content.size),
+            &mut ChunkSizer::default(),
+        )
+        .await?;
+        sealed.set_position(0);
+        let mut plain = Vec::new();
+        open_blob(&mut sealed, &mut plain, fleet, self.item, content)?;
+        Ok(plain)
     }
 }

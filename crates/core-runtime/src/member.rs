@@ -1,0 +1,1002 @@
+//! A member of one item on one disk (ADR-003 §2-§8, SPEC-core-runtime R3c). Each round:
+//! read the disk, apply the hub's new events and settle this device's own proposals, reconcile
+//! every entry (place canonical changes, propose local ones), propose new local items, commit
+//! all of it in one transaction, then send the outbox.
+//! - Disk changes run before the commit; a crash between them is caught by the next round's
+//!   reconcile, which compares the disk with layers (a) and (b) again.
+//! - Content leaves the device as a blob uploaded before the proposal naming it is queued.
+//! - Every disk change names what it expects (`Disk`); one that finds something else does
+//!   nothing and is retried or reconciled in a later round.
+use crate::{
+    ASIDE_PREFIX, Disk, DiskError, FileId, Fleet, Link, MAX_FILE, Node, RuntimeError, SEG_NAME,
+    SEG_PREV, sha256,
+};
+use cpfs_channel::{Channel, proto::ObjectName};
+use cpfs_core_types::{
+    CivilDateTime, Classify, Clock, DeviceId, DeviceKind, ErrorClass, SyncItemId,
+};
+use cpfs_index::{
+    BlobId, Canonical, Content, EntryId, EntryKind, EntryState, Event, MemberWrite, Op, Proposal,
+    ProposalId, Sha256, Status, Store, StoreError, Synced,
+};
+use cpfs_path_model::{Name, NameKey, conflict_name};
+use cpfs_sync_engine::{
+    AfterReject, ContentStep, Disk as Seen, NameStep, Observed, on_accept, on_reject, reconcile,
+    unseen,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn random<const N: usize>() -> Result<[u8; N], RuntimeError> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| RuntimeError::Random)?;
+    Ok(bytes)
+}
+
+/// What one round needs besides the member itself.
+struct Round<'a> {
+    fleet: &'a Fleet,
+    clock: &'a dyn Clock,
+    now: CivilDateTime,
+}
+
+pub struct Member<C, D> {
+    link: Link<C>,
+    disk: D,
+    device: DeviceId,
+    kind: DeviceKind,
+    replica: Canonical,
+    synced: BTreeMap<EntryId, Synced>,
+    file_of: BTreeMap<EntryId, FileId>,
+    entry_of: BTreeMap<FileId, EntryId>,
+    flying: BTreeMap<ProposalId, Proposal>,
+    /// The disk as of the last scan, updated by every change this member makes.
+    view: BTreeMap<FileId, Node>,
+    /// Content hash of each file, with the size and mtime it was computed for.
+    hashes: BTreeMap<FileId, (u64, i128, Sha256)>,
+    /// Entries moved aside to free a place, with the place they still logically have.
+    staged: BTreeMap<FileId, (Option<FileId>, Name)>,
+    seg_name: Option<ObjectName>,
+    seg_prev: [u8; 32],
+    dirty: BTreeSet<EntryId>,
+    progress: bool,
+    /// What needs the user: rejected batches, holds, files sync cannot read or place.
+    pub findings: Vec<String>,
+}
+
+impl<C: Channel, D: Disk> Member<C, D> {
+    pub fn open(
+        link: Link<C>,
+        disk: D,
+        device: DeviceId,
+        kind: DeviceKind,
+        item: SyncItemId,
+        store: &Store,
+    ) -> Result<Self, RuntimeError> {
+        let saved = store.load_member(item)?;
+        let corrupt = RuntimeError::Store(StoreError::Corrupt);
+        let mut file_of = BTreeMap::new();
+        let mut entry_of = BTreeMap::new();
+        for (entry, bytes) in &saved.file_ids {
+            let id = FileId::from_bytes(bytes).ok_or(corrupt)?;
+            file_of.insert(*entry, id);
+            entry_of.insert(id, *entry);
+        }
+        let seg_name = saved
+            .marks
+            .get(SEG_NAME)
+            .map(|b| {
+                std::str::from_utf8(b)
+                    .ok()
+                    .and_then(|s| ObjectName::parse(s).ok())
+                    .ok_or(corrupt)
+            })
+            .transpose()?;
+        let seg_prev = match saved.marks.get(SEG_PREV) {
+            None => [0; 32],
+            Some(b) => b.as_slice().try_into().map_err(|_| corrupt)?,
+        };
+        Ok(Self {
+            link,
+            disk,
+            device,
+            kind,
+            replica: store.load(item)?,
+            synced: saved.synced,
+            file_of,
+            entry_of,
+            flying: saved.outbox.into_iter().map(|(_, p)| (p.id, p)).collect(),
+            view: BTreeMap::new(),
+            hashes: BTreeMap::new(),
+            staged: BTreeMap::new(),
+            seg_name,
+            seg_prev,
+            dirty: BTreeSet::new(),
+            progress: false,
+            findings: Vec::new(),
+        })
+    }
+
+    /// Proposals sent or queued whose result has not arrived.
+    pub fn pending(&self) -> usize {
+        self.flying.len()
+    }
+
+    /// Whether the last round changed or attempted something on the disk.
+    pub fn progressed(&self) -> bool {
+        self.progress
+    }
+
+    pub fn replica(&self) -> &Canonical {
+        &self.replica
+    }
+
+    pub fn disk(&self) -> &D {
+        &self.disk
+    }
+
+    pub fn disk_mut(&mut self) -> &mut D {
+        &mut self.disk
+    }
+
+    /// One round. Returns whether anything happened or is still waiting on the hub.
+    pub async fn sync(
+        &mut self,
+        store: &mut Store,
+        fleet: &Fleet,
+        clock: &dyn Clock,
+    ) -> Result<bool, RuntimeError> {
+        let now = clock
+            .wall()
+            .and_then(|w| w.to_local_civil())
+            .map_err(|_| RuntimeError::Clock)?;
+        let round = Round { fleet, clock, now };
+        self.progress = false;
+        self.dirty.clear();
+        self.refresh()?;
+        let (events, done) = self.pull(&round).await?;
+        let mut proposals = self.reconcile_all(&round).await?;
+        proposals.extend(self.new_items(&round).await?);
+        for p in &proposals {
+            self.flying.insert(p.id, p.clone());
+        }
+        // Removals first: a file id may pass from one entry to another (`file_ids` is unique).
+        let mut dirty: Vec<EntryId> = self.dirty.iter().copied().collect();
+        dirty.sort_by_key(|e| self.file_of.contains_key(e));
+        let synced: Vec<_> = dirty
+            .iter()
+            .map(|e| (*e, self.synced.get(e).cloned()))
+            .collect();
+        let file_ids: Vec<_> = dirty
+            .iter()
+            .map(|e| (*e, self.file_of.get(e).map(|id| id.to_bytes())))
+            .collect();
+        let name = self.seg_name.as_ref().map(|n| n.as_str().as_bytes());
+        let mut marks: Vec<(&str, &[u8])> = vec![(SEG_PREV, &self.seg_prev)];
+        marks.extend(name.map(|n| (SEG_NAME, n)));
+        store.commit_member(
+            self.item(),
+            &MemberWrite {
+                events: &events,
+                state: (!events.is_empty()).then_some(&self.replica),
+                synced: &synced,
+                file_ids: &file_ids,
+                queued: &proposals,
+                done: &done,
+                marks: &marks,
+                ..MemberWrite::default()
+            },
+        )?;
+        self.link.push(store, fleet, self.replica.head()).await?;
+        Ok(!events.is_empty() || !proposals.is_empty() || self.progress || !self.flying.is_empty())
+    }
+
+    fn item(&self) -> SyncItemId {
+        self.link.item()
+    }
+
+    /// Reads the disk again and hashes files whose size or mtime changed.
+    fn refresh(&mut self) -> Result<(), RuntimeError> {
+        self.view = self.disk.scan().map_err(disk_error)?.nodes.clone();
+        self.hashes.retain(|id, _| self.view.contains_key(id));
+        let files: Vec<(FileId, u64, i128)> = self
+            .view
+            .iter()
+            .filter(|(_, n)| !n.dir)
+            .map(|(id, n)| (*id, n.size, n.mtime_ns))
+            .collect();
+        for (id, size, mtime) in files {
+            if self
+                .hashes
+                .get(&id)
+                .is_some_and(|(s, m, _)| (*s, *m) == (size, mtime))
+            {
+                continue;
+            }
+            match self.disk.read(id) {
+                Ok(data) => {
+                    self.hashes.insert(id, (size, mtime, sha256(&data)));
+                }
+                // Unreadable for now: the entry is unknown this round, never a delete (I9).
+                Err(e) => {
+                    self.hashes.remove(&id);
+                    self.note(e);
+                }
+            }
+        }
+        self.staged.retain(|id, _| self.view.contains_key(id));
+        self.rebind();
+        Ok(())
+    }
+
+    /// ADR-003 §10 (fix #10b): a new file id at the very place an entry's file was (an editor
+    /// saving through a temp file and a rename) is an edit of that entry, not a delete and a
+    /// create. The place comes from layer (b), so this holds across a restart too.
+    fn rebind(&mut self) {
+        let lost: Vec<(EntryId, FileId)> = self
+            .file_of
+            .iter()
+            .filter(|(_, id)| !self.view.contains_key(id))
+            .map(|(e, id)| (*e, *id))
+            .collect();
+        for (entry, _) in lost {
+            let Some(synced) = self.synced.get(&entry) else {
+                continue;
+            };
+            let (Some(parent), name, dir) = (
+                self.dir_file(synced.parent),
+                synced.name.clone(),
+                synced.kind == EntryKind::Dir,
+            ) else {
+                continue;
+            };
+            if let Some(id) = self.lookup(parent, name.as_str())
+                && !self.entry_of.contains_key(&id)
+                && self.view.get(&id).is_some_and(|n| n.dir == dir)
+            {
+                self.map(id, entry);
+            }
+        }
+    }
+
+    fn note(&mut self, e: DiskError) {
+        if matches!(e.class(), ErrorClass::NeedsUser | ErrorClass::Invariant) {
+            self.findings.push(e.code().to_owned());
+        }
+        self.progress = true;
+    }
+
+    fn map(&mut self, id: FileId, entry: EntryId) {
+        if let Some(old) = self.entry_of.insert(id, entry)
+            && old != entry
+        {
+            self.file_of.remove(&old);
+            self.dirty.insert(old);
+        }
+        if let Some(old) = self.file_of.insert(entry, id)
+            && old != id
+        {
+            self.entry_of.remove(&old);
+        }
+        self.dirty.insert(entry);
+    }
+
+    fn unmap(&mut self, entry: EntryId) {
+        if let Some(id) = self.file_of.remove(&entry) {
+            self.entry_of.remove(&id);
+        }
+        self.dirty.insert(entry);
+    }
+
+    fn set_synced(&mut self, entry: EntryId, synced: Option<Synced>) {
+        match synced {
+            Some(s) => self.synced.insert(entry, s),
+            None => self.synced.remove(&entry),
+        };
+        self.dirty.insert(entry);
+    }
+
+    fn take_content(&mut self, entry: EntryId, state: &EntryState) {
+        if let Some(s) = self.synced.get_mut(&entry) {
+            s.take_content(state);
+            self.dirty.insert(entry);
+        }
+    }
+
+    fn take_name(&mut self, entry: EntryId, state: &EntryState) {
+        if let Some(s) = self.synced.get_mut(&entry) {
+            s.take_name(state);
+            self.dirty.insert(entry);
+        }
+    }
+
+    /// The disk directory where entry `parent` sits; `Some(None)` is the root.
+    fn dir_file(&self, parent: Option<EntryId>) -> Option<Option<FileId>> {
+        match parent {
+            None => Some(None),
+            Some(entry) => self.file_of.get(&entry).map(|id| Some(*id)),
+        }
+    }
+
+    fn lookup(&self, parent: Option<FileId>, name: &str) -> Option<FileId> {
+        self.view
+            .iter()
+            .find(|(_, n)| n.parent == parent && n.name.as_str() == name)
+            .map(|(id, _)| *id)
+    }
+
+    fn subtree(&self, top: FileId) -> Vec<FileId> {
+        let mut out = vec![top];
+        let mut at = 0;
+        while let Some(dir) = out.get(at).copied() {
+            out.extend(
+                self.view
+                    .iter()
+                    .filter(|(_, n)| n.parent == Some(dir))
+                    .map(|(id, _)| *id),
+            );
+            at += 1;
+        }
+        out
+    }
+
+    async fn pull(
+        &mut self,
+        round: &Round<'_>,
+    ) -> Result<(Vec<Event>, Vec<ProposalId>), RuntimeError> {
+        let pulled = match self
+            .link
+            .pull(
+                round.fleet,
+                self.seg_name.as_ref(),
+                self.replica.head(),
+                self.seg_prev,
+            )
+            .await
+        {
+            Ok(p) => p,
+            // The next segment is not readable yet: nothing to apply this round.
+            Err(RuntimeError::Gap) => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let (mut events, mut done) = (Vec::new(), Vec::new());
+        for segment in pulled {
+            for event in &segment.events {
+                self.replica.apply(event)?;
+                if let Some(id) = self.own_result(event, round)? {
+                    done.push(id);
+                }
+            }
+            events.extend(segment.events);
+            self.seg_name = Some(segment.name);
+            self.seg_prev = segment.hash;
+        }
+        Ok((events, done))
+    }
+
+    /// Settles this device's own proposal named by `event`; returns its id when it was ours.
+    fn own_result(
+        &mut self,
+        event: &Event,
+        round: &Round<'_>,
+    ) -> Result<Option<ProposalId>, RuntimeError> {
+        match event {
+            Event::Accept {
+                proposal,
+                state,
+                requested_name,
+                ..
+            } => {
+                let Some(p) = self.flying.remove(proposal) else {
+                    return Ok(None);
+                };
+                let next = on_accept(
+                    self.synced.get(&p.entry),
+                    &p,
+                    state,
+                    requested_name.as_ref(),
+                );
+                self.set_synced(p.entry, Some(next));
+                Ok(Some(p.id))
+            }
+            Event::Reject {
+                proposal,
+                code,
+                existing,
+                ..
+            } => {
+                let Some(p) = self.flying.remove(proposal) else {
+                    return Ok(None);
+                };
+                let existing = existing
+                    .and_then(|id| self.replica.entry(&id).cloned().map(|state| (id, state)));
+                let after = on_reject(
+                    self.synced.get(&p.entry),
+                    &p,
+                    *code,
+                    existing.as_ref().map(|(id, state)| (*id, state)),
+                );
+                self.after_reject(&p, after, round);
+                Ok(Some(p.id))
+            }
+            Event::BatchReject { device, code, .. } if *device == self.device => {
+                self.findings.push(format!("batch reject {}", code.code()));
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn after_reject(&mut self, p: &Proposal, after: AfterReject, round: &Round<'_>) {
+        match after {
+            AfterReject::KeepAsConflict => {
+                // The user may have deleted or moved the file away meanwhile: nothing to keep.
+                if let Some(id) = self.file_of.get(&p.entry).copied()
+                    && self.view.contains_key(&id)
+                {
+                    self.keep_as_conflict(id, round.now);
+                }
+                self.unmap(p.entry);
+                self.set_synced(p.entry, None);
+            }
+            AfterReject::Refetch | AfterReject::Recreate => {
+                self.unmap(p.entry);
+                self.set_synced(p.entry, None);
+            }
+            AfterReject::Synced(next) => self.set_synced(p.entry, Some(next)),
+            AfterReject::Join { entry, synced } => {
+                let id = self.file_of.get(&p.entry).copied();
+                self.unmap(p.entry);
+                // Joined to an entry this disk already holds elsewhere: the local item goes out
+                // again as a new one.
+                if let Some(id) = id
+                    && !self.file_of.contains_key(&entry)
+                {
+                    self.map(id, entry);
+                    self.set_synced(entry, Some(synced));
+                }
+            }
+            AfterReject::Rebuild => self.findings.push("rebuild".into()),
+            AfterReject::Hold(code) => self.findings.push(format!("hold {}", code.code())),
+        }
+    }
+
+    /// ADR-003 §6: the losing local version moves to a conflict name and becomes a new item.
+    fn keep_as_conflict(&mut self, id: FileId, now: CivilDateTime) {
+        let Some(node) = self.view.get(&id).cloned() else {
+            return;
+        };
+        let (parent, logical) = self
+            .staged
+            .remove(&id)
+            .unwrap_or((node.parent, node.name.clone()));
+        let taken: BTreeSet<String> = self
+            .view
+            .values()
+            .filter(|n| n.parent == parent)
+            .map(|n| NameKey::of(&n.name).as_str().to_owned())
+            .collect();
+        let Ok(name) = conflict_name(&logical, self.kind, now, |k| taken.contains(k.as_str()))
+        else {
+            self.findings.push("conflict name".into());
+            return;
+        };
+        self.rename(id, parent, name);
+    }
+
+    /// Renames on disk and in the view; `false` when the disk refused.
+    fn rename(&mut self, id: FileId, parent: Option<FileId>, name: Name) -> bool {
+        match self.disk.rename(id, parent, &name) {
+            Ok(()) => {
+                if let Some(n) = self.view.get_mut(&id) {
+                    n.parent = parent;
+                    n.name = name;
+                }
+                true
+            }
+            Err(e) => {
+                self.note(e);
+                false
+            }
+        }
+    }
+
+    /// What the scanner sees for `entry`.
+    fn observe(&mut self, entry: EntryId) -> Seen {
+        let Some(id) = self.file_of.get(&entry).copied() else {
+            return Seen::Absent;
+        };
+        let Some(node) = self.view.get(&id).cloned() else {
+            self.unmap(entry);
+            return Seen::Absent;
+        };
+        let (parent, name) = self
+            .staged
+            .get(&id)
+            .cloned()
+            .unwrap_or((node.parent, node.name));
+        let parent = match parent {
+            None => None,
+            Some(p) => match self.entry_of.get(&p) {
+                Some(e) => Some(*e),
+                // Moved under a directory sync does not know yet: wait for that one.
+                None => return Seen::Unknown,
+            },
+        };
+        let (kind, sha256) = if node.dir {
+            (EntryKind::Dir, None)
+        } else {
+            match self.hashes.get(&id) {
+                Some((_, _, sha)) => (EntryKind::File, Some(*sha)),
+                None => return Seen::Unknown,
+            }
+        };
+        Seen::Present(Observed {
+            kind,
+            parent,
+            name,
+            sha256,
+        })
+    }
+
+    fn depth(&self, entry: EntryId) -> usize {
+        let mut depth = 0;
+        let mut at = self.replica.entry(&entry).and_then(|s| s.parent);
+        while let Some(parent) = at {
+            depth += 1;
+            at = self.replica.entry(&parent).and_then(|s| s.parent);
+            if depth > 255 {
+                break;
+            }
+        }
+        depth
+    }
+
+    async fn reconcile_all(&mut self, round: &Round<'_>) -> Result<Vec<Proposal>, RuntimeError> {
+        let mut entries: BTreeSet<EntryId> = self.synced.keys().copied().collect();
+        entries.extend(self.file_of.keys().copied());
+        entries.extend(
+            self.replica
+                .entries()
+                .filter(|(_, s)| s.status == Status::Live)
+                .map(|(id, _)| *id),
+        );
+        // Parents are placed before children; deletes go children first.
+        let mut order: Vec<EntryId> = entries.into_iter().collect();
+        order.sort_by_key(|entry| self.depth(*entry));
+        let mut proposals = Vec::new();
+        let mut removes = Vec::new();
+        for entry in order {
+            let in_flight = self.flying.values().any(|p| p.entry == entry);
+            let seen = self.observe(entry);
+            let canonical = self.replica.entry(&entry).cloned();
+            let plan = reconcile(
+                canonical.as_ref(),
+                self.synced.get(&entry),
+                &seen,
+                in_flight,
+            );
+            if let ContentStep::Remove { expect } = plan.content {
+                removes.push((entry, expect));
+            } else {
+                self.content_step(
+                    entry,
+                    canonical.as_ref(),
+                    plan.content,
+                    round,
+                    &mut proposals,
+                )
+                .await?;
+            }
+            self.name_step(entry, canonical.as_ref(), plan.name, &mut proposals)?;
+        }
+        for (entry, expect) in removes.into_iter().rev() {
+            self.remove(entry, expect, round.now);
+        }
+        self.unstage();
+        // A directory delete goes after its children's (ADR-003 §5.1).
+        proposals.sort_by_key(|p| {
+            std::cmp::Reverse(matches!(p.op, Op::Delete).then(|| self.depth(p.entry)))
+        });
+        Ok(proposals)
+    }
+
+    fn proposal(
+        &self,
+        entry: EntryId,
+        op: Op,
+        bases: (u64, u64, u64),
+    ) -> Result<Proposal, RuntimeError> {
+        Ok(Proposal {
+            id: ProposalId::from_bytes(random()?),
+            entry,
+            op,
+            base_content: bases.0,
+            base_exist: bases.1,
+            base_name: bases.2,
+        })
+    }
+
+    /// Uploads the content of file `id` if it still hashes to `expect`.
+    async fn upload(
+        &mut self,
+        id: FileId,
+        expect: Sha256,
+        round: &Round<'_>,
+    ) -> Result<Option<Content>, RuntimeError> {
+        let data = match self.disk.read(id) {
+            Ok(data) if sha256(&data) == expect => data,
+            // Changed since the scan: the next round sees the new content.
+            Ok(_) => {
+                self.progress = true;
+                return Ok(None);
+            }
+            Err(e) => {
+                self.note(e);
+                return Ok(None);
+            }
+        };
+        let blob = BlobId::from_bytes(random()?);
+        let (sha256, size) = self
+            .link
+            .upload_blob(round.fleet, round.clock, blob, &data)
+            .await?;
+        let mtime_ms = self
+            .view
+            .get(&id)
+            .map_or(0, |n| i64::try_from(n.mtime_ns / 1_000_000).unwrap_or(0));
+        Ok(Some(Content {
+            blob,
+            sha256,
+            size,
+            mtime_ms,
+        }))
+    }
+
+    async fn content_step(
+        &mut self,
+        entry: EntryId,
+        canonical: Option<&EntryState>,
+        step: ContentStep,
+        round: &Round<'_>,
+        proposals: &mut Vec<Proposal>,
+    ) -> Result<(), RuntimeError> {
+        let name_seq = self.synced.get(&entry).map_or(0, |s| s.name_seq);
+        self.progress |= !matches!(step, ContentStep::None | ContentStep::Wait);
+        match step {
+            ContentStep::None | ContentStep::Wait | ContentStep::Remove { .. } => {}
+            ContentStep::ProposeEdit {
+                sha256,
+                base_content,
+                base_exist,
+            } => {
+                let Some(id) = self.file_of.get(&entry).copied() else {
+                    return Ok(());
+                };
+                if let Some(content) = self.upload(id, sha256, round).await? {
+                    let op = Op::Edit { content };
+                    proposals.push(self.proposal(
+                        entry,
+                        op,
+                        (base_content, base_exist, name_seq),
+                    )?);
+                }
+            }
+            ContentStep::ProposeDelete {
+                base_content,
+                base_exist,
+            } => {
+                proposals.push(self.proposal(
+                    entry,
+                    Op::Delete,
+                    (base_content, base_exist, name_seq),
+                )?);
+            }
+            ContentStep::Fetch { content, expect } => {
+                let Some(state) = canonical else {
+                    return Ok(());
+                };
+                if content.size > MAX_FILE {
+                    self.findings.push("too large to place".into());
+                    return Ok(());
+                }
+                let data = match self
+                    .link
+                    .fetch_blob(round.fleet, round.clock, state.ver_content.by, &content)
+                    .await
+                {
+                    Ok(data) => data,
+                    // Not exactly the signed content: never placed (A1).
+                    Err(e) if e.class() == ErrorClass::Rejected => {
+                        self.findings.push(e.code().to_owned());
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                };
+                match self.file_of.get(&entry).copied() {
+                    Some(id) => {
+                        let on_disk = self.hashes.get(&id).map(|(_, _, sha)| *sha);
+                        let (Some(expect), true) = (expect, on_disk == expect) else {
+                            return Ok(());
+                        };
+                        match self.disk.replace(id, expect, &data, round.now) {
+                            Ok(Some(new)) => {
+                                let node = self.view.remove(&id);
+                                self.hashes.remove(&id);
+                                if let Some(mut node) = node {
+                                    node.size = data.len() as u64;
+                                    node.mtime_ns = -1;
+                                    self.view.insert(new, node);
+                                }
+                                self.hashes
+                                    .insert(new, (data.len() as u64, -1, content.sha256));
+                                self.map(new, entry);
+                                self.take_content(entry, state);
+                            }
+                            // The user's version stays; reconcile proposes it next round.
+                            Ok(None) => self.progress = true,
+                            Err(e) => self.note(e),
+                        }
+                    }
+                    None => self.place(entry, state, Some(&data)),
+                }
+            }
+            ContentStep::MakeDir => {
+                let Some(state) = canonical else {
+                    return Ok(());
+                };
+                if !self.file_of.contains_key(&entry) {
+                    self.place(entry, state, None);
+                } else {
+                    self.take_content(entry, state);
+                }
+            }
+            ContentStep::Adopt => {
+                if let Some(state) = canonical {
+                    self.take_content(entry, state);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates the entry at its canonical place; waits while the parent is missing or the name
+    /// is taken by something that is not moving away.
+    fn place(&mut self, entry: EntryId, state: &EntryState, data: Option<&[u8]>) {
+        let Some(parent) = self.dir_file(state.parent) else {
+            return;
+        };
+        if self.lookup(parent, state.name.as_str()).is_some() {
+            self.evict(parent, state.name.as_str());
+        }
+        let created = match data {
+            None => self.disk.create_dir(parent, &state.name),
+            Some(d) => self.disk.create_file(parent, &state.name, d),
+        };
+        match created {
+            Ok(id) => {
+                self.view.insert(
+                    id,
+                    Node {
+                        parent,
+                        name: state.name.clone(),
+                        dir: data.is_none(),
+                        size: data.map_or(0, |d| d.len() as u64),
+                        mtime_ns: -1,
+                    },
+                );
+                if let (Some(d), Some(content)) = (data, state.content) {
+                    self.hashes.insert(id, (d.len() as u64, -1, content.sha256));
+                }
+                self.map(id, entry);
+                self.set_synced(entry, Some(Synced::of(state)));
+            }
+            Err(e) => self.note(e),
+        }
+    }
+
+    /// Entries at a temporary name go back to their place once it is free.
+    fn unstage(&mut self) {
+        let staged: Vec<(FileId, (Option<FileId>, Name))> =
+            self.staged.iter().map(|(i, p)| (*i, p.clone())).collect();
+        for (id, (parent, name)) in staged {
+            let gone = !self.view.contains_key(&id);
+            let back = !gone
+                && self.lookup(parent, name.as_str()).is_none()
+                && self.rename(id, parent, name);
+            if gone || back {
+                self.staged.remove(&id);
+            } else {
+                self.progress = true;
+            }
+        }
+    }
+
+    /// Frees `parent/name` when an entry sits there that the canonical state moved elsewhere or
+    /// deleted: it goes to a temporary name until its own step runs (ADR-003 §5.2).
+    fn evict(&mut self, parent: Option<FileId>, name: &str) {
+        let Some(occupant) = self.lookup(parent, name) else {
+            return;
+        };
+        let Some(entry) = self.entry_of.get(&occupant).copied() else {
+            return;
+        };
+        let moving = self.replica.entry(&entry).is_some_and(|state| {
+            state.status != Status::Live
+                || self.dir_file(state.parent) != Some(parent)
+                || self.lookup(parent, state.name.as_str()) != Some(occupant)
+        });
+        if !moving || self.staged.contains_key(&occupant) {
+            return;
+        }
+        let Some(node) = self.view.get(&occupant).cloned() else {
+            return;
+        };
+        let suffix: [u8; 6] = random().unwrap_or([0; 6]);
+        let hex: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
+        let Ok(aside) = Name::parse(&format!("{ASIDE_PREFIX}{hex}")) else {
+            return;
+        };
+        if self.rename(occupant, parent, aside) {
+            self.staged.insert(occupant, (node.parent, node.name));
+        }
+    }
+
+    fn remove(&mut self, entry: EntryId, expect: Option<Sha256>, now: CivilDateTime) {
+        self.progress = true;
+        let Some(id) = self.file_of.get(&entry).copied() else {
+            return;
+        };
+        let Some(node) = self.view.get(&id).cloned() else {
+            return;
+        };
+        let on_disk = if node.dir {
+            None
+        } else {
+            self.hashes.get(&id).map(|(_, _, s)| *s)
+        };
+        if on_disk != expect {
+            return;
+        }
+        // A directory goes only when everything in it is deleted canonically (ADR-003 §2).
+        let inside = self.subtree(id);
+        let all_deleted = inside.iter().skip(1).all(|i| {
+            self.entry_of.get(i).is_some_and(|e| {
+                self.replica
+                    .entry(e)
+                    .is_some_and(|s| s.status != Status::Live)
+            })
+        });
+        if !all_deleted {
+            return;
+        }
+        if let Err(e) = self.disk.trash(id, expect, now) {
+            self.note(e);
+            return;
+        }
+        for gone in inside {
+            self.view.remove(&gone);
+            self.hashes.remove(&gone);
+            if let Some(gone_entry) = self.entry_of.get(&gone).copied() {
+                self.unmap(gone_entry);
+                if let Some(state) = self.replica.entry(&gone_entry).cloned() {
+                    self.take_content(gone_entry, &state);
+                }
+            }
+        }
+    }
+
+    fn name_step(
+        &mut self,
+        entry: EntryId,
+        canonical: Option<&EntryState>,
+        step: NameStep,
+        proposals: &mut Vec<Proposal>,
+    ) -> Result<(), RuntimeError> {
+        self.progress |= !matches!(step, NameStep::None | NameStep::Wait);
+        match step {
+            NameStep::None | NameStep::Wait => {}
+            NameStep::ProposeMove {
+                parent,
+                name,
+                base_name,
+            } => {
+                let (c, e) = self
+                    .synced
+                    .get(&entry)
+                    .map_or((0, 0), |s| (s.content_seq, s.exist_seq));
+                proposals.push(self.proposal(
+                    entry,
+                    Op::Move { parent, name },
+                    (c, e, base_name),
+                )?);
+            }
+            NameStep::Relocate { parent, name } => {
+                let (Some(id), Some(dir)) =
+                    (self.file_of.get(&entry).copied(), self.dir_file(parent))
+                else {
+                    return Ok(());
+                };
+                if self.lookup(dir, name.as_str()).is_some_and(|o| o != id) {
+                    self.evict(dir, name.as_str());
+                }
+                if self.rename(id, dir, name) {
+                    self.staged.remove(&id);
+                    if let Some(state) = canonical {
+                        self.take_name(entry, state);
+                    }
+                }
+            }
+            NameStep::Adopt => {
+                if let Some(state) = canonical {
+                    self.take_name(entry, state);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Items on disk that no entry maps yet: `create`, parents first, once the parent's entry is
+    /// known canonically or created in the same round.
+    async fn new_items(&mut self, round: &Round<'_>) -> Result<Vec<Proposal>, RuntimeError> {
+        let mut proposals = Vec::new();
+        let mut queue: Vec<Option<FileId>> = vec![None];
+        let mut round_dirs = BTreeSet::new();
+        while let Some(dir) = queue.pop() {
+            let children: Vec<(FileId, Node)> = self
+                .view
+                .iter()
+                .filter(|(_, n)| n.parent == dir)
+                .map(|(id, n)| (*id, n.clone()))
+                .collect();
+            for (id, node) in children {
+                if self.entry_of.contains_key(&id) {
+                    if node.dir {
+                        queue.push(Some(id));
+                    }
+                    continue;
+                }
+                let parent = match dir {
+                    None => None,
+                    Some(d) => match self.entry_of.get(&d).copied() {
+                        Some(p) if self.replica.entry(&p).is_some() || round_dirs.contains(&p) => {
+                            Some(p)
+                        }
+                        _ => continue,
+                    },
+                };
+                let synced = &self.synced;
+                let unseen = unseen(&self.replica, parent, &node.name, |e| synced.get(&e));
+                let entry = EntryId::from_bytes(random()?);
+                let (kind, content) = if node.dir {
+                    (EntryKind::Dir, None)
+                } else {
+                    let Some((_, _, sha)) = self.hashes.get(&id).copied() else {
+                        continue;
+                    };
+                    match self.upload(id, sha, round).await? {
+                        Some(content) => (EntryKind::File, Some(content)),
+                        None => continue,
+                    }
+                };
+                let op = Op::Create {
+                    parent,
+                    name: node.name.clone(),
+                    kind,
+                    content,
+                    unseen,
+                };
+                proposals.push(self.proposal(entry, op, (0, 0, 0))?);
+                self.map(id, entry);
+                if node.dir {
+                    round_dirs.insert(entry);
+                    queue.push(Some(id));
+                }
+            }
+        }
+        Ok(proposals)
+    }
+}
+
+fn disk_error(e: DiskError) -> RuntimeError {
+    RuntimeError::Disk(e)
+}

@@ -24,7 +24,12 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 - `trash(id, expect)`: file phải còn đúng hash và cùng size/mtime với lúc quét.
 - Giới hạn hiện tại: nội dung đọc/ghi qua bộ nhớ, tối đa `MAX_FILE` = 256 MiB (đọc theo luồng là việc sau). Tên dời tạm `~cpfs-aside-*` nhìn thấy được, vì lớp path từ chối mọi tên `.cpfs*`.
 
-**R3c (việc tiếp):** máy thành viên trên `Disk`: quét → đối chiếu (`reconcile`) → áp thay đổi, đề xuất; blob tải lên trước khi đề xuất mang nó; tải blob về theo `ver_content.by`. Windows chờ kết quả `windows-probe` (D30).
+**R3c (đã có): máy thành viên `Member` trên `Disk`.** Mỗi vòng: quét (hash file đổi size/mtime) → gắn lại định danh → đọc segment, áp event, xử lý kết quả đề xuất của mình → `reconcile` từng entry (cha trước con; xóa con trước cha) → đề xuất item mới → commit một transaction (event, state, lớp b, `file_ids` của entry đã đổi, outbox, mark segment) → gửi outbox.
+- **Cùng chỗ mà file-id mới là sửa** (ADR-003 §10 fix #10b, trình soạn thảo lưu qua file tạm rồi rename): chỗ lấy từ lớp (b) nên đúng cả sau restart.
+- Nội dung rời máy là blob tải lên **trước** khi đề xuất mang nó vào outbox; blob tải về theo `ver_content.by`, chỉ nhận đúng nội dung đã ký, rồi `replace`/`create_file`.
+- Thao tác đĩa trả lỗi thì bỏ qua bước đó (vòng sau thử lại hay `reconcile` tự xử lý); lỗi cần người dùng vào `findings`. Lỗi mạng dừng cả vòng.
+- Giới hạn: entry dời tạm (`~cpfs-aside-*`) chỉ nhớ trong RAM; crash giữa chừng để lại một item thấy được (không mất gì). Batch bị hub từ chối cả batch chỉ được báo (`findings`), đề xuất trong đó còn treo. Luật 10 phút của trình soạn thảo (ADR-003 §7) chưa làm.
+- Windows chờ kết quả `windows-probe` (D30).
 
 ## Kiểm chứng
 
@@ -35,3 +40,7 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 - batch dưới trust list mới hơn chờ tới khi hub có list đó;
 - `Gap`, `Fork` ở thành viên (prev sai, chồng lấn) và ở hub (segment lạ sau segment cuối).
 - Ca đối chứng đột biến: bỏ kiểm `prev` ở `pull`, bỏ so sánh khi hub nhận segment cũ → test fail.
+
+`tests/linux_disk.rs`: scan theo định danh, bỏ tên `.cpfs`/ignore; tạo không ghi đè; dời thư mục giữ con; thay chỉ khi đúng bản mong đợi, bản cũ vào thùng rác dưới tên thật; không có thùng rác thì giữ cạnh dưới tên conflict; file quá lớn, file biến mất.
+
+`tests/end_to_end.rs`: hai máy trên thư mục tạm thật + hub + `MemoryDepot`: tạo (cả tên tiếng Việt), sửa kiểu trình soạn thảo (file mới rename đè), đổi tên thư mục, xóa (vào thùng rác của máy kia), sửa đồng thời (giữ cả hai bản, một bản tên conflict), khởi động lại cả hai máy (một vòng là yên, không làm lại gì). Test này đã bắt hai lỗi của `index` (vị trí outbox dùng lại, đổi chéo file-id).
