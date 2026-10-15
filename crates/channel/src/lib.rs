@@ -2,11 +2,17 @@
 //! boundary of the product. Everything that crosses it is already encrypted; names are opaque.
 #![forbid(unsafe_code)]
 
+mod channel;
+#[cfg(any(test, feature = "testing"))]
+pub mod contract;
 mod error;
+#[cfg(any(test, feature = "testing"))]
+pub mod memory;
 mod net;
 mod pace;
 pub mod proto;
 
+pub use channel::{ChangePage, Channel, Created, Fetched, Opened, SessionId};
 pub use error::ChannelError;
 pub use net::{
     Connector, Host, HttpClient, HttpRequest, HttpResponse, HttpTransport, MAX_CONNECTION_AGE,

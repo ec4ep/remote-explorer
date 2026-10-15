@@ -10,8 +10,10 @@ pub enum ChannelError {
     /// The device is not (or no longer) a member, or the operation is not its to do (`403`).
     Forbidden,
     NotFound,
-    /// A create-only name is taken (`409`).
+    /// A create-only name is taken, or was used and deleted (`409`).
     AlreadyExists,
+    /// A precondition does not hold: upload offset, digest at commit or delete (`409`).
+    Conflict,
     RangeNotSatisfiable,
     /// Too many requests from this device (`429`).
     RateLimited,
@@ -48,6 +50,7 @@ impl Classify for ChannelError {
             }
             Self::NotFound
             | Self::AlreadyExists
+            | Self::Conflict
             | Self::RangeNotSatisfiable
             | Self::TooLarge
             | Self::Limit => ErrorClass::Rejected,
@@ -60,6 +63,7 @@ impl Classify for ChannelError {
             Self::Forbidden => "channel.forbidden",
             Self::NotFound => "channel.not_found",
             Self::AlreadyExists => "channel.already_exists",
+            Self::Conflict => "channel.conflict",
             Self::RangeNotSatisfiable => "channel.range_not_satisfiable",
             Self::RateLimited => "channel.rate_limited",
             Self::StorageFull => "channel.storage_full",
@@ -98,6 +102,7 @@ mod tests {
             Forbidden,
             NotFound,
             AlreadyExists,
+            Conflict,
             RangeNotSatisfiable,
             RateLimited,
             StorageFull,

@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-# Test-only TLS roots for in-process servers; never in a release build.
+# Test-only TLS roots, the in-memory depot and the contract suite; never in a release build.
 testing = []
 
 [dependencies]
@@ -31,4 +31,8 @@ workspace = true
 
 [[test]]
 name = "net"
+required-features = ["testing"]
+
+[[test]]
+name = "memory"
 required-features = ["testing"]

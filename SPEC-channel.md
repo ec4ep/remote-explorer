@@ -59,7 +59,7 @@ Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, requ
 |---|---|---|
 | H0 — Dọn Drive/Oracle (xong) | Còn `net` + `pace` + `ChannelError`; 20 test qua; chính sách và selftest theo tên mới | crates/channel/** |
 | H1 — Kiểu giao thức (xong) | `ObjectName` từ chối mọi tên ngoài CH2 (property, không panic); chuỗi ký tất định; TSV khứ hồi | src/proto.rs, tests/proto.rs |
-| H2 — Trait + depot trong bộ nhớ | Contract suite CH3 qua trên bản trong bộ nhớ, kể cả mất phản hồi sau commit | src/lib.rs, src/memory.rs, tests/contract.rs |
+| H2 — Trait + depot trong bộ nhớ (xong) | Contract suite CH3 qua trên bản trong bộ nhớ, kể cả mất phản hồi sau commit | src/lib.rs, src/memory.rs, tests/contract.rs |
 | H3 — Lưu trữ depot | Khối trong SQLite; crash giữa commit không để object dở; feed bền | crates/depot/src/store.rs |
 | H4 — Server depot + xác thực | Mọi ca bảo mật ở "Kiểm"; chỉ nghe loopback | crates/depot/src/{server,auth}.rs |
 | H5 — Client HTTP | Contract suite qua trên depot thật, qua loopback và qua proxy + TLS cục bộ | src/client.rs, tests/client.rs |
