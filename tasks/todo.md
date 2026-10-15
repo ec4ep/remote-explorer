@@ -39,12 +39,22 @@
 - [x] F1 — `tools/fs-oracle` + gói thử Windows (D41): review `code-reviewer` 1 Critical (ghi ra ngoài `--dir` trên Windows qua `Path::join("x:y.txt")`) + 7 Required đã sửa; 8 test gồm đối chứng chấm điểm; tmpfs casefold 179 854 tên 0 vi phạm, casefold vẫn bỏ default-ignorable, đổi tên chỉ khác hoa/thường bằng `rename(2)` không có tác dụng. Gói chờ chủ dự án chạy.
 - [x] R1/R1b — Phía thành viên thuần (`reconcile`, `on_accept`, `on_reject`, `unseen`, luật 10 phút), `index::Synced`; đối chứng 4/4 + 4/4.
 - [x] R2 — `sim-harness` Ubuntu ↔ Windows: 8 kịch bản + property ngẫu nhiên 4×100 000 ca; tìm và sửa 4 lỗi engine (alias, đồng thời của chính máy, gộp trong batch, `unseen`) và 3 lỗi phía thành viên; đối chứng 9/9.
+- [x] H0 — D42: depot trên Windows + Cloudflare Tunnel thay Google Drive; `drive-channel` → `channel` (giữ `net`, `pace`, thêm `ChannelError`), xóa client Google, FakeDrive, publish/upload kiểu Drive và spike Oracle/Drive (−6 488 dòng); floor guard theo được file đổi tên và crash → exit 2 (G31/G32); `cargo clean` giải phóng 10,6 GiB.
+- [ ] H1–H6 — Kênh depot (SPEC-channel): kiểu giao thức, trait + depot trong bộ nhớ, lưu trữ, server + xác thực, client HTTP, review và thử thật.
 - [ ] R3 — sim-harness mở rộng: Drive giả (trễ, giao trùng, gộp), crash giữa bước, offline/mất index; I3/I7/I8 trên chuỗi ngẫu nhiên.
 - [ ] S2 — Phía thành viên trong index: lớp (b) `local_files`, outbox (byte đóng băng, ID sinh sẵn, `UploadState`), `drive_state` (page token cùng transaction), journal ý định.
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
 ## Ghi chú phiên
+
+### Session note — 2026-10-15 (tiếp) — D42: bỏ Google Drive, chọn depot trên Windows
+
+- Gói Google 5 TB của D13 không còn; chủ dự án xem các phương án (B2, R2, Hetzner, Google One, Oracle, kho miễn phí) và chọn **máy Windows ở nhà + Cloudflare Tunnel** (D42, ADR-009). Chủ dự án duyệt 3 cờ floor guard của việc dọn (xóa test Google, dời ngoại lệ mạng sang `crates/channel/src/net/**`, sửa guard).
+- **Commit:** `c38fe97` (guard theo file đổi tên, crash → exit 2), `a5e646b` (dọn + đổi tên + D42/ADR-009/SPEC-channel). Đã push.
+- **Verify:** `check.sh checkpoint` qua; `task` từ build sạch 47 s; selftest 51/51; `target/` 9,3 GB → 2,6–3,5 GB sau `cargo clean`.
+- **Tiếp theo:** H1 kiểu giao thức → H2 depot trong bộ nhớ + contract → H3/H4 server depot (cần lát Windows của `platform-adapters` để chạy thật trên Windows) → H5 client → H6 review + thử qua quick tunnel.
+- **Chờ chủ dự án:** chạy `cloudflared tunnel --hello-world` trên Windows để thử đường đi từ máy công ty; tài khoản Cloudflare, tên miền (tùy chọn); gói thử Windows (D30).
 
 ### Session note — 2026-10-15 (tiếp, Claude Code) — fs-oracle, phía thành viên, sim-harness
 
