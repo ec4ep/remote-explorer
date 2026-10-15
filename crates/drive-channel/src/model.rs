@@ -137,6 +137,14 @@ impl ObjectName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// Stand-in for a name the app did not write (renamed in the Drive UI). It cannot be
+    /// parsed, so it never equals a logical name and routing treats the object as misplaced.
+    pub fn foreign() -> Self {
+        Self(".foreign".to_owned())
+    }
+    pub fn is_foreign(&self) -> bool {
+        self.0 == ".foreign"
+    }
 }
 
 /// Private app properties, used only as a fast filter (ADR-004 §4); never trusted.
@@ -317,6 +325,12 @@ mod tests {
             assert_eq!(FileId::parse(bad), Err(DriveError::Malformed), "{bad}");
         }
         assert!(ObjectName::parse("tl-12.bin").is_ok());
+        assert!(ObjectName::foreign().is_foreign());
+        assert_ne!(
+            ObjectName::parse(".foreign").ok(),
+            Some(ObjectName::foreign())
+        );
+        assert!(!ObjectName::parse("tl-12.bin").unwrap().is_foreign());
         for bad in ["", ".hidden", "a'b", "a\\b", "a\0", &"n".repeat(129)] {
             assert_eq!(ObjectName::parse(bad), Err(DriveError::Malformed), "{bad}");
         }

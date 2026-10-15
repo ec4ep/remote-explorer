@@ -13,6 +13,7 @@ Theo yêu cầu D25, file này giữ các mục cần chủ dự án trả lời
 - D27 (2026-10-15): drive-channel dùng tokio 1.53.1 + hyper 1.11.0 (HTTP/1.1) + rustls(ring) + webpki-roots, tự mở CONNECT tới proxy trong `src/net/` (điểm connect duy nhất). Trait `DriveChannel` có `FakeDrive` và contract suite; suite sẽ chạy lại trên Drive thật khi có quyền.
 - Review C4 (2026-10-15): đã sửa restore theo floor, signer trust list có kiểm, admission lấy inviter từ trust state. Còn phải làm trước khi phát hành client: revoked anchor term/seq/hash trong CPT2 (M2) và ledger spent-invitation bền ở index.
 - ADR-004 §10 sửa: giữ mọi `trust_list` trên Drive (nhỏ) để máy offline lâu nối lại chuỗi; trước đây giữ 2 bản sẽ làm máy lỡ ≥ 2 lần đổi bị kẹt.
+- Khi được chạy contract suite trên Drive thật, phải kiểm các điểm emulator đang giả định (UNVERIFIED): upload resumable 0 byte hoàn tất bằng `Content-Range: bytes */0`; object ở gốc My Drive trả `parents` là ID gốc thật (client hiện map "không có parents" thành `None`); tạo lại với ID đã xóa trả 409.
 
 ## Cần trả lời sau Sprint cuối
 

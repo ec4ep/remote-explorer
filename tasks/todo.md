@@ -23,7 +23,7 @@
 - [x] D2a — Tunnel: `NetConfig` (hồ sơ công ty bắt buộc proxy), `ProxyAddr`/`Host` chặt, CONNECT đọc từng byte (≤ 8 KiB), rustls(ring)+webpki-roots, lỗi cert → `Tls`, proxy 403 → `ProxyDenied`; 5 test với proxy/TLS giả trong process + 3 unit. Lint siết `tokio::net::{TcpStream,TcpSocket}::connect`, `UdpSocket::bind` (đối chứng 3/3). rustls nâng 0.23.46 do RUSTSEC-2026-0346…0349. `task` qua.
 - [x] D2b — `HttpClient` HTTP/1.1 keep-alive (hyper conn), thay kết nối ở 270 s, tối đa 4 idle/host, `Limited` body → `Malformed`, timeout cả exchange, path origin-form chặt; không retry tự động. 5 test + 2 unit; đối chứng 2/2; `task` qua.
 - [x] D3a — `TokenSource` (refresh qua `HttpTransport`, cache tới 60 s trước hạn, `invalidate` sau 401, header sensitive, secret `Zeroizing`), `classify_error` theo bảng DC5; 3 test kịch bản + 5 unit; đối chứng 2/2; `task` qua.
-- [ ] D3b — Client Drive REST cài `DriveChannel` trên `HttpTransport` + `TokenSource`; server Drive giả cục bộ để chạy contract suite qua proxy giả.
+- [x] D3b — `GoogleDrive` cài `DriveChannel` (generateIds, multipart, resumable 308, Range, changes, list `q`, 401 → refresh + 1 retry, session chỉ trên `www.googleapis.com`, tên lạ → `.foreign`). Contract suite chạy qua emulator REST (chỉ trả trường `fields` yêu cầu), cả trang 1 mục; test bắt lỗi `from_str_radix` nhận `+`. Đối chứng 3/3; `task` qua.
 - [ ] D3c — Resumable thích ứng chunk 1–16 MiB + backoff lũy thừa có jitter, trần 64 s.
 - [ ] K3 — Checkpoint Sprint 2: `tools/check.sh checkpoint`, review `security-auditor` cho drive-channel.
 

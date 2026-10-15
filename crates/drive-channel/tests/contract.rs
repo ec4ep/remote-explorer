@@ -236,7 +236,7 @@ async fn contract_resumable_upload<D: DriveChannel>(drive: &D) {
     assert!(matches!(done, UploadProgress::Complete(m) if m.size == 0));
 }
 
-async fn run_contract<D: DriveChannel>(drive: &D) {
+pub async fn run_contract<D: DriveChannel>(drive: &D) {
     contract_ids_are_unique_and_single_use(drive).await;
     contract_metadata_listing_and_ranges(drive).await;
     contract_missing_objects_and_parents(drive).await;

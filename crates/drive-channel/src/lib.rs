@@ -11,7 +11,9 @@ mod publish;
 
 #[cfg(any(test, feature = "fake"))]
 pub use fake::{FakeDrive, Fault, Op};
-pub use google::{OAuthClient, RefreshToken, TOKEN_HOST, TokenSource, classify_error};
+pub use google::{
+    API_HOST, GoogleDrive, OAuthClient, RefreshToken, TOKEN_HOST, TokenSource, classify_error,
+};
 pub use model::{
     AppProperties, ByteRange, Change, ChangeCursor, ChangePage, DriveError, FileId, ListPage,
     MAX_APP_PROPERTIES, MAX_PROPERTY_BYTES, MAX_SMALL_OBJECT, NewObject, ObjectKind, ObjectMeta,
