@@ -17,6 +17,11 @@ pub struct Synced {
     pub name_seq: u64,
     pub parent: Option<EntryId>,
     pub name: Name,
+    /// Content bases from before sync last replaced the file. The runtime sets them with
+    /// [`Synced::replaced`] and clears them 10 minutes later: an editor that kept the old text
+    /// in memory and saves it over the new version then conflicts instead of silently
+    /// overwriting it (ADR-003 §7, in-memory editors).
+    pub held_base: Option<(u64, u64)>,
 }
 
 impl Synced {
@@ -31,6 +36,7 @@ impl Synced {
             name_seq: 0,
             parent: state.parent,
             name: state.name.clone(),
+            held_base: None,
         };
         synced.take_content(state);
         synced.take_name(state);
@@ -43,6 +49,14 @@ impl Synced {
         self.exist_seq = state.ver_exist.seq.get();
         self.live = state.status == Status::Live;
         self.sha256 = state.content.map(|content| content.sha256);
+        self.held_base = None;
+    }
+
+    /// Sync replaced the content with `state`'s: keep the bases from before, for 10 minutes.
+    pub fn replaced(&mut self, state: &EntryState) {
+        let before = (self.content_seq, self.exist_seq);
+        self.take_content(state);
+        self.held_base = Some(before);
     }
 
     /// The name–parent group now matches `state`.

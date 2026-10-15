@@ -8,7 +8,8 @@ use cpfs_index::{
 };
 use cpfs_path_model::Name;
 use cpfs_sync_engine::{
-    ContentStep, Disk, Members, NameStep, Observed, Plan, arbitrate, on_accept, reconcile,
+    AfterReject, ContentStep, Disk, Members, NameStep, Observed, Plan, arbitrate, on_accept,
+    on_reject, reconcile, unseen,
 };
 
 const U: DeviceId = DeviceId::from_bytes([1; 32]);
@@ -415,5 +416,339 @@ fn a_rename_is_proposed_while_new_content_comes_in_and_waits_behind_an_edit() {
     assert_eq!(
         reconcile(Some(&canonical), Some(&synced), &seen("b.txt", 4), false).name,
         NameStep::Wait
+    );
+}
+
+/// A small hub: proposals go through the real `arbitrate`.
+struct Hub(Canonical, u8);
+
+impl Hub {
+    fn propose(&mut self, device: DeviceId, entry: EntryId, op: Op, bases: [u64; 3]) -> Vec<Event> {
+        self.1 += 1;
+        let p = Proposal {
+            id: ProposalId::from_bytes([self.1; 32]),
+            entry,
+            op,
+            base_content: bases[0],
+            base_exist: bases[1],
+            base_name: bases[2],
+        };
+        let applied = self.0.head();
+        let batch = Batch {
+            id: BatchId::from_bytes([self.1; 16]),
+            device,
+            applied_seq: applied,
+            proposals: vec![p],
+        };
+        let time = CivilDateTime::new(2026, 10, 15, 9, 30, 0).unwrap();
+        arbitrate(&mut self.0, &batch, &members(), time).unwrap()
+    }
+    fn create(&mut self, device: DeviceId, entry: EntryId, n: &str, c: u8) -> Vec<Event> {
+        let op = Op::Create {
+            parent: None,
+            name: name(n),
+            kind: EntryKind::File,
+            content: Some(content(c)),
+            unseen: vec![],
+        };
+        self.propose(device, entry, op, [0, 0, 0])
+    }
+}
+fn rejected(events: &[Event]) -> (cpfs_index::RejectCode, Option<EntryId>) {
+    match events {
+        [Event::Reject { code, existing, .. }] => (*code, *existing),
+        other => panic!("expected one reject, got {other:?}"),
+    }
+}
+fn op_proposal(entry: EntryId, op: Op, bases: [u64; 3]) -> Proposal {
+    Proposal {
+        id: ProposalId::from_bytes([0; 32]),
+        entry,
+        op,
+        base_content: bases[0],
+        base_exist: bases[1],
+        base_name: bases[2],
+    }
+}
+
+#[test]
+fn a_losing_edit_is_kept_as_a_local_conflict_copy() {
+    let mut hub = Hub(Canonical::new(), 0);
+    let entry = EntryId::from_bytes([5; 16]);
+    hub.create(U, entry, "a.txt", 1);
+    hub.propose(
+        U,
+        entry,
+        Op::Edit {
+            content: content(2),
+        },
+        [1, 1, 1],
+    );
+    // W edited from seq 1 without seeing U's edit: U outranks W.
+    let synced = Synced::of(&file("a.txt", 1, [1, 1, 1], Status::Live));
+    let edit = Op::Edit {
+        content: content(3),
+    };
+    let (code, _) = rejected(&hub.propose(W, entry, edit.clone(), [1, 1, 1]));
+    assert_eq!(code, cpfs_index::RejectCode::ConflictLost);
+    assert_eq!(
+        on_reject(
+            Some(&synced),
+            &op_proposal(entry, edit, [1, 1, 1]),
+            code,
+            None
+        ),
+        AfterReject::KeepAsConflict
+    );
+    // Layer (b) dropped and the file moved away: the canonical version is placed again.
+    assert_eq!(
+        reconcile(hub.0.entry(&entry), None, &Disk::Absent, false).content,
+        ContentStep::Fetch {
+            content: content(2),
+            expect: None
+        }
+    );
+}
+
+#[test]
+fn a_losing_or_invalid_move_goes_back_to_the_canonical_place() {
+    let mut hub = Hub(Canonical::new(), 0);
+    let entry = EntryId::from_bytes([5; 16]);
+    hub.create(U, entry, "a.txt", 1);
+    let synced = Synced::of(hub.0.entry(&entry).unwrap());
+    hub.propose(
+        U,
+        entry,
+        Op::Move {
+            parent: None,
+            name: name("b.txt"),
+        },
+        [1, 1, 1],
+    );
+    let lost = Op::Move {
+        parent: None,
+        name: name("c.txt"),
+    };
+    let (code, _) = rejected(&hub.propose(W, entry, lost.clone(), [1, 1, 1]));
+    assert_eq!(code, cpfs_index::RejectCode::NameLost);
+    let AfterReject::Synced(next) = on_reject(
+        Some(&synced),
+        &op_proposal(entry, lost, [1, 1, 1]),
+        code,
+        None,
+    ) else {
+        panic!("expected a layer (b) update");
+    };
+    assert_eq!(
+        reconcile(hub.0.entry(&entry), Some(&next), &seen("c.txt", 1), false).name,
+        NameStep::Relocate {
+            parent: None,
+            name: name("b.txt")
+        }
+    );
+
+    // A move into its own subtree leaves the canonical name `seq` unchanged: the place the
+    // hub refused still goes back.
+    let mut hub = Hub(Canonical::new(), 0);
+    let dir = EntryId::from_bytes([6; 16]);
+    let op = Op::Create {
+        parent: None,
+        name: name("d"),
+        kind: EntryKind::Dir,
+        content: None,
+        unseen: vec![],
+    };
+    hub.propose(U, dir, op, [0, 0, 0]);
+    let synced = Synced::of(hub.0.entry(&dir).unwrap());
+    let cycle = Op::Move {
+        parent: Some(dir),
+        name: name("d"),
+    };
+    let (code, _) = rejected(&hub.propose(U, dir, cycle.clone(), [1, 1, 1]));
+    assert_eq!(code, cpfs_index::RejectCode::MoveCycle);
+    let AfterReject::Synced(next) = on_reject(
+        Some(&synced),
+        &op_proposal(dir, cycle, [1, 1, 1]),
+        code,
+        None,
+    ) else {
+        panic!("expected a layer (b) update");
+    };
+    let inside = Disk::Present(Observed {
+        kind: EntryKind::Dir,
+        parent: Some(dir),
+        name: name("d"),
+        sha256: None,
+    });
+    assert_eq!(
+        reconcile(hub.0.entry(&dir), Some(&next), &inside, false).name,
+        NameStep::Relocate {
+            parent: None,
+            name: name("d")
+        }
+    );
+}
+
+#[test]
+fn a_concurrent_same_content_create_joins_the_entry_and_takes_its_spelling() {
+    let mut hub = Hub(Canonical::new(), 0);
+    let theirs = EntryId::from_bytes([1; 16]);
+    let ours = EntryId::from_bytes([2; 16]);
+    let op = Op::Create {
+        parent: None,
+        name: name("A.txt"),
+        kind: EntryKind::File,
+        content: Some(content(4)),
+        unseen: vec![],
+    };
+    // Both created before seeing each other: W's batch was built at applied_seq 0.
+    hub.create(U, theirs, "a.txt", 4);
+    let p = op_proposal(ours, op, [0, 0, 0]);
+    let batch = Batch {
+        id: BatchId::from_bytes([9; 16]),
+        device: W,
+        applied_seq: 0,
+        proposals: vec![p.clone()],
+    };
+    let time = CivilDateTime::new(2026, 10, 15, 9, 30, 0).unwrap();
+    let events = arbitrate(&mut hub.0, &batch, &members(), time).unwrap();
+    let (code, existing) = rejected(&events);
+    assert_eq!(code, cpfs_index::RejectCode::CreateDuplicate);
+    let state = hub.0.entry(&theirs).unwrap().clone();
+    let AfterReject::Join { entry, synced } =
+        on_reject(None, &p, code, existing.map(|id| (id, &state)))
+    else {
+        panic!("expected a join");
+    };
+    assert_eq!(entry, theirs);
+    assert_eq!(
+        reconcile(Some(&state), Some(&synced), &seen("A.txt", 4), false),
+        plan(
+            ContentStep::None,
+            NameStep::Relocate {
+                parent: None,
+                name: name("a.txt")
+            }
+        )
+    );
+}
+
+#[test]
+fn a_losing_delete_places_the_current_version_again() {
+    let mut hub = Hub(Canonical::new(), 0);
+    let entry = EntryId::from_bytes([5; 16]);
+    hub.create(W, entry, "a.txt", 1);
+    hub.propose(
+        U,
+        entry,
+        Op::Edit {
+            content: content(2),
+        },
+        [1, 1, 1],
+    );
+    let (code, _) = rejected(&hub.propose(W, entry, Op::Delete, [1, 1, 1]));
+    assert_eq!(code, cpfs_index::RejectCode::DeleteEditedConcurrently);
+    assert_eq!(
+        on_reject(None, &op_proposal(entry, Op::Delete, [1, 1, 1]), code, None),
+        AfterReject::Refetch
+    );
+    assert_eq!(
+        reconcile(hub.0.entry(&entry), None, &Disk::Absent, false).content,
+        ContentStep::Fetch {
+            content: content(2),
+            expect: None
+        }
+    );
+}
+
+/// ADR-003 §7: W's editor kept version 1 in memory, sync replaced the file with U's version 2,
+/// and the editor saved within 10 minutes. The save is based on version 1, so it conflicts and
+/// U's version 2 is not silently overwritten.
+#[test]
+fn a_save_from_an_editor_holding_the_old_text_conflicts() {
+    let mut hub = Hub(Canonical::new(), 0);
+    let entry = EntryId::from_bytes([5; 16]);
+    hub.create(W, entry, "a.txt", 1);
+    let mut synced = Synced::of(hub.0.entry(&entry).unwrap());
+    hub.propose(
+        U,
+        entry,
+        Op::Edit {
+            content: content(2),
+        },
+        [1, 1, 1],
+    );
+    synced.replaced(hub.0.entry(&entry).unwrap());
+    let step = reconcile(hub.0.entry(&entry), Some(&synced), &seen("a.txt", 3), false);
+    assert_eq!(
+        step.content,
+        ContentStep::ProposeEdit {
+            sha256: sha(3),
+            base_content: 1,
+            base_exist: 1
+        }
+    );
+    let (code, _) = rejected(&hub.propose(
+        W,
+        entry,
+        Op::Edit {
+            content: content(3),
+        },
+        [1, 1, 1],
+    ));
+    assert_eq!(code, cpfs_index::RejectCode::ConflictLost);
+    // After 10 minutes the runtime clears the held base: a save is a follow-up edit again.
+    synced.held_base = None;
+    let step = reconcile(hub.0.entry(&entry), Some(&synced), &seen("a.txt", 3), false);
+    assert_eq!(
+        step.content,
+        ContentStep::ProposeEdit {
+            sha256: sha(3),
+            base_content: 2,
+            base_exist: 1
+        }
+    );
+    // Taking new content (an accept) also ends the hold.
+    synced.replaced(hub.0.entry(&entry).unwrap());
+    synced.take_content(hub.0.entry(&entry).unwrap());
+    assert_eq!(synced.held_base, None);
+}
+
+#[test]
+fn unseen_lists_same_key_entries_missing_from_this_disk() {
+    let mut hub = Hub(Canonical::new(), 0);
+    let missing = EntryId::from_bytes([1; 16]);
+    let here = EntryId::from_bytes([2; 16]);
+    hub.create(U, missing, "a.txt", 1);
+    hub.create(U, here, "b.txt", 1);
+    assert_eq!(
+        unseen(&hub.0, None, &name("A.txt"), |id| id == here),
+        vec![missing]
+    );
+    assert_eq!(unseen(&hub.0, None, &name("A.txt"), |_| true), vec![]);
+    assert_eq!(
+        unseen(&hub.0, None, &name("B.txt"), |id| id == here),
+        vec![]
+    );
+}
+
+#[test]
+fn rejects_without_a_safe_automatic_step_are_held_or_rebuilt() {
+    use cpfs_index::RejectCode::*;
+    let entry = EntryId::from_bytes([5; 16]);
+    let p = op_proposal(entry, Op::Delete, [1, 1, 1]);
+    for code in [EntryExists, CreateParent, PurgeNewerVersion, BatchInvalid] {
+        assert_eq!(on_reject(None, &p, code, None), AfterReject::Hold(code));
+    }
+    for code in [ProposalStale, EntryUnknown, NameLost, CreateDuplicate] {
+        assert_eq!(on_reject(None, &p, code, None), AfterReject::Rebuild);
+    }
+    assert_eq!(
+        on_reject(None, &p, EntryPurged, None),
+        AfterReject::Recreate
+    );
+    assert_eq!(
+        on_reject(None, &p, DeleteNotEmpty, None),
+        AfterReject::Refetch
     );
 }

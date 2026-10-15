@@ -4,8 +4,11 @@
 //! Pure: the runtime runs the steps through `platform-adapters` and `transfer`, and records
 //! layer (b) with [`Synced::take_content`] / [`Synced::take_name`] only after a step succeeded.
 //! The order between entries (parents first, a directory delete last) is the caller's.
-use cpfs_index::{Content, EntryId, EntryKind, EntryState, Op, Proposal, Sha256, Status, Synced};
-use cpfs_path_model::Name;
+use cpfs_index::{
+    Canonical, Content, EntryId, EntryKind, EntryState, Op, Proposal, RejectCode, Sha256, Status,
+    Synced,
+};
+use cpfs_path_model::{Name, NameKey};
 
 /// What the scanner sees now for an entry it already maps (by file identity, ADR-003 §10).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -170,11 +173,16 @@ fn content_step(
             (true, ..) => ContentStep::Wait,
             (false, true, ..) => ContentStep::Adopt,
             // Also a file back where a delete was synced: an edit after the delete (ADR-003 §5.1).
-            (false, false, Some(_), Some(sha256)) => ContentStep::ProposeEdit {
-                sha256,
-                base_content: synced.content_seq,
-                base_exist: synced.exist_seq,
-            },
+            (false, false, Some(_), Some(sha256)) => {
+                let (base_content, base_exist) = synced
+                    .held_base
+                    .unwrap_or((synced.content_seq, synced.exist_seq));
+                ContentStep::ProposeEdit {
+                    sha256,
+                    base_content,
+                    base_exist,
+                }
+            }
             // A directory back after its delete is a new item for the scanner.
             (false, false, Some(_), None) => ContentStep::None,
             (false, false, None, _) => ContentStep::ProposeDelete {
@@ -232,8 +240,15 @@ fn name_step(
             }
         };
     }
+    // Layer (b) can hold, at the canonical `seq`, a place the hub refused or renamed
+    // (`on_accept`, `on_reject`): the canonical place still wins there.
+    let place_differs =
+        |state: &EntryState| (state.parent, &state.name) != (synced.parent, &synced.name);
     match canonical {
-        Some(state) if state.ver_name.seq.get() > synced.name_seq => {
+        Some(state)
+            if state.ver_name.seq.get() > synced.name_seq
+                || state.ver_name.seq.get() == synced.name_seq && place_differs(state) =>
+        {
             if (state.parent, &state.name) == (synced.parent, &synced.name) {
                 NameStep::Adopt
             } else {
@@ -282,4 +297,98 @@ pub fn on_accept(
         }
     }
     next
+}
+
+/// What the device does after the hub rejected its own proposal (ADR-003 §5-§6). Nothing here
+/// destroys data: a losing local version is kept as a conflict copy, and everything else is put
+/// back to the canonical state through reconcile (I2).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AfterReject {
+    /// `conflict.lost`: move the local file to a conflict name (it becomes a new item, sent as a
+    /// `create` with the latest local content), then drop layer (b) so the canonical version is
+    /// placed at the original name (ADR-003 §6).
+    KeepAsConflict,
+    /// Drop layer (b): reconcile places the canonical state again (a delete that lost, a
+    /// directory that still has children).
+    Refetch,
+    /// Layer (b) now records the place the device proposed, so reconcile moves the entry back to
+    /// the canonical place (a move that lost or was invalid).
+    Synced(Synced),
+    /// The local item is the existing entry `entry` (merged directory, same-content file):
+    /// map it there; reconcile renames it to the canonical spelling (ADR-003 §5.2 step 4).
+    Join { entry: EntryId, synced: Synced },
+    /// `entry.purged`: the local content goes out again as a new entry.
+    Recreate,
+    /// `proposal.stale`, `entry.unknown`: rebuild both layers from Drive and a full scan
+    /// (ADR-008 §3).
+    Rebuild,
+    /// Keep the local item and report it to the user; do not resend until the disk changes.
+    Hold(RejectCode),
+}
+
+pub fn on_reject(
+    synced: Option<&Synced>,
+    proposal: &Proposal,
+    code: RejectCode,
+    existing: Option<(EntryId, &EntryState)>,
+) -> AfterReject {
+    match code {
+        RejectCode::ConflictLost => AfterReject::KeepAsConflict,
+        RejectCode::DeleteEditedConcurrently | RejectCode::DeleteNotEmpty => AfterReject::Refetch,
+        RejectCode::NameLost
+        | RejectCode::MoveCycle
+        | RejectCode::MoveParent
+        | RejectCode::MoveDeleted => match (synced, &proposal.op) {
+            (Some(synced), Op::Move { parent, name }) => {
+                let mut next = synced.clone();
+                next.parent = *parent;
+                next.name = name.clone();
+                AfterReject::Synced(next)
+            }
+            _ => AfterReject::Rebuild,
+        },
+        RejectCode::CreateMergedDir | RejectCode::CreateDuplicate => {
+            match (existing, &proposal.op) {
+                (Some((entry, state)), Op::Create { parent, name, .. }) => {
+                    let mut next = Synced::of(state);
+                    next.parent = *parent;
+                    next.name = name.clone();
+                    AfterReject::Join {
+                        entry,
+                        synced: next,
+                    }
+                }
+                _ => AfterReject::Rebuild,
+            }
+        }
+        RejectCode::EntryPurged => AfterReject::Recreate,
+        RejectCode::ProposalStale | RejectCode::EntryUnknown => AfterReject::Rebuild,
+        RejectCode::EntryExists
+        | RejectCode::CreateParent
+        | RejectCode::PurgeNewerVersion
+        | RejectCode::BatchUnknownDevice
+        | RejectCode::BatchInvalid => AfterReject::Hold(code),
+    }
+}
+
+/// Live entries under `parent` whose name has the key of `name` that this device knows from the
+/// canonical state but does not have on disk, so the user could not see them when creating
+/// `name` (ADR-003 §3, fix #4). `on_disk` tells whether layer (b) has the entry live.
+pub fn unseen(
+    canonical: &Canonical,
+    parent: Option<EntryId>,
+    name: &Name,
+    on_disk: impl Fn(EntryId) -> bool,
+) -> Vec<EntryId> {
+    let key = NameKey::of(name);
+    canonical
+        .live_in(parent)
+        .into_iter()
+        .filter(|id| !on_disk(*id))
+        .filter(|id| {
+            canonical
+                .entry(id)
+                .is_some_and(|state| NameKey::of(&state.name) == key)
+        })
+        .collect()
 }
