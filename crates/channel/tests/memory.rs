@@ -26,7 +26,7 @@ fn the_memory_depot_passes_the_contract() {
         depot.handle(device(2)),
         depot.handle(device(3)),
     );
-    block_on(contract::run_all(&root, &a, &b)).unwrap();
+    block_on(contract::run_all(&root, &a, &b, &contract::flat)).unwrap();
 }
 
 #[test]

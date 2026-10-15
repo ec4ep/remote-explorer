@@ -5,8 +5,8 @@ use crate::{
     HttpTransport, MAX_CHUNK, Method, Opened, SessionId,
     proto::{
         Auth, ByteRange, Digest, Entry, HEADER_AUTH, HEADER_HEAD, HEADER_OFFSET, HEADER_SEQ,
-        HEADER_SESSION, HEADER_SHA256, MAX_PAGE, ObjectName, Prefix, Signer, decode_changes,
-        decode_entries, number, signing_string,
+        HEADER_SESSION, HEADER_SHA256, MAX_PAGE, ObjectName, Prefix, Signed, Signer,
+        decode_changes, decode_entries, number,
     },
 };
 use cpfs_core_types::{Classify, Clock};
@@ -48,6 +48,7 @@ fn error_of(response: &HttpResponse) -> ChannelError {
     named.unwrap_or(match response.status {
         401 => ChannelError::Unauthorized,
         403 => ChannelError::Forbidden,
+        408 => ChannelError::Network,
         404 => ChannelError::NotFound,
         409 => ChannelError::Conflict,
         413 => ChannelError::TooLarge,
@@ -128,14 +129,23 @@ impl<T: HttpTransport> DepotClient<T> {
             .unix_ms();
         let nonce = nonce()?;
         let digest = Digest::of(&call.body);
-        let message = signing_string(
-            self.host.as_str(),
-            call.method.as_str(),
-            &call.target,
-            &digest,
+        let header = |name: &str| {
+            call.headers
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or("", |(_, v)| v.as_str())
+        };
+        let message = Signed {
+            host: self.host.as_str(),
+            method: call.method.as_str(),
+            target: &call.target,
+            body: &digest,
+            range: header("range"),
+            sha256: header(HEADER_SHA256),
             ts_ms,
-            &nonce,
-        );
+            nonce: &nonce,
+        }
+        .bytes();
         let auth = Auth {
             device: self.signer.device(),
             ts_ms,
@@ -348,7 +358,7 @@ impl<T: HttpTransport> Channel for DepotClient<T> {
             let consecutive = changes
                 .iter()
                 .enumerate()
-                .all(|(i, c)| c.seq == after + 1 + i as u64 && c.seq <= head);
+                .all(|(i, c)| after.checked_add(1 + i as u64) == Some(c.seq) && c.seq <= head);
             if !consecutive || changes.len() > limit {
                 return Err(ChannelError::Malformed);
             }
@@ -403,6 +413,10 @@ mod tests {
             ChannelError::NotFound
         );
         assert_eq!(error_of(&response(530, None)), ChannelError::Unavailable);
+        assert_eq!(
+            error_of(&response(408, Some("channel.network"))),
+            ChannelError::Network
+        );
         assert_eq!(error_of(&response(502, None)), ChannelError::Unavailable);
         assert_eq!(error_of(&response(500, None)), ChannelError::Server);
         assert_eq!(error_of(&response(418, None)), ChannelError::Malformed);

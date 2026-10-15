@@ -172,21 +172,35 @@ pub trait Signer: Send + Sync {
 }
 
 /// What a request signature covers (CH2): the depot host, method, request target exactly as
-/// sent, body digest, timestamp and nonce, each on its own line.
-pub fn signing_string(
-    host: &str,
-    method: &str,
-    target: &str,
-    body: &Digest,
-    ts_ms: i64,
-    nonce: &[u8; 16],
-) -> Vec<u8> {
-    format!(
-        "cpfs-depot-v1\n{host}\n{method}\n{target}\n{}\n{ts_ms}\n{}",
-        body.hex(),
-        hex(nonce)
-    )
-    .into_bytes()
+/// sent, body digest, the `Range` and `Cpfs-Sha256` headers (empty when absent), timestamp and
+/// nonce, each on its own line. An on-path party can change none of them (H6 review, L2).
+#[derive(Clone, Copy, Debug)]
+pub struct Signed<'a> {
+    pub host: &'a str,
+    pub method: &'a str,
+    pub target: &'a str,
+    pub body: &'a Digest,
+    pub range: &'a str,
+    pub sha256: &'a str,
+    pub ts_ms: i64,
+    pub nonce: &'a [u8; 16],
+}
+
+impl Signed<'_> {
+    pub fn bytes(&self) -> Vec<u8> {
+        format!(
+            "cpfs-depot-v1\n{}\n{}\n{}\n{}\nrange:{}\nsha256:{}\n{}\n{}",
+            self.host,
+            self.method,
+            self.target,
+            self.body.hex(),
+            self.range,
+            self.sha256,
+            self.ts_ms,
+            hex(self.nonce)
+        )
+        .into_bytes()
+    }
 }
 
 /// The `Cpfs-Auth` header.
@@ -263,8 +277,9 @@ impl ByteRange {
             .ok_or(ChannelError::Malformed)?;
         Self::new(number(a)?, number(b)?)
     }
+    /// Bytes covered; saturates at `u64::MAX` for `0-u64::MAX` (never wraps).
     pub fn len(&self) -> u64 {
-        self.end - self.start + 1
+        (self.end - self.start).saturating_add(1)
     }
     pub fn is_empty(&self) -> bool {
         false
@@ -477,66 +492,57 @@ mod tests {
 
     #[test]
     fn the_signing_string_binds_every_field() {
-        let base = signing_string(
-            "depot.example.org",
-            "PUT",
-            "/v1/o/a",
-            &Digest::of(b"x"),
-            5,
-            &[1; 16],
-        );
+        let (x, y) = (Digest::of(b"x"), Digest::of(b"y"));
+        let base = Signed {
+            host: "depot.example.org",
+            method: "PUT",
+            target: "/v1/o/a",
+            body: &x,
+            range: "",
+            sha256: "ab",
+            ts_ms: 5,
+            nonce: &[1; 16],
+        };
         let variants = [
-            signing_string(
-                "depot.example.com",
-                "PUT",
-                "/v1/o/a",
-                &Digest::of(b"x"),
-                5,
-                &[1; 16],
-            ),
-            signing_string(
-                "depot.example.org",
-                "GET",
-                "/v1/o/a",
-                &Digest::of(b"x"),
-                5,
-                &[1; 16],
-            ),
-            signing_string(
-                "depot.example.org",
-                "PUT",
-                "/v1/o/b",
-                &Digest::of(b"x"),
-                5,
-                &[1; 16],
-            ),
-            signing_string(
-                "depot.example.org",
-                "PUT",
-                "/v1/o/a",
-                &Digest::of(b"y"),
-                5,
-                &[1; 16],
-            ),
-            signing_string(
-                "depot.example.org",
-                "PUT",
-                "/v1/o/a",
-                &Digest::of(b"x"),
-                6,
-                &[1; 16],
-            ),
-            signing_string(
-                "depot.example.org",
-                "PUT",
-                "/v1/o/a",
-                &Digest::of(b"x"),
-                5,
-                &[2; 16],
-            ),
+            Signed {
+                host: "depot.example.com",
+                ..base
+            },
+            Signed {
+                method: "GET",
+                ..base
+            },
+            Signed {
+                target: "/v1/o/b",
+                ..base
+            },
+            Signed { body: &y, ..base },
+            Signed {
+                range: "bytes=0-1",
+                ..base
+            },
+            Signed {
+                sha256: "cd",
+                ..base
+            },
+            Signed { ts_ms: 6, ..base },
+            Signed {
+                nonce: &[2; 16],
+                ..base
+            },
         ];
-        assert!(variants.iter().all(|v| *v != base));
-        assert!(base.starts_with(b"cpfs-depot-v1\ndepot.example.org\nPUT\n/v1/o/a\n"));
+        assert!(variants.iter().all(|v| v.bytes() != base.bytes()));
+        assert!(
+            base.bytes()
+                .starts_with(b"cpfs-depot-v1\ndepot.example.org\nPUT\n/v1/o/a\n")
+        );
+        // A header value cannot smuggle a line into another field.
+        let moved = Signed {
+            range: "\nsha256:ab",
+            sha256: "",
+            ..base
+        };
+        assert_ne!(moved.bytes(), base.bytes());
     }
 
     #[test]
@@ -586,6 +592,7 @@ mod tests {
             Ok(ByteRange { start: 0, end: 9 })
         );
         assert_eq!(ByteRange::parse("bytes=5-5").unwrap().len(), 1);
+        assert_eq!(ByteRange::new(0, u64::MAX).unwrap().len(), u64::MAX);
         for bad in [
             "bytes=9-0",
             "bytes=-5",

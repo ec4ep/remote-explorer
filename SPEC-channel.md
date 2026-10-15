@@ -17,7 +17,7 @@ Lịch sử: crate trước là `drive-channel` (client Google Drive, D13). D42 
 
 - `ObjectName`: ASCII `[a-z0-9._-]` theo từng đoạn ngăn bằng `/`, 1–8 đoạn, mỗi đoạn 1–64 byte, tổng ≤ 255 byte; không đoạn rỗng, `.`, `..` hay bắt đầu bằng `.`. Tên do bố cục ADR-004 §4 sinh, đã mờ (ID, số thứ tự), không chứa tên file.
 - `Digest` = SHA-256 của byte đúng như lưu (ciphertext).
-- **Chữ ký request:** header `Cpfs-Auth: v1 device=<DeviceId>, ts=<ms Unix>, nonce=<32 hex>, sig=<128 hex Ed25519>` (hex chữ thường, không cần thêm dependency mã hóa). Client ký qua trait `Signer` (runtime cài trên danh tính thiết bị), nên `channel` không giữ khóa và không phụ thuộc `identity-crypto`. Chuỗi ký: `cpfs-depot-v1\n<host>\n<METHOD>\n<path và query đúng như gửi>\n<hex SHA-256 body>\n<ts>\n<nonce>`. Body rỗng dùng SHA-256 của chuỗi rỗng.
+- **Chữ ký request:** header `Cpfs-Auth: v1 device=<DeviceId>, ts=<ms Unix>, nonce=<32 hex>, sig=<128 hex Ed25519>` (hex chữ thường, không cần thêm dependency mã hóa). Chuỗi ký (`proto::Signed`) gồm host, method, target, SHA-256 body, giá trị header `Range` và `Cpfs-Sha256` (rỗng nếu không có), timestamp, nonce, mỗi thứ một dòng. Client ký qua trait `Signer` (runtime cài trên danh tính thiết bị), nên `channel` không giữ khóa và không phụ thuộc `identity-crypto`. Chuỗi ký: `cpfs-depot-v1\n<host>\n<METHOD>\n<path và query đúng như gửi>\n<hex SHA-256 body>\nrange:<…>\nsha256:<…>\n<ts>\n<nonce>`. Body rỗng dùng SHA-256 của chuỗi rỗng.
 - Danh sách và feed trả **TSV có giới hạn** (mỗi dòng ≤ 512 byte, ≤ 1000 dòng một trang), không cần dependency JSON; parse lỗi → `Malformed`.
 
 ## CH3. Giao thức HTTP của depot
@@ -47,6 +47,18 @@ Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, requ
 - **Lưu trữ (chốt 2026-10-15, D22):** mọi thứ trong **một file SQLite** `depot.db` ở thư mục dữ liệu của depot (WAL, `synchronous=FULL`, `auto_vacuum=INCREMENTAL`, một writer; như ADR-008): object được chia thành khối ≤ 4 MiB trong bảng `chunks`, phiên upload giữ khối của nó cho tới khi commit, commit là một transaction đổi chủ khối. Lý do: depot không phải xóa hay đổi tên file nào, nên không cần lớp path của Windows (chưa có); commit nguyên tử; sao lưu là chép một file. Giới hạn tổng dung lượng bằng cấu hình `max_bytes` (thay cho kiểm dung lượng ổ còn trống, cần API riêng từng nền tảng).
 - Log `info`: phương thức, mã trạng thái, kích thước, thời gian, 8 ký tự đầu của DeviceId; không có tên object đầy đủ, token hay nội dung.
 
+## CH5. Sau review bảo mật H6 (2026-10-15)
+
+`security-auditor`: 0 Critical, 2 High, 6 Medium, khoảng 11 Low; đã sửa tất cả trừ M6 (ghi dưới), mỗi bản sửa có test và ca đối chứng.
+- **Kiểm header trước khi đọc body:** chữ ký đủ dạng, trong cửa sổ thời gian, của thiết bị đang là thành viên; không đạt → `401` ngay, depot không đọc hay băm byte nào. `Content-Length` vượt giới hạn route → `413` trước khi đọc. Hạn đọc body `30 s + size / 256 KiB/s`; tối đa 64 kết nối, 64 MiB body trong bộ nhớ cùng lúc; băm ngoài luồng async.
+- **Vùng tên theo người ghi:** `dev/<DeviceId>/…` chỉ thiết bị đó; `hub/…` và `trust/…` chỉ gốc tin cậy; `join/<invite>/ticket` mọi thành viên; mọi tên khác `403`. Bố cục ADR-004 §4 phải đặt object vào các vùng này.
+- **Vé join:** hạn ≤ 7 ngày, ≤ 8 vé mỗi thành viên, chỉ có hiệu lực khi người tạo vé còn là thành viên; hạn mức riêng cho mỗi vé (5 lần) và chung cho mọi lần join.
+- **Quota tính cả metadata:** mỗi object 1 KiB, mỗi tombstone 256 B, mỗi mục feed và mỗi dòng khối 128 B. Chunk không phải chunk cuối phải ≥ 256 KiB.
+- **Đọc theo Range** chỉ quét các dòng khối giao với khoảng đọc; độ dài khoảng không tràn số; bản release bật `overflow-checks`.
+- **Commit** dùng hash chạy theo từng phiên, không đọc lại object dưới khóa (sau khi khởi động lại mới phải băm lại một lần).
+- **Khác:** chữ ký đúng mới trừ hạn mức rồi mới ghi nonce; hạn mức chung toàn depot; nonce quên theo mốc giờ lớn nhất từng thấy (đồng hồ lùi không mở lại cửa sổ); gửi lại y hệt (trust list, join) → `200`; request quá giờ → `408` (client coi là lỗi mạng, thử lại); phiên của thiết bị bị thu hồi bị xóa cùng byte; bảo trì mỗi 10 phút; `trust/` không xóa được kể cả trong store; `LocalDepot` chỉ còn cho test; `#` trong giá trị cấu hình được giữ; mỗi request một dòng log (route, status, cỡ, thời gian, 8 ký tự DeviceId, không có tên object).
+- **Hạn chế đã biết (M6):** phản hồi của depot chưa được ký, nên bên kết thúc TLS (Cloudflare) có thể trả lời giả. Cho tới H7: `Created`, `seq`, `creator` và trang `list`/`changes` chỉ là gợi ý; tầng trên xác minh object bằng chữ ký envelope (ADR-005) và đọc lại trước khi bỏ bản cục bộ.
+
 ## Kiểm
 
 - Contract suite generic trên trait kênh: chạy trên depot trong bộ nhớ, trên depot thật qua HTTP loopback, và trên depot qua proxy CONNECT + TLS cục bộ (CA test sinh lúc chạy).
@@ -63,4 +75,5 @@ Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, requ
 | H3 — Lưu trữ depot (xong) | Khối trong SQLite; crash giữa commit không để object dở; feed bền | crates/depot/src/store.rs |
 | H4 — Server depot + xác thực (xong) | Mọi ca bảo mật ở "Kiểm"; chỉ nghe loopback | crates/depot/src/{server,auth}.rs |
 | H5 — Client HTTP (xong) | Contract suite qua trên depot thật, qua loopback và qua proxy + TLS cục bộ | src/client.rs, tests/client.rs |
-| H6 — Review và thử thật | `security-auditor` không còn Critical/High; quick tunnel đọc được từ máy công ty | — |
+| H6 — Review và thử thật | `security-auditor` không còn Critical/High (xong: 2 High + 6 Medium + Low đã sửa, trừ M6); quick tunnel đọc được từ máy công ty | — |
+| H7 — Phản hồi có chữ ký | Depot ký phản hồi bằng khóa riêng được ghim trên thiết bị (phủ nonce của request, status, header `cpfs-*`, digest body); client từ chối phản hồi không ký hay ký sai | depot: src/server.rs; channel: src/client.rs |

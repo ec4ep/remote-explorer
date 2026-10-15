@@ -1,11 +1,13 @@
-//! Who may talk to the depot (ADR-009 §2, SPEC-channel CH4): every request is signed by a member
-//! of the current trust list (or the pinned root), within the clock window, with a fresh nonce,
-//! under a per-device rate limit. Trust lists are themselves objects of the depot, accepted only
-//! from the root and only as the next valid list.
+//! Who may talk to the depot, and where they may write (ADR-009 §2, SPEC-channel CH4).
+//! - Every request is signed by the pinned root or an active member of the current trust list,
+//!   within the clock window, with a fresh nonce, under per-device and depot-wide budgets.
+//! - A cheap check on the headers alone runs before any body byte is read (H6 review, H1).
+//! - Each writer owns a namespace: `dev/<device>/…` for that device, `hub/…` and `trust/…` for
+//!   the root; members post join tickets under `join/<invite>/ticket` (H6 review, M4).
 use crate::store::Store;
 use cpfs_channel::{
     ChannelError,
-    proto::{Auth, CLOCK_WINDOW, Digest, ObjectName, Prefix, signing_string},
+    proto::{Auth, CLOCK_WINDOW, Digest, ObjectName, Prefix, Signed},
 };
 use cpfs_core_types::{Clock, DeviceId, MonoTime};
 use cpfs_identity_crypto::{MemberStatus, PublicIdentity, TrustState};
@@ -19,10 +21,19 @@ use std::{
 pub const TRUST_PREFIX: &str = "trust/";
 /// Join tickets and requests, `join/<invite>/ticket` and `join/<invite>/request`.
 pub const JOIN_PREFIX: &str = "join/";
+/// Objects of one device, `dev/<DeviceId>/…`.
+pub const DEVICE_PREFIX: &str = "dev/";
+/// Objects of the hub (the trust root), `hub/…`.
+pub const HUB_PREFIX: &str = "hub/";
 /// A ticket is SHA-256 of the join token followed by the expiry, Unix ms big-endian.
 pub const TICKET_LEN: usize = 40;
+/// A ticket expires within this (H6 review, M2).
+pub const MAX_TICKET_LIFETIME: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Outstanding tickets one member may hold.
+pub const MAX_TICKETS_PER_MEMBER: u64 = 8;
 
-/// Request budget per device: a steady rate and a burst (SPEC-channel CH4).
+/// Request budget: a steady rate and a burst, per device; the depot-wide budget is four times
+/// that (SPEC-channel CH4).
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub per_second: f64,
@@ -37,6 +48,9 @@ impl Default for Limits {
         }
     }
 }
+
+/// Bucket keys that are not devices: the whole depot, and unauthenticated join attempts.
+const ALL: DeviceId = DeviceId::from_bytes([0xff; 32]);
 
 struct Bucket {
     tokens: f64,
@@ -55,8 +69,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn window_ms() -> i64 {
-    i64::try_from(CLOCK_WINDOW.as_millis()).unwrap_or(i64::MAX)
+fn window_ms() -> u64 {
+    u64::try_from(CLOCK_WINDOW.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// What the request headers carry, checked before the body is read.
+pub struct Claim {
+    auth: Auth,
+    key: PublicIdentity,
+}
+
+/// The request as signed: everything but the body digest, known before the body arrives.
+pub struct Request<'a> {
+    pub method: &'a str,
+    pub target: &'a str,
+    pub range: &'a str,
+    pub sha256: &'a str,
 }
 
 impl Gate {
@@ -76,7 +104,7 @@ impl Gate {
         self.root.device_id()
     }
 
-    /// Re-applies the stored trust lists in order at start-up.
+    /// Re-applies the stored trust lists in list order at start-up.
     pub fn load(&self, store: &Store) -> Result<(), ChannelError> {
         let prefix = Prefix::parse(TRUST_PREFIX)?;
         let mut lists = Vec::new();
@@ -111,52 +139,91 @@ impl Gate {
             .map(|m| m.public.clone())
     }
 
-    /// The signed device, or `Unauthorized` for anything wrong: no reason is given, so the answer
-    /// does not tell an outsider which devices exist.
+    /// The root, or an active member of the current trust list.
+    pub fn is_active(&self, device: DeviceId) -> bool {
+        self.key(device).is_some()
+    }
+
+    /// Members the current list marks revoked.
+    pub fn revoked(&self) -> Vec<DeviceId> {
+        lock(&self.trust)
+            .members()
+            .iter()
+            .filter(|m| m.status == MemberStatus::Revoked)
+            .map(|m| m.public.device_id())
+            .collect()
+    }
+
+    /// From the headers alone: a well-formed claim, inside the clock window, by a known device.
+    /// Outsiders are refused here, before the depot reads or hashes any body byte.
+    pub fn claim(&self, header: Option<&str>, now_ms: i64) -> Result<Claim, ChannelError> {
+        let auth = header
+            .and_then(|h| Auth::parse(h).ok())
+            .ok_or(ChannelError::Unauthorized)?;
+        if now_ms.abs_diff(auth.ts_ms) > window_ms() {
+            return Err(ChannelError::Unauthorized);
+        }
+        let key = self.key(auth.device).ok_or(ChannelError::Unauthorized)?;
+        Ok(Claim { auth, key })
+    }
+
+    /// Completes a claim once the body digest is known: signature, budgets, then the nonce, so a
+    /// request over budget or with a bad signature never costs a durable write.
+    pub fn verify(
+        &self,
+        store: &Store,
+        clock: &dyn Clock,
+        claim: &Claim,
+        request: &Request<'_>,
+        body: &Digest,
+    ) -> Result<DeviceId, ChannelError> {
+        let Claim { auth, key } = claim;
+        let message = Signed {
+            host: &self.host,
+            method: request.method,
+            target: request.target,
+            body,
+            range: request.range,
+            sha256: request.sha256,
+            ts_ms: auth.ts_ms,
+            nonce: &auth.nonce,
+        }
+        .bytes();
+        key.verify(&message, &auth.sig)
+            .map_err(|_| ChannelError::Unauthorized)?;
+        let now = clock.mono();
+        self.admit(auth.device, now, 1.0)?;
+        self.admit(ALL, now, 4.0)?;
+        if !store.remember_nonce(auth.device, &auth.nonce, auth.ts_ms, window_ms())? {
+            return Err(ChannelError::Unauthorized);
+        }
+        Ok(auth.device)
+    }
+
+    /// Both steps at once (tests and the in-process path).
     pub fn authenticate(
         &self,
         store: &Store,
         clock: &dyn Clock,
-        method: &str,
-        target: &str,
+        request: &Request<'_>,
         body: &Digest,
         header: Option<&str>,
     ) -> Result<DeviceId, ChannelError> {
-        let auth = header
-            .and_then(|h| Auth::parse(h).ok())
-            .ok_or(ChannelError::Unauthorized)?;
         let now = clock.wall().map_err(|_| ChannelError::Server)?.unix_ms();
-        if now.abs_diff(auth.ts_ms) > CLOCK_WINDOW.as_millis() as u64 {
-            return Err(ChannelError::Unauthorized);
-        }
-        let key = self.key(auth.device).ok_or(ChannelError::Unauthorized)?;
-        let message = signing_string(&self.host, method, target, body, auth.ts_ms, &auth.nonce);
-        key.verify(&message, &auth.sig)
-            .map_err(|_| ChannelError::Unauthorized)?;
-        // The nonce is recorded only for a valid signature, so outsiders cannot fill the table.
-        let fresh = store.remember_nonce(
-            auth.device,
-            &auth.nonce,
-            auth.ts_ms,
-            now.saturating_sub(2 * window_ms()),
-        )?;
-        if !fresh {
-            return Err(ChannelError::Unauthorized);
-        }
-        self.admit(auth.device, clock.mono())?;
-        Ok(auth.device)
+        let claim = self.claim(header, now)?;
+        self.verify(store, clock, &claim, request, body)
     }
 
-    /// Token bucket per device; `RateLimited` when empty.
-    pub fn admit(&self, device: DeviceId, now: MonoTime) -> Result<(), ChannelError> {
+    /// Token bucket for `key`, `scale` times the configured budget.
+    pub fn admit(&self, key: DeviceId, now: MonoTime, scale: f64) -> Result<(), ChannelError> {
+        let (rate, burst) = (self.limits.per_second * scale, self.limits.burst * scale);
         let mut buckets = lock(&self.buckets);
-        let bucket = buckets.entry(device).or_insert(Bucket {
-            tokens: self.limits.burst,
+        let bucket = buckets.entry(key).or_insert(Bucket {
+            tokens: burst,
             at: now,
         });
         let elapsed = now.since(bucket.at).unwrap_or(Duration::ZERO);
-        bucket.tokens =
-            (bucket.tokens + elapsed.as_secs_f64() * self.limits.per_second).min(self.limits.burst);
+        bucket.tokens = (bucket.tokens + elapsed.as_secs_f64() * rate).min(burst);
         bucket.at = now;
         if bucket.tokens < 1.0 {
             return Err(ChannelError::RateLimited);
@@ -165,18 +232,35 @@ impl Gate {
         Ok(())
     }
 
-    /// Writes under `trust/` and `join/` follow their own rules before they reach the store.
+    /// Whether `device` may write `name` at all (creates and uploads).
+    fn may_write(&self, device: DeviceId, name: &ObjectName) -> Result<(), ChannelError> {
+        let text = name.as_str();
+        let root = device == self.root.device_id();
+        let allowed = if let Some(rest) = text.strip_prefix(DEVICE_PREFIX) {
+            rest.split('/').next() == Some(device.to_string().as_str())
+        } else {
+            (root && (text.starts_with(HUB_PREFIX) || text.starts_with(TRUST_PREFIX)))
+                || text.starts_with(JOIN_PREFIX)
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(ChannelError::Forbidden)
+        }
+    }
+
+    /// Rules a create must pass before it reaches the store: the writer's namespace, the next
+    /// valid trust list, the ticket shape and lifetime.
     pub fn check_create(
         &self,
         device: DeviceId,
         name: &ObjectName,
         bytes: &[u8],
+        now_ms: i64,
     ) -> Result<(), ChannelError> {
+        self.may_write(device, name)?;
         let text = name.as_str();
         if text.starts_with(TRUST_PREFIX) {
-            if device != self.root.device_id() {
-                return Err(ChannelError::Forbidden);
-            }
             let n = trust_number(name).ok_or(ChannelError::BadRequest)?;
             let mut next = lock(&self.trust).clone();
             if next.version().checked_add(1) != Some(n) {
@@ -184,9 +268,14 @@ impl Gate {
             }
             next.apply(bytes).map_err(|_| ChannelError::BadRequest)?;
         } else if text.starts_with(JOIN_PREFIX) {
-            // Members publish tickets; requests arrive only through the join endpoint.
             let parts: Vec<&str> = text.split('/').collect();
-            if parts.len() != 3 || parts[2] != "ticket" || bytes.len() != TICKET_LEN {
+            let (_, expiry) = parse_ticket(bytes).ok_or(ChannelError::BadRequest)?;
+            let longest = i64::try_from(MAX_TICKET_LIFETIME.as_millis()).unwrap_or(i64::MAX);
+            if parts.len() != 3
+                || parts[2] != "ticket"
+                || expiry <= now_ms
+                || expiry > now_ms.saturating_add(longest)
+            {
                 return Err(ChannelError::BadRequest);
             }
         }
@@ -201,13 +290,13 @@ impl Gate {
             .map_err(|_| ChannelError::Server)
     }
 
-    /// Upload sessions never write under the guarded prefixes.
-    pub fn check_upload(&self, name: &ObjectName) -> Result<(), ChannelError> {
+    /// Upload sessions write only into the writer's own namespace, never `trust/` or `join/`.
+    pub fn check_upload(&self, device: DeviceId, name: &ObjectName) -> Result<(), ChannelError> {
         let text = name.as_str();
         if text.starts_with(TRUST_PREFIX) || text.starts_with(JOIN_PREFIX) {
             return Err(ChannelError::Forbidden);
         }
-        Ok(())
+        self.may_write(device, name)
     }
 }
 

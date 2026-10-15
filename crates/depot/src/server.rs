@@ -1,11 +1,14 @@
 //! HTTP/1.1 front of the depot (SPEC-channel CH3). It listens on loopback only; `cloudflared`
-//! connects to it. Every route but `/v1/health` and `/v1/join/…` needs a signed request.
+//! connects to it. Every route but `/v1/health` and `/v1/join/…` needs a signed request, and the
+//! signer is checked from the headers before any body byte is read (H6 review, H1).
 use crate::{
-    gate::{Gate, JOIN_PREFIX, TRUST_PREFIX, parse_ticket},
+    gate::{
+        Gate, JOIN_PREFIX, MAX_TICKETS_PER_MEMBER, Request as Signed, TRUST_PREFIX, parse_ticket,
+    },
     store::Store,
 };
 use cpfs_channel::{
-    ChannelError, MAX_CHUNK, Opened, SessionId,
+    ChannelError, Created, MAX_CHUNK, Opened, SessionId,
     proto::{
         ByteRange, Digest, HEADER_AUTH, HEADER_HEAD, HEADER_JOIN_TOKEN, HEADER_OFFSET, HEADER_SEQ,
         HEADER_SESSION, HEADER_SHA256, MAX_JOIN_REQUEST, MAX_PAGE, MAX_SMALL_OBJECT, ObjectName,
@@ -17,25 +20,55 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Response, StatusCode,
     body::{Bytes, Incoming},
-    header::{HeaderName, HeaderValue},
+    header::{CONTENT_LENGTH, HeaderName, HeaderValue},
     server::conn::http1,
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, sync::watch, time::timeout};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+    time::{interval, timeout},
+};
 
-/// A request must arrive within this, header and body (slow senders are cut).
+/// Headers must arrive within this; a slow sender is cut.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+/// A body gets this plus its declared size at the floor rate of the client (SPEC-channel CH1).
+const BODY_BASE: Duration = Duration::from_secs(30);
+const FLOOR_RATE: u64 = 256 * 1024;
+/// Work after the body: a store call, a reply.
+const WORK_TIMEOUT: Duration = Duration::from_secs(120);
 const CHUNK_LIMIT: usize = MAX_CHUNK as usize;
-/// Join requests of unknown devices share one rate bucket.
+/// Connections served at once; more are closed at accept.
+pub const MAX_CONNECTIONS: usize = 64;
+/// Body bytes held in memory at once, across all requests.
+pub const MAX_INFLIGHT_BYTES: usize = 64 * 1024 * 1024;
+/// Upkeep (stale sessions, free pages) runs this often.
+const MAINTENANCE: Duration = Duration::from_secs(600);
+/// Unauthenticated join attempts share one bucket; each invite also has its own small one.
 const JOIN_BUCKET: DeviceId = DeviceId::from_bytes([0; 32]);
+/// A twentieth of the device budget: a burst of five attempts per invite (wrong token, retries).
+const PER_INVITE: f64 = 0.05;
+
+/// One finished request, for the log: no names, no paths beyond the route, no content.
+pub struct LogLine<'a> {
+    pub route: &'static str,
+    pub status: u16,
+    pub bytes_in: usize,
+    pub bytes_out: usize,
+    pub millis: u128,
+    pub device: Option<DeviceId>,
+    pub code: Option<&'a str>,
+}
+
+pub type Logger = dyn Fn(&LogLine<'_>) + Send + Sync;
 
 pub struct Depot {
     pub store: Arc<Store>,
     pub gate: Gate,
     pub clock: Arc<dyn Clock>,
+    pub log: Option<Box<Logger>>,
 }
 
 enum Route {
@@ -50,6 +83,32 @@ enum Route {
     Commit(SessionId),
     List,
     Changes,
+}
+
+impl Route {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Health => "health",
+            Self::Join(_) => "join",
+            Self::Create(_) => "create",
+            Self::Get(_) => "get",
+            Self::Delete(_) => "delete",
+            Self::Open => "open",
+            Self::Put(_) => "put",
+            Self::Offset(_) => "offset",
+            Self::Commit(_) => "commit",
+            Self::List => "list",
+            Self::Changes => "changes",
+        }
+    }
+    fn body_limit(&self) -> usize {
+        match self {
+            Self::Create(_) => MAX_SMALL_OBJECT,
+            Self::Put(_) => CHUNK_LIMIT,
+            Self::Join(_) => MAX_JOIN_REQUEST,
+            _ => 0,
+        }
+    }
 }
 
 fn route(method: &hyper::Method, path: &str) -> Result<Route, ChannelError> {
@@ -82,15 +141,6 @@ fn route(method: &hyper::Method, path: &str) -> Result<Route, ChannelError> {
     })
 }
 
-fn body_limit(route: &Route) -> usize {
-    match route {
-        Route::Create(_) => MAX_SMALL_OBJECT,
-        Route::Put(_) => CHUNK_LIMIT,
-        Route::Join(_) => MAX_JOIN_REQUEST,
-        _ => 0,
-    }
-}
-
 /// Strict query: known keys only, each at most once, no escapes (names never need any).
 fn query<'a>(text: &'a str, allowed: &[&str]) -> Result<HashMap<&'a str, &'a str>, ChannelError> {
     let mut out = HashMap::new();
@@ -117,6 +167,8 @@ fn status(error: ChannelError) -> StatusCode {
         ChannelError::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
         ChannelError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         ChannelError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        // A slow or stalled request: the client may retry (H6 review, L4).
+        ChannelError::Network => StatusCode::REQUEST_TIMEOUT,
         ChannelError::BadRequest | ChannelError::Malformed | ChannelError::Limit => {
             StatusCode::BAD_REQUEST
         }
@@ -149,6 +201,14 @@ impl Reply {
     fn error(error: ChannelError) -> Self {
         Self::new(status(error)).header("cpfs-error", error.code())
     }
+    fn created(created: Created) -> Self {
+        Self::new(if created.fresh {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        })
+        .header(HEADER_SEQ, created.seq)
+    }
     fn into_response(self) -> Response<Full<Bytes>> {
         let mut response = Response::new(Full::new(Bytes::from(self.body)));
         *response.status_mut() = self.status;
@@ -163,7 +223,7 @@ impl Reply {
     }
 }
 
-/// Store calls block on SQLite: they run off the async threads.
+/// Store calls (and hashing) block: they run off the async thread.
 async fn blocking<T: Send + 'static>(
     depot: &Arc<Depot>,
     f: impl FnOnce(&Depot) -> Result<T, ChannelError> + Send + 'static,
@@ -181,16 +241,68 @@ fn header(req: &Request<Incoming>, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn handle(depot: Arc<Depot>, req: Request<Incoming>) -> Response<Full<Bytes>> {
-    match timeout(REQUEST_TIMEOUT, respond(&depot, req)).await {
-        Ok(Ok(reply)) => reply,
-        Ok(Err(error)) => Reply::error(error),
-        Err(_) => Reply::error(ChannelError::BadRequest),
-    }
-    .into_response()
+/// What the log keeps of a request.
+struct Outcome {
+    route: &'static str,
+    device: Option<DeviceId>,
+    bytes_in: usize,
 }
 
-async fn respond(depot: &Arc<Depot>, req: Request<Incoming>) -> Result<Reply, ChannelError> {
+/// One request's parts once its body is in.
+struct Parts {
+    method: String,
+    target: String,
+    query: String,
+    sha: Option<String>,
+    range: Option<String>,
+    body: Bytes,
+    now: i64,
+}
+
+async fn handle(
+    depot: Arc<Depot>,
+    inflight: Arc<Semaphore>,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    let started = depot.clock.mono();
+    let mut outcome = Outcome {
+        route: "unknown",
+        device: None,
+        bytes_in: 0,
+    };
+    let reply = match respond(&depot, &inflight, req, &mut outcome).await {
+        Ok(reply) => reply,
+        Err(error) => Reply::error(error),
+    };
+    if let Some(log) = &depot.log {
+        let code = reply
+            .headers
+            .iter()
+            .find(|(n, _)| *n == "cpfs-error")
+            .map(|(_, v)| v.as_str());
+        log(&LogLine {
+            route: outcome.route,
+            status: reply.status.as_u16(),
+            bytes_in: outcome.bytes_in,
+            bytes_out: reply.body.len(),
+            millis: depot
+                .clock
+                .mono()
+                .since(started)
+                .map_or(0, |d| d.as_millis()),
+            device: outcome.device,
+            code,
+        });
+    }
+    reply.into_response()
+}
+
+async fn respond(
+    depot: &Arc<Depot>,
+    inflight: &Arc<Semaphore>,
+    req: Request<Incoming>,
+    outcome: &mut Outcome,
+) -> Result<Reply, ChannelError> {
     let method = req.method().clone();
     let target = req
         .uri()
@@ -199,75 +311,147 @@ async fn respond(depot: &Arc<Depot>, req: Request<Incoming>) -> Result<Reply, Ch
         .ok_or(ChannelError::BadRequest)?;
     let (path, query_text) = target.split_once('?').unwrap_or((&target, ""));
     let route = route(&method, path)?;
+    outcome.route = route.label();
     let auth = header(&req, HEADER_AUTH);
-    let sha = header(&req, HEADER_SHA256);
-    let range = header(&req, "range");
     let join_token = header(&req, HEADER_JOIN_TOKEN);
-    let limit = body_limit(&route);
-    let body = match Limited::new(req.into_body(), limit).collect().await {
-        Ok(collected) => collected.to_bytes().to_vec(),
-        Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-            return Err(ChannelError::TooLarge);
-        }
-        Err(_) => return Err(ChannelError::BadRequest),
-    };
-    let digest = Digest::of(&body);
-    let route = match route {
-        Route::Health => return Ok(Reply::new(StatusCode::OK).body(b"cpfs-depot v1\n".to_vec())),
-        Route::Join(invite) => return join(depot, &invite, join_token, body).await,
-        other => other,
-    };
-    let device = {
-        let (method, target, auth) = (method.as_str().to_owned(), target.clone(), auth);
-        blocking(depot, move |d| {
-            d.gate.authenticate(
-                &d.store,
-                d.clock.as_ref(),
-                &method,
-                &target,
-                &digest,
-                auth.as_deref(),
-            )
-        })
-        .await?
-    };
     let now = depot
         .clock
         .wall()
         .map_err(|_| ChannelError::Server)?
         .unix_ms();
-    let expect = |sha: Option<String>| -> Result<Digest, ChannelError> {
-        Digest::parse_hex(sha.as_deref().ok_or(ChannelError::BadRequest)?)
-            .map_err(|_| ChannelError::BadRequest)
+    // Outsiders stop here: no body byte is read or hashed for them (H6 review, H1).
+    let claim = match route {
+        Route::Health | Route::Join(_) => None,
+        _ => Some(depot.gate.claim(auth.as_deref(), now)?),
     };
+    let limit = route.body_limit();
+    let declared = header(&req, CONTENT_LENGTH.as_str())
+        .map(|v| number(&v))
+        .transpose()
+        .map_err(|_| ChannelError::BadRequest)?;
+    if declared.is_some_and(|n| n > limit as u64) {
+        return Err(ChannelError::TooLarge);
+    }
+    let expected = declared.map_or(limit, |n| usize::try_from(n).unwrap_or(limit));
+    let permits = u32::try_from(expected.max(1)).map_err(|_| ChannelError::TooLarge)?;
+    let _held = inflight
+        .clone()
+        .acquire_many_owned(permits)
+        .await
+        .map_err(|_| ChannelError::Server)?;
+    let mut parts = Parts {
+        method: method.as_str().to_owned(),
+        target: target.clone(),
+        query: query_text.to_owned(),
+        sha: header(&req, HEADER_SHA256),
+        range: header(&req, "range"),
+        body: Bytes::new(),
+        now,
+    };
+    let deadline = BODY_BASE + Duration::from_secs(expected as u64 / FLOOR_RATE);
+    parts.body = match timeout(deadline, Limited::new(req.into_body(), limit).collect()).await {
+        Err(_) => return Err(ChannelError::Network),
+        Ok(Err(e)) if e.is::<http_body_util::LengthLimitError>() => {
+            return Err(ChannelError::TooLarge);
+        }
+        Ok(Err(_)) => return Err(ChannelError::BadRequest),
+        Ok(Ok(collected)) => collected.to_bytes(),
+    };
+    outcome.bytes_in = parts.body.len();
+    let work = async {
+        match (route, claim) {
+            (Route::Health, _) => Ok(Reply::new(StatusCode::OK).body(b"cpfs-depot v1\n".to_vec())),
+            (Route::Join(invite), _) => join(depot, &invite, join_token, parts).await,
+            (other, Some(claim)) => {
+                let (m, t, b) = (
+                    parts.method.clone(),
+                    parts.target.clone(),
+                    parts.body.clone(),
+                );
+                let (r, s) = (
+                    parts.range.clone().unwrap_or_default(),
+                    parts.sha.clone().unwrap_or_default(),
+                );
+                let device = blocking(depot, move |d| {
+                    let request = Signed {
+                        method: &m,
+                        target: &t,
+                        range: &r,
+                        sha256: &s,
+                    };
+                    d.gate.verify(
+                        &d.store,
+                        d.clock.as_ref(),
+                        &claim,
+                        &request,
+                        &Digest::of(&b),
+                    )
+                })
+                .await?;
+                outcome.device = Some(device);
+                signed(depot, other, device, parts).await
+            }
+            (_, None) => Err(ChannelError::Unauthorized),
+        }
+    };
+    timeout(WORK_TIMEOUT, work)
+        .await
+        .map_err(|_| ChannelError::Network)?
+}
+
+fn expect(sha: Option<&str>) -> Result<Digest, ChannelError> {
+    Digest::parse_hex(sha.ok_or(ChannelError::BadRequest)?).map_err(|_| ChannelError::BadRequest)
+}
+
+async fn signed(
+    depot: &Arc<Depot>,
+    route: Route,
+    device: DeviceId,
+    parts: Parts,
+) -> Result<Reply, ChannelError> {
+    let Parts {
+        query: query_text,
+        sha,
+        range,
+        body,
+        now,
+        ..
+    } = parts;
     match route {
         Route::Create(name) => {
-            if expect(sha)? != digest {
-                return Err(ChannelError::BadRequest);
-            }
-            depot.gate.check_create(device, &name, &body)?;
-            let trust = name.as_str().starts_with(TRUST_PREFIX);
-            let created = blocking(depot, {
-                let (name, body) = (name.clone(), body.clone());
-                move |d| d.store.create(device, &name, &body)
+            let digest = expect(sha.as_deref())?;
+            blocking(depot, move |d| {
+                if Digest::of(&body) != digest {
+                    return Err(ChannelError::BadRequest);
+                }
+                // An identical retry is answered as such, before any rule (H6 review, L3).
+                if let Some(entry) = d.store.entry(&name)?
+                    && entry.digest == digest
+                {
+                    return Ok(Reply::new(StatusCode::OK).header(HEADER_SEQ, entry.seq));
+                }
+                d.gate.check_create(device, &name, &body, now)?;
+                let text = name.as_str();
+                if text.starts_with(JOIN_PREFIX)
+                    && d.store.tickets_of(device)? >= MAX_TICKETS_PER_MEMBER
+                {
+                    return Err(ChannelError::Limit);
+                }
+                let created = d.store.create(device, &name, &body)?;
+                if text.starts_with(TRUST_PREFIX) {
+                    d.gate.accept_trust_list(&body)?;
+                    d.store.drop_sessions_of(&d.gate.revoked())?;
+                }
+                Ok(Reply::created(created))
             })
-            .await?;
-            if trust {
-                depot.gate.accept_trust_list(&body)?;
-            }
-            Ok(Reply::new(if created.fresh {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            })
-            .header(HEADER_SEQ, created.seq))
+            .await
         }
         Route::Open => {
-            let q = query(query_text, &["name", "size", "sha256"])?;
+            let q = query(&query_text, &["name", "size", "sha256"])?;
             let name = ObjectName::parse(q.get("name").ok_or(ChannelError::BadRequest)?)?;
             let size = number(q.get("size").ok_or(ChannelError::BadRequest)?)?;
             let want = Digest::parse_hex(q.get("sha256").ok_or(ChannelError::BadRequest)?)?;
-            depot.gate.check_upload(&name)?;
+            depot.gate.check_upload(device, &name)?;
             match blocking(depot, move |d| {
                 d.store.open_upload(device, &name, size, want, now)
             })
@@ -280,7 +464,7 @@ async fn respond(depot: &Arc<Depot>, req: Request<Incoming>) -> Result<Reply, Ch
             }
         }
         Route::Put(id) => {
-            let q = query(query_text, &["offset"])?;
+            let q = query(&query_text, &["offset"])?;
             let offset = number(q.get("offset").ok_or(ChannelError::BadRequest)?)?;
             let at = blocking(depot, move |d| {
                 d.store.put_chunk(device, id, offset, &body, now)
@@ -294,18 +478,20 @@ async fn respond(depot: &Arc<Depot>, req: Request<Incoming>) -> Result<Reply, Ch
         }
         Route::Commit(id) => {
             let c = blocking(depot, move |d| d.store.commit_upload(device, id)).await?;
-            Ok(Reply::new(if c.fresh {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            })
-            .header(HEADER_SEQ, c.seq))
+            Ok(Reply::created(c))
         }
         Route::Get(name) => {
             let range = range.map(|r| ByteRange::parse(&r)).transpose()?;
             let fetched = blocking(depot, move |d| {
                 let size = d.store.entry(&name)?.ok_or(ChannelError::NotFound)?.size;
-                let wanted = range.map_or(size, |r| r.len().min(size.saturating_sub(r.start)));
+                let wanted = match range {
+                    None => size,
+                    Some(r) => r
+                        .end
+                        .min(size.saturating_sub(1))
+                        .saturating_sub(r.start)
+                        .saturating_add(1),
+                };
                 if wanted > MAX_CHUNK {
                     return Err(ChannelError::TooLarge);
                 }
@@ -322,14 +508,14 @@ async fn respond(depot: &Arc<Depot>, req: Request<Incoming>) -> Result<Reply, Ch
             .body(fetched.bytes))
         }
         Route::List => {
-            let q = query(query_text, &["prefix", "after"])?;
+            let q = query(&query_text, &["prefix", "after"])?;
             let prefix = Prefix::parse(q.get("prefix").copied().unwrap_or(""))?;
             let after = q.get("after").map(|a| ObjectName::parse(a)).transpose()?;
             let rows = blocking(depot, move |d| d.store.list(&prefix, after.as_ref())).await?;
             Ok(Reply::new(StatusCode::OK).body(encode_entries(&rows)))
         }
         Route::Changes => {
-            let q = query(query_text, &["after", "limit"])?;
+            let q = query(&query_text, &["after", "limit"])?;
             let after = q.get("after").map_or(Ok(0), |a| number(a))?;
             let limit = q.get("limit").map_or(Ok(MAX_PAGE as u64), |l| number(l))?;
             let limit = usize::try_from(limit).unwrap_or(MAX_PAGE).min(MAX_PAGE);
@@ -339,10 +525,7 @@ async fn respond(depot: &Arc<Depot>, req: Request<Incoming>) -> Result<Reply, Ch
                 .body(encode_changes(&page.changes)))
         }
         Route::Delete(name) => {
-            if name.as_str().starts_with(TRUST_PREFIX) {
-                return Err(ChannelError::Forbidden);
-            }
-            let want = expect(sha)?;
+            let want = expect(sha.as_deref())?;
             blocking(depot, move |d| d.store.delete(device, &name, want)).await?;
             Ok(Reply::new(StatusCode::NO_CONTENT))
         }
@@ -351,63 +534,96 @@ async fn respond(depot: &Arc<Depot>, req: Request<Incoming>) -> Result<Reply, Ch
 }
 
 /// `POST /v1/join/<invite>`: a device that is not a member yet writes its one join request,
-/// proving it holds the invitation's token (ADR-009 §2). Every refusal looks the same.
+/// proving it holds the invitation's token (ADR-009 §2). Every refusal is the same `401`, and a
+/// ticket counts only while its creator is still an active member (H6 review, M2).
 async fn join(
     depot: &Arc<Depot>,
     invite: &str,
     token: Option<String>,
-    body: Vec<u8>,
+    parts: Parts,
 ) -> Result<Reply, ChannelError> {
-    depot.gate.admit(JOIN_BUCKET, depot.clock.mono())?;
+    let mono = depot.clock.mono();
+    depot.gate.admit(JOIN_BUCKET, mono, 1.0)?;
     let ticket = ObjectName::parse(&format!("{JOIN_PREFIX}{invite}/ticket"))
         .map_err(|_| ChannelError::Unauthorized)?;
     let request = ObjectName::parse(&format!("{JOIN_PREFIX}{invite}/request"))
         .map_err(|_| ChannelError::Unauthorized)?;
+    let per_invite = DeviceId::from_bytes(*Digest::of(ticket.as_str().as_bytes()).as_bytes());
+    depot.gate.admit(per_invite, mono, PER_INVITE)?;
     let token: [u8; 32] = token
         .as_deref()
         .and_then(|t| hex_array(t).ok())
         .ok_or(ChannelError::Unauthorized)?;
-    let now = depot
-        .clock
-        .wall()
-        .map_err(|_| ChannelError::Server)?
-        .unix_ms();
-    let created = blocking(depot, move |d| {
+    let (body, now) = (parts.body, parts.now);
+    blocking(depot, move |d| {
         let entry = d.store.entry(&ticket)?.ok_or(ChannelError::Unauthorized)?;
-        let bytes = d.store.get(&ticket, None)?.bytes;
+        if !d.gate.is_active(entry.creator) {
+            return Err(ChannelError::Unauthorized);
+        }
+        let bytes = d
+            .store
+            .get(&ticket, None)
+            .map_err(|_| ChannelError::Unauthorized)?
+            .bytes;
         let (hash, expiry) = parse_ticket(&bytes).ok_or(ChannelError::Unauthorized)?;
         if Digest::of(&token) != hash || now >= expiry {
             return Err(ChannelError::Unauthorized);
         }
-        // The request is owned by the inviter, who reads and later deletes it.
-        d.store.create(entry.creator, &request, &body)
+        // The request is owned by the inviter, who reads and later deletes it. An identical
+        // retry is answered 200; a different second request 409.
+        d.store
+            .create(entry.creator, &request, &body)
+            .map(Reply::created)
     })
-    .await?;
-    if !created.fresh {
-        return Err(ChannelError::AlreadyExists);
-    }
-    Ok(Reply::new(StatusCode::CREATED).header(HEADER_SEQ, created.seq))
+    .await
 }
 
-/// Serves until `shutdown` turns true. Connections run on their own tasks.
+/// Serves until `shutdown` turns true. Connections beyond [`MAX_CONNECTIONS`] are closed at
+/// accept; body bytes in memory are capped by [`MAX_INFLIGHT_BYTES`]; upkeep runs every ten
+/// minutes.
 pub async fn serve(listener: TcpListener, depot: Arc<Depot>, mut shutdown: watch::Receiver<bool>) {
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let inflight = Arc::new(Semaphore::new(MAX_INFLIGHT_BYTES));
+    let mut upkeep = interval(MAINTENANCE);
     loop {
         let accepted = tokio::select! {
             accepted = listener.accept() => accepted,
+            _ = upkeep.tick() => {
+                if let Ok(now) = depot.clock.wall() {
+                    let now = now.unix_ms();
+                    if let (Err(error), Some(log)) = (blocking(&depot, move |d| d.store.maintain(now)).await, &depot.log) {
+                        log(&LogLine {
+                            route: "maintain",
+                            status: 500,
+                            bytes_in: 0,
+                            bytes_out: 0,
+                            millis: 0,
+                            device: None,
+                            code: Some(error.code()),
+                        });
+                    }
+                }
+                continue;
+            }
             _ = shutdown.changed() => return,
         };
         let Ok((stream, _)) = accepted else { continue };
-        let depot = depot.clone();
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
+        let (depot, inflight) = (depot.clone(), inflight.clone());
         tokio::spawn(async move {
             let service = service_fn(move |req| {
-                let depot = depot.clone();
-                async move { Ok::<_, Infallible>(handle(depot, req).await) }
+                let (depot, inflight) = (depot.clone(), inflight.clone());
+                async move { Ok::<_, Infallible>(handle(depot, inflight, req).await) }
             });
             let connection = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_TIMEOUT)
                 .serve_connection(TokioIo::new(stream), service);
             drop(connection.await);
+            drop(permit);
         });
     }
 }

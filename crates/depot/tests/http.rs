@@ -1,16 +1,21 @@
 #![cfg(test)]
 //! The real depot over HTTP on loopback, with real device identities: the contract suite passes
-//! through the signed client, and every security case of SPEC-channel "Kiểm" is refused.
+//! through the signed client, and every security case of SPEC-channel "Kiểm" and of the H6
+//! review is refused.
 use cpfs_channel::{
     Channel, ChannelError, Connector, DepotClient, Host, HttpClient, HttpRequest, Method,
-    NetConfig, NetProfile, contract,
-    proto::{Auth, Digest, MAX_SMALL_OBJECT, ObjectName, Signer, hex, signing_string},
+    NetConfig, NetProfile, Opened,
+    contract::{self, Who},
+    proto::{Auth, ByteRange, Digest, MAX_SMALL_OBJECT, ObjectName, Signed, Signer, hex},
 };
 use cpfs_core_types::{DeviceId, DeviceKind, FakeClock, MonoTime, WallTime};
-use cpfs_depot::{Depot, Gate, Limits, Store, serve};
+use cpfs_depot::{Depot, Gate, Limits, LogLine, Store, serve};
 use cpfs_identity_crypto::{Identity, Member, MemberStatus, TrustState, sign_trust_list};
 use hyper::header::{HeaderName, HeaderValue};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{net::TcpListener, sync::watch};
 
 const HOST: &str = "depot.example.org";
@@ -34,13 +39,12 @@ fn clock_at(ms: i64) -> Arc<FakeClock> {
     ))
 }
 
-struct World {
-    port: u16,
-    server_clock: Arc<FakeClock>,
-    root: Identity,
-    a: Identity,
-    b: Identity,
-    _stop: watch::Sender<bool>,
+fn copy(id: &Identity) -> Identity {
+    let secrets = id.export_secrets();
+    Identity::from_secrets(
+        secrets[..32].try_into().unwrap(),
+        secrets[32..].try_into().unwrap(),
+    )
 }
 
 fn member(id: &Identity, kind: DeviceKind, status: MemberStatus) -> Member {
@@ -51,17 +55,51 @@ fn member(id: &Identity, kind: DeviceKind, status: MemberStatus) -> Member {
     }
 }
 
+fn sorted(mut members: Vec<Member>) -> Vec<Member> {
+    members.sort_by(|x, y| {
+        x.public
+            .device_id()
+            .as_bytes()
+            .cmp(y.public.device_id().as_bytes())
+    });
+    members
+}
+
+fn name(text: &str) -> ObjectName {
+    ObjectName::parse(text).unwrap()
+}
+
+struct World {
+    port: u16,
+    server_clock: Arc<FakeClock>,
+    root: Identity,
+    a: Identity,
+    b: Identity,
+    log: Arc<Mutex<Vec<String>>>,
+    _stop: watch::Sender<bool>,
+}
+
 impl World {
     async fn start(limits: Limits) -> Self {
         let root = Identity::generate().unwrap();
         let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
         let server_clock = clock_at(START_MS);
         let store = Arc::new(Store::in_memory(root.public().device_id(), u64::MAX).unwrap());
-        let gate = Gate::new(HOST, root.public(), limits);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = log.clone();
         let depot = Arc::new(Depot {
             store,
-            gate,
+            gate: Gate::new(HOST, root.public(), limits),
             clock: server_clock.clone(),
+            log: Some(Box::new(move |line: &LogLine<'_>| {
+                sink.lock().unwrap().push(format!(
+                    "{} {} {} {:?}",
+                    line.route,
+                    line.status,
+                    line.code.unwrap_or("-"),
+                    line.device
+                ));
+            })),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -73,6 +111,7 @@ impl World {
             root,
             a,
             b,
+            log,
             _stop: stop,
         }
     }
@@ -86,8 +125,7 @@ impl World {
     }
 
     fn client_at(&self, who: &Identity, ms: i64) -> DepotClient<HttpClient> {
-        let signer: Arc<dyn Signer> =
-            Arc::new(Device(Identity::from_secrets(export(who).0, export(who).1)));
+        let signer: Arc<dyn Signer> = Arc::new(Device(copy(who)));
         DepotClient::new(
             self.http(),
             Host::parse(HOST).unwrap(),
@@ -100,22 +138,30 @@ impl World {
         self.client_at(who, START_MS)
     }
 
-    /// The root publishes the next trust list.
+    /// `dev/<device>/<suffix>`: the namespace `who` may write.
+    fn own(&self, who: &Identity, suffix: &str) -> ObjectName {
+        name(&format!("dev/{}/{suffix}", who.public().device_id()))
+    }
+
     async fn publish(&self, prior: &mut TrustState, n: u64, members: &[Member]) {
         let bytes = sign_trust_list(&self.root, prior, members).unwrap();
         prior.apply(&bytes).unwrap();
-        let name = ObjectName::parse(&format!("trust/tl-{n}")).unwrap();
+        let name = name(&format!("trust/tl-{n}"));
         self.client(&self.root).create(&name, &bytes).await.unwrap();
+    }
+
+    fn members(&self, b: MemberStatus) -> Vec<Member> {
+        sorted(vec![
+            member(&self.root, DeviceKind::Ubuntu, MemberStatus::Active),
+            member(&self.a, DeviceKind::Windows, MemberStatus::Active),
+            member(&self.b, DeviceKind::Android, b),
+        ])
     }
 
     async fn with_members(limits: Limits) -> (Self, TrustState) {
         let world = Self::start(limits).await;
         let mut trust = TrustState::for_root(&world.root);
-        let members = sorted(vec![
-            member(&world.root, DeviceKind::Ubuntu, MemberStatus::Active),
-            member(&world.a, DeviceKind::Windows, MemberStatus::Active),
-            member(&world.b, DeviceKind::Android, MemberStatus::Active),
-        ]);
+        let members = world.members(MemberStatus::Active);
         world.publish(&mut trust, 1, &members).await;
         (world, trust)
     }
@@ -131,7 +177,17 @@ impl World {
         nonce: [u8; 16],
     ) -> HttpRequest {
         let digest = Digest::of(body);
-        let message = signing_string(HOST, method.as_str(), target, &digest, ts, &nonce);
+        let message = Signed {
+            host: HOST,
+            method: method.as_str(),
+            target,
+            body: &digest,
+            range: "",
+            sha256: "",
+            ts_ms: ts,
+            nonce: &nonce,
+        }
+        .bytes();
         let auth = Auth {
             device: who.public().device_id(),
             ts_ms: ts,
@@ -153,28 +209,6 @@ impl World {
     }
 }
 
-fn export(id: &Identity) -> ([u8; 32], [u8; 32]) {
-    let secrets = id.export_secrets();
-    (
-        secrets[..32].try_into().unwrap(),
-        secrets[32..].try_into().unwrap(),
-    )
-}
-
-fn sorted(mut members: Vec<Member>) -> Vec<Member> {
-    members.sort_by(|x, y| {
-        x.public
-            .device_id()
-            .as_bytes()
-            .cmp(y.public.device_id().as_bytes())
-    });
-    members
-}
-
-fn name(text: &str) -> ObjectName {
-    ObjectName::parse(text).unwrap()
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn the_depot_passes_the_contract_over_signed_http() {
     let (world, _) = World::with_members(Limits::default()).await;
@@ -183,7 +217,28 @@ async fn the_depot_passes_the_contract_over_signed_http() {
         world.client(&world.a),
         world.client(&world.b),
     );
-    contract::run_all(&root, &a, &b).await.unwrap();
+    let ids = [
+        world.root.public().device_id(),
+        world.a.public().device_id(),
+        world.b.public().device_id(),
+    ];
+    let names = move |who: Who, suffix: &str| {
+        let id = match who {
+            Who::Root => ids[0],
+            Who::A => ids[1],
+            Who::B => ids[2],
+        };
+        format!("dev/{id}/ct/{suffix}")
+    };
+    contract::run_all(&root, &a, &b, &names).await.unwrap();
+    // The log names routes and devices, never objects.
+    let log = world.log.lock().unwrap();
+    assert!(log.iter().any(|l| l.starts_with("create 201")));
+    assert!(
+        log.iter()
+            .all(|l| !l.contains("ct/") && !l.contains("dev/")),
+        "{log:?}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -191,7 +246,6 @@ async fn unsigned_forged_stale_and_replayed_requests_are_refused() {
     let (world, _) = World::with_members(Limits::default()).await;
     let http = world.http();
     let target = "/v1/changes?after=0&limit=10";
-    // Unsigned.
     let mut unsigned = world.raw(&world.a, Method::Get, target, b"", START_MS, [1; 16]);
     unsigned.headers.clear();
     assert_eq!(http.send(unsigned).await.unwrap().status, 401);
@@ -208,6 +262,13 @@ async fn unsigned_forged_stale_and_replayed_requests_are_refused() {
     let mut moved = world.raw(&world.a, Method::Get, target, b"", START_MS, [3; 16]);
     moved.path = "/v1/changes?after=5&limit=10".into();
     assert_eq!(http.send(moved).await.unwrap().status, 401);
+    // An unsigned Range added on the way (H6 review, L2).
+    let mut ranged = world.raw(&world.a, Method::Get, target, b"", START_MS, [8; 16]);
+    ranged.headers.push((
+        HeaderName::from_static("range"),
+        HeaderValue::from_static("bytes=0-1"),
+    ));
+    assert_eq!(http.send(ranged).await.unwrap().status, 401);
     // Outside the clock window, both ways.
     let late = START_MS - 11 * 60 * 1000;
     assert_eq!(
@@ -234,42 +295,57 @@ async fn unsigned_forged_stale_and_replayed_requests_are_refused() {
         (replayed.status, replayed.header("cpfs-error")),
         (401, Some("channel.unauthorized"))
     );
-    // A device no trust list names.
     let stranger = Identity::generate().unwrap();
-    let c = world.client(&stranger);
-    assert_eq!(c.changes(0, 10).await, Err(ChannelError::Unauthorized));
-    // The client itself, with a clock 11 minutes off.
+    assert_eq!(
+        world.client(&stranger).changes(0, 10).await,
+        Err(ChannelError::Unauthorized)
+    );
     let skewed = world.client_at(&world.a, START_MS + 11 * 60 * 1000);
     assert_eq!(skewed.changes(0, 10).await, Err(ChannelError::Unauthorized));
-    // Health needs nothing and says nothing.
     let mut health = world.raw(&world.a, Method::Get, "/v1/health", b"", START_MS, [7; 16]);
     health.headers.clear();
     assert_eq!(http.send(health).await.unwrap().status, 200);
 }
 
+/// H6 review, H1: an outsider's body is refused from the headers, before it is read.
+#[tokio::test(flavor = "current_thread")]
+async fn outsiders_are_refused_before_their_body_is_read() {
+    let (world, _) = World::with_members(Limits::default()).await;
+    let http = world.http();
+    let stranger = Identity::generate().unwrap();
+    // A body larger than any route allows: an outsider gets 401, not 413 (it was never read).
+    let big = vec![0u8; 16 * 1024 * 1024 + 1];
+    let put = "/v1/u/00000000000000000000000000000000?offset=0";
+    let request = world.raw(&stranger, Method::Put, put, &big, START_MS, [1; 16]);
+    assert_eq!(http.send(request).await.unwrap().status, 401);
+    let mut unsigned = world.raw(&world.a, Method::Put, "/v1/o/x", &big, START_MS, [2; 16]);
+    unsigned.headers.clear();
+    assert_eq!(http.send(unsigned).await.unwrap().status, 401);
+    // A member declaring too much is refused from Content-Length alone.
+    let member = world.raw(&world.a, Method::Put, put, &big, START_MS, [3; 16]);
+    let answer = http.send(member).await.unwrap();
+    assert_eq!(
+        (answer.status, answer.header("cpfs-error")),
+        (413, Some("channel.too_large"))
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn trust_lists_are_root_only_sequential_and_revoke_at_once() {
     let (world, mut trust) = World::with_members(Limits::default()).await;
-    let (a, b) = (world.client(&world.a), world.client(&world.b));
-    let doc = name("it/doc");
+    let (a, b, root) = (
+        world.client(&world.a),
+        world.client(&world.b),
+        world.client(&world.root),
+    );
+    let doc = world.own(&world.b, "doc");
     b.create(&doc, b"b's").await.unwrap();
-    // A member cannot publish a trust list, even a valid one.
-    let next = sign_trust_list(
-        &world.root,
-        &trust,
-        &sorted(vec![
-            member(&world.root, DeviceKind::Ubuntu, MemberStatus::Active),
-            member(&world.a, DeviceKind::Windows, MemberStatus::Active),
-            member(&world.b, DeviceKind::Android, MemberStatus::Revoked),
-        ]),
-    )
-    .unwrap();
+    let revoking = world.members(MemberStatus::Revoked);
+    let next = sign_trust_list(&world.root, &trust, &revoking).unwrap();
     assert_eq!(
         a.create(&name("trust/tl-2"), &next).await,
         Err(ChannelError::Forbidden)
     );
-    // The root cannot skip a number or publish garbage.
-    let root = world.client(&world.root);
     assert_eq!(
         root.create(&name("trust/tl-3"), &next).await,
         Err(ChannelError::Conflict)
@@ -282,18 +358,16 @@ async fn trust_lists_are_root_only_sequential_and_revoke_at_once() {
         root.delete(&name("trust/tl-1"), Digest::of(b"x")).await,
         Err(ChannelError::Forbidden)
     );
-    // Revoking b takes effect on b's very next request.
-    world
-        .publish(
-            &mut trust,
-            2,
-            &sorted(vec![
-                member(&world.root, DeviceKind::Ubuntu, MemberStatus::Active),
-                member(&world.a, DeviceKind::Windows, MemberStatus::Active),
-                member(&world.b, DeviceKind::Android, MemberStatus::Revoked),
-            ]),
-        )
-        .await;
+    // b holds an open session when it is revoked.
+    let Ok(Opened::Session(id)) = b
+        .open_upload(&world.own(&world.b, "big"), 300_000, Digest::of(b"x"))
+        .await
+    else {
+        panic!("session");
+    };
+    world.publish(&mut trust, 2, &revoking).await;
+    // An identical retry of the published list is a no-op, not a conflict (H6 review, L3).
+    assert!(!root.create(&name("trust/tl-2"), &next).await.unwrap().fresh);
     assert_eq!(
         b.get(&doc, None).await.map(|f| f.bytes),
         Err(ChannelError::Unauthorized)
@@ -302,12 +376,39 @@ async fn trust_lists_are_root_only_sequential_and_revoke_at_once() {
         a.get(&doc, None).await.map(|f| f.bytes),
         Ok(b"b's".to_vec())
     );
-    // Uploads never target the guarded prefixes.
+    // The revoked device's session is gone with its bytes (H6 review, L6).
+    assert_eq!(a.upload_offset(id).await, Err(ChannelError::NotFound));
     assert_eq!(
         root.open_upload(&name("trust/tl-3"), 10, Digest::of(b"x"))
             .await,
         Err(ChannelError::Forbidden)
     );
+}
+
+/// H6 review, M4: a member writes only its own namespace; `hub/` and `trust/` are the root's.
+#[tokio::test(flavor = "current_thread")]
+async fn each_writer_has_its_own_namespace() {
+    let (world, _) = World::with_members(Limits::default()).await;
+    let (a, root) = (world.client(&world.a), world.client(&world.root));
+    for squat in [
+        world.own(&world.b, "seg-1"),
+        name("hub/log/seg-1"),
+        name("it/seg-1"),
+        name("dev/x/y"),
+    ] {
+        assert_eq!(
+            a.create(&squat, b"x").await,
+            Err(ChannelError::Forbidden),
+            "{squat}"
+        );
+        assert_eq!(
+            a.open_upload(&squat, 1, Digest::of(b"x")).await,
+            Err(ChannelError::Forbidden),
+            "{squat}"
+        );
+    }
+    assert!(a.create(&world.own(&world.a, "seg-1"), b"x").await.is_ok());
+    assert!(root.create(&name("hub/log/seg-1"), b"x").await.is_ok());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -329,8 +430,11 @@ async fn hostile_paths_queries_and_bodies_are_refused_before_storage() {
         (Method::Post, "/v1/u?name=a&size=1"),
         (Method::Put, "/v1/u/zz?offset=0"),
     ] {
-        let response = http.send(send(method, target, b"")).await.unwrap();
-        assert_eq!(response.status, 400, "{target}");
+        assert_eq!(
+            http.send(send(method, target, b"")).await.unwrap().status,
+            400,
+            "{target}"
+        );
     }
     for target in [
         "/v1/nothing",
@@ -346,25 +450,24 @@ async fn hostile_paths_queries_and_bodies_are_refused_before_storage() {
             "{target}"
         );
     }
-    // A create whose cpfs-sha256 does not match its body.
-    let mut lying = send(Method::Put, "/v1/o/it/x", b"body");
+    let a = world.client(&world.a);
+    let mine = world.own(&world.a, "x");
+    // A cpfs-sha256 header added on the way: it is signed too (H6 review, L2).
+    let mut lying = send(Method::Put, &format!("/v1/o/{mine}"), b"body");
     lying.headers.push((
         HeaderName::from_static("cpfs-sha256"),
         HeaderValue::from_str(&Digest::of(b"other").hex()).unwrap(),
     ));
-    assert_eq!(http.send(lying).await.unwrap().status, 400);
-    // Too large for a create: refused while reading, nothing stored.
-    let a = world.client(&world.a);
+    assert_eq!(http.send(lying).await.unwrap().status, 401);
     assert_eq!(
-        a.create(&name("it/big"), &vec![0; MAX_SMALL_OBJECT + 1])
+        a.create(&world.own(&world.a, "big"), &vec![0; MAX_SMALL_OBJECT + 1])
             .await,
         Err(ChannelError::TooLarge)
     );
     assert_eq!(
-        a.get(&name("it/big"), None).await,
+        a.get(&world.own(&world.a, "big"), None).await,
         Err(ChannelError::NotFound)
     );
-    // Members publish join tickets only in the ticket shape.
     assert_eq!(
         a.create(&name("join/inv/request"), b"x").await,
         Err(ChannelError::BadRequest)
@@ -375,19 +478,17 @@ async fn hostile_paths_queries_and_bodies_are_refused_before_storage() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_join_request_needs_the_ticket_token_and_is_written_once() {
-    let (world, _) = World::with_members(Limits::default()).await;
-    let a = world.client(&world.a);
-    let token = [9u8; 32];
-    let mut ticket = Digest::of(&token).as_bytes().to_vec();
-    ticket.extend_from_slice(&(START_MS + 60_000).to_be_bytes());
-    a.create(&name("join/inv1/ticket"), &ticket).await.unwrap();
-    let http = world.http();
-    let join = |token: &[u8; 32], body: &[u8]| HttpRequest {
+fn ticket(token: &[u8; 32], expiry: i64) -> Vec<u8> {
+    let mut bytes = Digest::of(token).as_bytes().to_vec();
+    bytes.extend_from_slice(&expiry.to_be_bytes());
+    bytes
+}
+
+fn join_request(invite: &str, token: &[u8; 32], body: &[u8]) -> HttpRequest {
+    HttpRequest {
         method: Method::Post,
         host: Host::parse(HOST).unwrap(),
-        path: "/v1/join/inv1".into(),
+        path: format!("/v1/join/{invite}"),
         headers: vec![(
             HeaderName::from_static("cpfs-join-token"),
             HeaderValue::from_str(&hex(token)).unwrap(),
@@ -395,33 +496,122 @@ async fn a_join_request_needs_the_ticket_token_and_is_written_once() {
         body: body.to_vec(),
         timeout: Duration::from_secs(10),
         max_body: 4096,
-    };
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_join_request_needs_the_ticket_token_and_is_written_once() {
+    let (world, mut trust) = World::with_members(Limits::default()).await;
+    let (a, b) = (world.client(&world.a), world.client(&world.b));
+    let token = [9u8; 32];
+    a.create(
+        &name("join/inv1/ticket"),
+        &ticket(&token, START_MS + 60_000),
+    )
+    .await
+    .unwrap();
+    let http = world.http();
     assert_eq!(
-        http.send(join(&[8; 32], b"req")).await.unwrap().status,
+        http.send(join_request("inv1", &[8; 32], b"req"))
+            .await
+            .unwrap()
+            .status,
         401,
         "wrong token"
     );
-    assert_eq!(http.send(join(&token, b"req")).await.unwrap().status, 201);
     assert_eq!(
-        http.send(join(&token, b"again")).await.unwrap().status,
+        http.send(join_request("inv1", &token, b"req"))
+            .await
+            .unwrap()
+            .status,
+        201
+    );
+    assert_eq!(
+        http.send(join_request("inv1", &token, b"req"))
+            .await
+            .unwrap()
+            .status,
+        200,
+        "identical retry"
+    );
+    assert_eq!(
+        http.send(join_request("inv1", &token, b"again"))
+            .await
+            .unwrap()
+            .status,
         409,
         "once only"
     );
-    // The inviter owns the request: it reads it, and may delete it.
     let request = name("join/inv1/request");
     assert_eq!(a.get(&request, None).await.unwrap().bytes, b"req");
     assert_eq!(a.delete(&request, Digest::of(b"req")).await, Ok(()));
-    // An expired ticket opens nothing.
-    let mut late = Digest::of(&token).as_bytes().to_vec();
-    late.extend_from_slice(&(START_MS + 1_000).to_be_bytes());
-    a.create(&name("join/inv2/ticket"), &late).await.unwrap();
+    // Tickets live at most 7 days, and a member holds at most 8 (H6 review, M2).
+    assert_eq!(
+        a.create(
+            &name("join/far/ticket"),
+            &ticket(&token, START_MS + 8 * 86_400_000)
+        )
+        .await,
+        Err(ChannelError::BadRequest)
+    );
+    assert_eq!(
+        a.create(&name("join/past/ticket"), &ticket(&token, START_MS - 1))
+            .await,
+        Err(ChannelError::BadRequest)
+    );
+    for i in 0..7 {
+        a.create(
+            &name(&format!("join/many{i}/ticket")),
+            &ticket(&token, START_MS + 60_000),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        a.create(
+            &name("join/many7/ticket"),
+            &ticket(&token, START_MS + 60_000)
+        )
+        .await,
+        Err(ChannelError::Limit)
+    );
+    // A ticket of a member revoked later opens nothing.
+    b.create(
+        &name("join/fromb/ticket"),
+        &ticket(&token, START_MS + 60_000),
+    )
+    .await
+    .unwrap();
+    world
+        .publish(&mut trust, 2, &world.members(MemberStatus::Revoked))
+        .await;
+    assert_eq!(
+        http.send(join_request("fromb", &token, b"req"))
+            .await
+            .unwrap()
+            .status,
+        401
+    );
+    // An expired ticket, or none at all, opens nothing either.
+    let root = world.client(&world.root);
+    root.create(&name("join/inv2/ticket"), &ticket(&token, START_MS + 1_000))
+        .await
+        .unwrap();
     world.server_clock.advance(Duration::from_secs(2)).unwrap();
-    let mut expired = join(&token, b"req");
-    expired.path = "/v1/join/inv2".into();
-    assert_eq!(http.send(expired).await.unwrap().status, 401);
-    let mut unknown = join(&token, b"req");
-    unknown.path = "/v1/join/none".into();
-    assert_eq!(http.send(unknown).await.unwrap().status, 401);
+    assert_eq!(
+        http.send(join_request("inv2", &token, b"req"))
+            .await
+            .unwrap()
+            .status,
+        401
+    );
+    assert_eq!(
+        http.send(join_request("none", &token, b"req"))
+            .await
+            .unwrap()
+            .status,
+        401
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -436,7 +626,6 @@ async fn each_device_has_a_request_budget() {
         a.changes(0, 1).await.unwrap();
     }
     assert_eq!(a.changes(0, 1).await, Err(ChannelError::RateLimited));
-    // Another device has its own budget (the root spent one on the trust list).
     assert!(world.client(&world.b).changes(0, 1).await.is_ok());
 }
 
@@ -445,8 +634,8 @@ async fn whole_object_reads_above_one_chunk_must_use_ranges() {
     let (world, _) = World::with_members(Limits::default()).await;
     let a = world.client(&world.a);
     let data = vec![7u8; 17 * 1024 * 1024];
-    let big = name("it/big-blob");
-    let cpfs_channel::Opened::Session(id) = a
+    let big = world.own(&world.a, "big-blob");
+    let Opened::Session(id) = a
         .open_upload(&big, data.len() as u64, Digest::of(&data))
         .await
         .unwrap()
@@ -459,8 +648,13 @@ async fn whole_object_reads_above_one_chunk_must_use_ranges() {
     }
     a.commit_upload(id).await.unwrap();
     assert_eq!(a.get(&big, None).await, Err(ChannelError::TooLarge));
-    let range =
-        cpfs_channel::proto::ByteRange::new(16 * 1024 * 1024, 17 * 1024 * 1024 - 1).unwrap();
+    // An open-ended range cannot slip past the cap by overflowing (H6 review, M1).
+    assert_eq!(
+        a.get(&big, Some(ByteRange::new(0, u64::MAX).unwrap()))
+            .await,
+        Err(ChannelError::TooLarge)
+    );
+    let range = ByteRange::new(16 * 1024 * 1024, 17 * 1024 * 1024 - 1).unwrap();
     assert_eq!(
         a.get(&big, Some(range)).await.unwrap().bytes.len(),
         1024 * 1024

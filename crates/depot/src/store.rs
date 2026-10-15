@@ -3,7 +3,8 @@
 //! renamed or deleted, so the depot needs no path layer. Semantics match the in-memory depot of
 //! `cpfs-channel`, and both pass the same contract suite.
 use cpfs_channel::{
-    ChangePage, Channel, ChannelError, Created, Fetched, Opened, SessionId,
+    CHUNK_GRANULARITY, ChangePage, Channel, ChannelError, Created, Fetched, MAX_CHUNK, Opened,
+    SessionId,
     proto::{
         ByteRange, Change, ChangeOp, Digest, Entry, Hasher, MAX_OBJECT, MAX_PAGE, MAX_SMALL_OBJECT,
         ObjectName, Prefix,
@@ -12,6 +13,7 @@ use cpfs_channel::{
 use cpfs_core_types::{Clock, DeviceId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::{
+    collections::HashMap,
     future::Future,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
@@ -89,6 +91,9 @@ pub struct Store {
     conn: Mutex<Connection>,
     root: DeviceId,
     max_bytes: u64,
+    /// Running digest of each open session, so a commit never re-reads its bytes under the
+    /// lock (H6 review, M5). Lost on restart: a commit then hashes the stored chunks once.
+    hashes: Mutex<HashMap<SessionId, (u64, Hasher)>>,
 }
 
 impl Store {
@@ -120,6 +125,7 @@ impl Store {
             conn: Mutex::new(conn),
             root,
             max_bytes,
+            hashes: Mutex::new(HashMap::new()),
         })
     }
 
@@ -148,19 +154,21 @@ impl Store {
         stored(&conn)
     }
 
-    /// Records a request nonce; `false` when it was seen in the window (a replay). Nonces older
-    /// than `forget_before_ms` are dropped.
+    /// Records a request nonce; `false` when it was seen in the window (a replay). Nonces are
+    /// forgotten two windows behind the newest timestamp ever recorded, never behind the clock:
+    /// a clock that jumps back cannot reopen a window (H6 review, L7).
     pub fn remember_nonce(
         &self,
         device: DeviceId,
         nonce: &[u8; 16],
         ts_ms: i64,
-        forget_before_ms: i64,
+        window_ms: u64,
     ) -> Result<bool, ChannelError> {
+        let keep = i64::try_from(window_ms.saturating_mul(2)).unwrap_or(i64::MAX);
         self.write(|tx| {
             db(tx.execute(
-                "DELETE FROM nonces WHERE ts < ?1",
-                params![forget_before_ms],
+                "DELETE FROM nonces WHERE ts < max(?1, coalesce((SELECT max(ts) FROM nonces), ?1)) - ?2",
+                params![ts_ms, keep],
             ))?;
             let added = db(tx.execute(
                 "INSERT OR IGNORE INTO nonces(device, nonce, ts) VALUES (?1, ?2, ?3)",
@@ -168,6 +176,45 @@ impl Store {
             ))?;
             Ok(added == 1)
         })
+    }
+
+    /// Join tickets `creator` has outstanding.
+    pub fn tickets_of(&self, creator: DeviceId) -> Result<u64, ChannelError> {
+        let conn = self.lock();
+        let n: i64 = db(conn.query_row(
+            "SELECT count(*) FROM objects WHERE creator = ?1 AND substr(name, 1, 5) = 'join/'
+               AND substr(name, -7) = '/ticket'",
+            params![creator.as_bytes().as_slice()],
+            |r| r.get(0),
+        ))?;
+        as_u64(n)
+    }
+
+    /// Drops the open sessions of `devices` with their bytes (revoked devices, H6 review, L6).
+    pub fn drop_sessions_of(&self, devices: &[DeviceId]) -> Result<(), ChannelError> {
+        self.write(|tx| {
+            for device in devices {
+                let owner = device.as_bytes().as_slice();
+                db(tx.execute(
+                    "DELETE FROM chunks WHERE blob IN (SELECT blob FROM sessions WHERE owner = ?1)",
+                    params![owner],
+                ))?;
+                db(tx.execute("DELETE FROM sessions WHERE owner = ?1", params![owner]))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Periodic upkeep: drop stale sessions, forget their running digests, return free pages.
+    pub fn maintain(&self, now_ms: i64) -> Result<(), ChannelError> {
+        let live: Vec<String> = self.write(|tx| {
+            expire_sessions(tx, now_ms)?;
+            let mut stmt = db(tx.prepare("SELECT id FROM sessions"))?;
+            let ids = db(stmt.query_map([], |r| r.get::<_, String>(0)))?;
+            ids.map(db).collect()
+        })?;
+        lock_map(&self.hashes).retain(|id, _| live.contains(&id.hex()));
+        self.reclaim(1024)
     }
 
     pub fn create(
@@ -184,7 +231,13 @@ impl Store {
             if let Some(outcome) = existing(tx, name, digest)? {
                 return outcome;
             }
-            reserve(tx, self.max_bytes, bytes.len() as u64)?;
+            reserve(
+                tx,
+                self.max_bytes,
+                bytes.len() as u64,
+                rows_for(bytes.len()),
+                1,
+            )?;
             let blob = next_blob(tx)?;
             write_chunks(tx, blob, 0, bytes)?;
             publish(tx, name, bytes.len() as u64, digest, device, blob)
@@ -232,6 +285,11 @@ impl Store {
             ))?;
             Ok(Opened::Session(id))
         })
+        .inspect(|opened| {
+            if let Opened::Session(id) = opened {
+                lock_map(&self.hashes).insert(*id, (0, Hasher::default()));
+            }
+        })
     }
 
     pub fn put_chunk(
@@ -251,12 +309,27 @@ impl Store {
             if end > s.size {
                 return Err(ChannelError::Limit);
             }
-            reserve(tx, self.max_bytes, chunk.len() as u64)?;
+            // Only the last chunk may be small: tiny chunks would cost a row each (M3).
+            if end < s.size && (chunk.len() as u64) < CHUNK_GRANULARITY {
+                return Err(ChannelError::Limit);
+            }
+            reserve(
+                tx,
+                self.max_bytes,
+                chunk.len() as u64,
+                rows_for(chunk.len()),
+                0,
+            )?;
             write_chunks(tx, s.blob, s.received, chunk)?;
             db(tx.execute(
                 "UPDATE sessions SET received = ?1, touched = ?2 WHERE id = ?3",
                 params![as_i64(end)?, now_ms, id.hex()],
             ))?;
+            let mut hashes = lock_map(&self.hashes);
+            if let Some((at, hasher)) = hashes.get_mut(&id).filter(|(at, _)| *at == s.received) {
+                hasher.update(chunk);
+                *at = end;
+            }
             Ok(end)
         })
     }
@@ -272,7 +345,12 @@ impl Store {
             if s.received != s.size {
                 return Err(ChannelError::Conflict);
             }
-            let actual = digest_blob(tx, s.blob)?;
+            let running = lock_map(&self.hashes).remove(&id);
+            let actual = match running {
+                Some((at, hasher)) if at == s.size => hasher.finish(),
+                // After a restart the running digest is gone: hash the stored chunks once.
+                _ => digest_blob(tx, s.blob)?,
+            };
             db(tx.execute("DELETE FROM sessions WHERE id = ?1", params![id.hex()]))?;
             if actual != s.digest {
                 drop_blob(tx, s.blob)?;
@@ -282,6 +360,7 @@ impl Store {
                 drop_blob(tx, s.blob)?;
                 return outcome;
             }
+            reserve(tx, self.max_bytes, 0, 0, 1)?;
             publish(tx, &s.name, s.size, s.digest, s.owner, s.blob)
         })
     }
@@ -428,6 +507,10 @@ impl Store {
         name: &ObjectName,
         digest: Digest,
     ) -> Result<(), ChannelError> {
+        // Trust lists are never deleted: membership is rebuilt from them (H6 review, L5).
+        if name.as_str().starts_with("trust/") {
+            return Err(ChannelError::Forbidden);
+        }
         self.write(|tx| {
             let o = object(tx, name)?.ok_or(ChannelError::NotFound)?;
             if o.digest != digest {
@@ -465,27 +548,61 @@ impl Store {
     }
 }
 
+fn lock_map<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn random() -> Result<[u8; 16], ChannelError> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| ChannelError::Server)?;
     Ok(bytes)
 }
 
+/// Bytes charged against the quota: payloads plus a fixed cost per object, per tombstone, per
+/// feed entry and per chunk row, so metadata cannot grow without bound (H6 review, M3).
+pub const OBJECT_COST: u64 = 1024;
+pub const TOMBSTONE_COST: u64 = 256;
+pub const FEED_COST: u64 = 128;
+pub const ROW_COST: u64 = 128;
+
 fn stored(conn: &Connection) -> Result<u64, ChannelError> {
     let total: i64 = db(conn.query_row(
         "SELECT (SELECT coalesce(sum(size), 0) FROM objects)
-              + (SELECT coalesce(sum(received), 0) FROM sessions)",
-        [],
+              + (SELECT coalesce(sum(received), 0) FROM sessions)
+              + (SELECT count(*) FROM objects) * ?1
+              + ((SELECT count(*) FROM used) - (SELECT count(*) FROM objects)) * ?2
+              + (SELECT count(*) FROM feed) * ?3
+              + (SELECT count(*) FROM chunks) * ?4",
+        params![
+            as_i64(OBJECT_COST)?,
+            as_i64(TOMBSTONE_COST)?,
+            as_i64(FEED_COST)?,
+            as_i64(ROW_COST)?
+        ],
         |r| r.get(0),
     ))?;
     as_u64(total)
 }
 
-fn reserve(conn: &Connection, max_bytes: u64, more: u64) -> Result<(), ChannelError> {
+/// Charges `bytes` of payload stored in `rows` new chunk rows, plus `objects` new objects.
+fn reserve(
+    conn: &Connection,
+    max_bytes: u64,
+    bytes: u64,
+    rows: u64,
+    objects: u64,
+) -> Result<(), ChannelError> {
+    let more = bytes
+        .saturating_add(rows.saturating_mul(ROW_COST))
+        .saturating_add(objects.saturating_mul(OBJECT_COST + FEED_COST));
     if stored(conn)?.saturating_add(more) > max_bytes {
         return Err(ChannelError::StorageFull);
     }
     Ok(())
+}
+
+fn rows_for(len: usize) -> u64 {
+    len.div_ceil(ROW) as u64
 }
 
 fn next_blob(tx: &Transaction<'_>) -> Result<i64, ChannelError> {
@@ -529,15 +646,34 @@ fn drop_blob(tx: &Transaction<'_>, blob: i64) -> Result<(), ChannelError> {
     db(tx.execute("DELETE FROM chunks WHERE blob = ?1", params![blob])).map(drop)
 }
 
+/// Bytes `start..=end` of a blob, at most one chunk. Rows hold at most `ROW` bytes, so only rows
+/// starting after `start - ROW` can overlap: a read costs the rows of its range, not of its offset.
 fn read_blob(conn: &Connection, blob: i64, start: u64, end: u64) -> Result<Vec<u8>, ChannelError> {
-    let mut stmt = db(conn
-        .prepare("SELECT start, data FROM chunks WHERE blob = ?1 AND start <= ?2 ORDER BY start"))?;
-    let rows = db(stmt.query_map(params![blob, as_i64(end)?], |r| {
+    read_rows(conn, blob, start, end).map(|(bytes, _)| bytes)
+}
+
+fn read_rows(
+    conn: &Connection,
+    blob: i64,
+    start: u64,
+    end: u64,
+) -> Result<(Vec<u8>, usize), ChannelError> {
+    if end - start >= MAX_CHUNK {
+        return Err(ChannelError::TooLarge);
+    }
+    let low = as_i64(start)? - ROW as i64;
+    let mut stmt = db(conn.prepare(
+        "SELECT start, data FROM chunks WHERE blob = ?1 AND start > ?2 AND start <= ?3 ORDER BY start",
+    ))?;
+    let rows = db(stmt.query_map(params![blob, low, as_i64(end)?], |r| {
         Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
     }))?;
-    let mut out = Vec::with_capacity(usize::try_from(end - start + 1).unwrap_or(0));
+    let mut out =
+        Vec::with_capacity(usize::try_from(end - start + 1).map_err(|_| ChannelError::Server)?);
+    let mut rows_read = 0;
     for row in rows {
         let (at, data) = db(row)?;
+        rows_read += 1;
         let at = as_u64(at)?;
         let last = at + data.len() as u64;
         if last <= start {
@@ -550,7 +686,7 @@ fn read_blob(conn: &Connection, blob: i64, start: u64, end: u64) -> Result<Vec<u
     if out.len() as u64 != end - start + 1 {
         return Err(ChannelError::Server);
     }
-    Ok(out)
+    Ok((out, rows_read))
 }
 
 fn digest_blob(conn: &Connection, blob: i64) -> Result<Digest, ChannelError> {
@@ -698,8 +834,9 @@ fn expire_sessions(tx: &Transaction<'_>, now_ms: i64) -> Result<(), ChannelError
     db(tx.execute("DELETE FROM sessions WHERE touched < ?1", params![cutoff])).map(drop)
 }
 
-/// One device's in-process view of a [`Store`] (the Windows agent may use it; the contract suite
-/// does).
+/// One device's in-process view of a [`Store`], without the gate: tests only. Product code
+/// reaches the depot through signed HTTP, also on loopback (H6 review, L5).
+#[cfg(any(test, feature = "testing"))]
 #[derive(Clone)]
 pub struct LocalDepot {
     store: Arc<Store>,
@@ -707,6 +844,7 @@ pub struct LocalDepot {
     clock: Arc<dyn Clock>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl LocalDepot {
     pub fn new(store: Arc<Store>, device: DeviceId, clock: Arc<dyn Clock>) -> Self {
         Self {
@@ -723,6 +861,7 @@ impl LocalDepot {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl Channel for LocalDepot {
     fn create(
         &self,
@@ -800,5 +939,33 @@ impl Channel for LocalDepot {
     ) -> impl Future<Output = Result<(), ChannelError>> + Send {
         let result = self.store.delete(self.device, name, digest);
         async move { result }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A range far into a large blob reads the rows it overlaps, not every row before it.
+    #[test]
+    fn range_reads_touch_only_overlapping_rows() {
+        let store = Store::in_memory(DeviceId::from_bytes([1; 32]), u64::MAX).unwrap();
+        let mut conn = store.lock();
+        let tx = conn.transaction().unwrap();
+        let data = vec![5u8; ROW];
+        for i in 0..40u64 {
+            write_chunks(&tx, 9, i * ROW as u64, &data).unwrap();
+        }
+        tx.commit().unwrap();
+        let far = 39 * ROW as u64 + 10;
+        let (bytes, rows) = read_rows(&conn, 9, far, far + 99).unwrap();
+        assert_eq!((bytes.len(), rows), (100, 1));
+        let across = 20 * ROW as u64 - 5;
+        let (bytes, rows) = read_rows(&conn, 9, across, across + 9).unwrap();
+        assert_eq!((bytes.len(), rows), (10, 2));
+        assert_eq!(
+            read_rows(&conn, 9, 0, MAX_CHUNK).err(),
+            Some(ChannelError::TooLarge)
+        );
     }
 }

@@ -37,3 +37,7 @@ unused_result_ok = "deny"
 allow_attributes_without_reason = "deny"
 undocumented_unsafe_blocks = "deny"
 disallowed_methods = "deny"
+
+# Arithmetic overflow panics in release builds too, instead of wrapping (H6 review, M1).
+[profile.release]
+overflow-checks = true

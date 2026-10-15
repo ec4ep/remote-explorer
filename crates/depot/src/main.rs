@@ -1,7 +1,7 @@
 //! `cpfs-depot --config <file>`: runs the depot on `127.0.0.1:<port>` until Ctrl-C (D42,
 //! ADR-009). `cloudflared` forwards the public name to that port.
 use cpfs_core_types::{Clock, SystemClock};
-use cpfs_depot::{Depot, Gate, Limits, Store, parse_config, serve};
+use cpfs_depot::{Depot, Gate, Limits, LogLine, Store, parse_config, serve};
 use std::{
     fs::{OpenOptions, TryLockError},
     io::Write,
@@ -41,7 +41,27 @@ fn run() -> Result<(), String> {
     let gate = Gate::new(config.host.as_str(), config.root, Limits::default());
     gate.load(&store).map_err(|e| format!("trust lists: {e}"))?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new(|_| Ok(0)));
-    let depot = Arc::new(Depot { store, gate, clock });
+    let log = |line: &LogLine<'_>| {
+        // One line per request: route, status, sizes, time, short device id; never a name.
+        let device = line.device.map_or_else(|| "-".to_owned(), |d| d.short());
+        drop(writeln!(
+            std::io::stdout(),
+            "{} {} {} in={} out={} {}ms {}",
+            line.route,
+            line.status,
+            line.code.unwrap_or("-"),
+            line.bytes_in,
+            line.bytes_out,
+            line.millis,
+            device
+        ));
+    };
+    let depot = Arc::new(Depot {
+        store,
+        gate,
+        clock,
+        log: Some(Box::new(log)),
+    });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

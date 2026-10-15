@@ -2,7 +2,7 @@
 //! device gets its own handle on the shared state; faults can be injected before or after an
 //! operation takes effect (a response lost after commit).
 use crate::{
-    ChangePage, Channel, ChannelError, Created, Fetched, Opened, SessionId,
+    CHUNK_GRANULARITY, ChangePage, Channel, ChannelError, Created, Fetched, Opened, SessionId,
     proto::{
         ByteRange, Change, ChangeOp, Digest, Entry, MAX_OBJECT, MAX_PAGE, MAX_SMALL_OBJECT,
         ObjectName, Prefix,
@@ -229,7 +229,12 @@ impl State {
         if offset != have {
             return Ok(have);
         }
-        if have + chunk.len() as u64 > session.size {
+        let end = have + chunk.len() as u64;
+        if end > session.size {
+            return Err(ChannelError::Limit);
+        }
+        // Only the last chunk may be smaller than the granularity (SPEC-channel CH3).
+        if end < session.size && (chunk.len() as u64) < CHUNK_GRANULARITY {
             return Err(ChannelError::Limit);
         }
         session.data.extend_from_slice(chunk);

@@ -1,11 +1,17 @@
-//! The depot's config file: `key = value` lines, `#` comments; every key once, nothing unknown.
+//! The depot's config file: `key = value` lines; a line whose first character is `#` is a
+//! comment (a `#` inside a value is kept: paths may hold one); every key once, nothing unknown.
 //!
 //! ```text
-//! host = depot.example.org       # the public name every signature binds
-//! port = 8787                    # loopback port cloudflared forwards to
-//! data_dir = D:\cpfs-depot       # holds depot.db and depot.lock
-//! root = <128 hex>               # public identity of the trust root (signing + exchange keys)
-//! max_bytes = 500000000000       # quota for objects and open uploads
+//! # the public name every signature binds
+//! host = depot.example.org
+//! # loopback port cloudflared forwards to
+//! port = 8787
+//! # holds depot.db and depot.lock
+//! data_dir = D:\cpfs-depot
+//! # public identity of the trust root (signing + exchange keys)
+//! root = <128 hex>
+//! # quota for objects, open uploads and their bookkeeping
+//! max_bytes = 500000000000
 //! ```
 use cpfs_channel::{
     Host,
@@ -27,11 +33,8 @@ const KEYS: [&str; 5] = ["host", "port", "data_dir", "root", "max_bytes"];
 pub fn parse_config(text: &str) -> Result<Config, String> {
     let mut values = HashMap::new();
     for (i, line) in text.lines().enumerate() {
-        let line = line
-            .split_once('#')
-            .map_or(line, |(before, _)| before)
-            .trim();
-        if line.is_empty() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let (key, value) = line
@@ -87,7 +90,7 @@ mod tests {
 
     fn text(extra: &str) -> String {
         format!(
-            "# depot\nhost = depot.example.org\nport = 8787 # local\ndata_dir = /srv/depot\nroot = {}\nmax_bytes = 1000\n{extra}",
+            "# depot\nhost = depot.example.org\nport = 8787\ndata_dir = /srv/depot#1\nroot = {}\nmax_bytes = 1000\n{extra}",
             root_hex()
         )
     }
@@ -103,6 +106,8 @@ mod tests {
             config.root,
             Identity::from_secrets([1; 32], [2; 32]).public()
         );
+        // A `#` inside a value is kept (H6 review, L9).
+        assert_eq!(config.data_dir, PathBuf::from("/srv/depot#1"));
     }
 
     #[test]
@@ -123,8 +128,12 @@ mod tests {
                 "root",
             ),
             (
-                text("").replace("data_dir = /srv/depot\n", ""),
+                text("").replace("data_dir = /srv/depot#1\n", ""),
                 "missing data_dir",
+            ),
+            (
+                text("").replace("port = 8787", "port = 8787 # local"),
+                "port",
             ),
         ] {
             let error = parse_config(&bad).err().unwrap_or_default();

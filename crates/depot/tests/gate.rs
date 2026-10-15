@@ -1,9 +1,9 @@
 #![cfg(test)]
 //! After a restart the depot rebuilds membership from the stored trust lists, in order: members
 //! still get in, a device revoked before the restart stays out.
-use cpfs_channel::proto::{Auth, Digest, ObjectName, signing_string};
+use cpfs_channel::proto::{Auth, Digest, ObjectName, Signed};
 use cpfs_core_types::{DeviceKind, FakeClock, MonoTime, WallTime};
-use cpfs_depot::{Gate, Limits, Store};
+use cpfs_depot::{Gate, Limits, Request, Store};
 use cpfs_identity_crypto::{Identity, Member, MemberStatus, TrustState, sign_trust_list};
 use std::time::Duration;
 
@@ -29,7 +29,17 @@ fn sorted(mut members: Vec<Member>) -> Vec<Member> {
 }
 
 fn header(who: &Identity, nonce: u8) -> String {
-    let message = signing_string(HOST, "GET", "/v1/list", &Digest::of(b""), NOW, &[nonce; 16]);
+    let message = Signed {
+        host: HOST,
+        method: "GET",
+        target: "/v1/list",
+        body: &Digest::of(b""),
+        range: "",
+        sha256: "",
+        ts_ms: NOW,
+        nonce: &[nonce; 16],
+    }
+    .bytes();
     Auth {
         device: who.public().device_id(),
         ts_ms: NOW,
@@ -76,7 +86,7 @@ fn membership_is_rebuilt_from_the_stored_lists() {
             .unwrap();
             trust.apply(&list).unwrap();
             let name = ObjectName::parse(&format!("trust/tl-{n}")).unwrap();
-            gate.check_create(root.public().device_id(), &name, &list)
+            gate.check_create(root.public().device_id(), &name, &list, NOW)
                 .unwrap();
             store
                 .create(root.public().device_id(), &name, &list)
@@ -87,11 +97,16 @@ fn membership_is_rebuilt_from_the_stored_lists() {
     let store = Store::open(&path, root.public().device_id(), u64::MAX).unwrap();
     let gate = Gate::new(HOST, root.public(), Limits::default());
     let auth = |who: &Identity, nonce| {
+        let request = Request {
+            method: "GET",
+            target: "/v1/list",
+            range: "",
+            sha256: "",
+        };
         gate.authenticate(
             &store,
             &clock,
-            "GET",
-            "/v1/list",
+            &request,
             &Digest::of(b""),
             Some(&header(who, nonce)),
         )
@@ -105,7 +120,7 @@ fn membership_is_rebuilt_from_the_stored_lists() {
     // The next list must follow the last one loaded.
     let stale = ObjectName::parse("trust/tl-11").unwrap();
     assert!(
-        gate.check_create(root.public().device_id(), &stale, b"x")
+        gate.check_create(root.public().device_id(), &stale, b"x", NOW)
             .is_err()
     );
 }
