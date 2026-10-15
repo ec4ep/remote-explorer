@@ -1,0 +1,35 @@
+# SPEC-sync-engine
+
+D22/D25/D29: triển khai theo ADR-003 (bản 3), PROTOCOL §5, SPEC §6.2. `sync-engine` là hàm thuần: không IO, không đồng hồ, không số ngẫu nhiên; giờ của hub là đầu vào chỉ để ghép tên bản conflict (R11). Kiểu dữ liệu chuẩn nằm ở `cpfs-index::model` (CAPABILITY-MAP: engine chỉ dùng kiểu của `index`).
+
+## SE1. Kiểu chuẩn (`index::model`)
+
+- `EntryId` 16 byte; `Seq` 1..2^53; `ProposalId`, `BlobId`, `Sha256` 32 byte. `Mark { seq, by: DeviceId }`.
+- `EntryState { parent: Option<EntryId> (None = gốc item), name: Name (đúng từng code point), kind: File|Dir, status: Live|Deleted|Purged, content: Option<Content>, ver_content, ver_name, ver_exist: Mark }`; `Content { blob, sha256, size, mtime_ms }`.
+- Lịch sử theo thuộc tính, giữ vô thời hạn (ADR-003 §1, §9): nội dung `(seq, sha256, by)`, tên–cha `(seq, name, parent, by)`, tồn tại `(seq, status, by)`.
+- `Canonical`: entries, lịch sử, `processed: ProposalId → Seq`, `last_by_device: (device, entry, nhóm) → Seq`, `blob_refs`, `aliases`, `next_seq`. Chỉ đổi qua `apply(event)`; chỉ mục tên `(parent, NameKey) → EntryId` của entry `Live` luôn khớp entries (kiểm bằng property).
+- `Proposal { id, entry, op, base_content, base_exist, base_name }`, `Op = Create{parent,name,kind,content,unseen} | Edit{content} | Move{parent,name} | Delete | Purge`. `Batch { device, applied_seq, proposals }`.
+- `Event` đúng bảng PROTOCOL §5.2: `Accept{renamed_for_collision}`, `Reject{code, existing}`, `BatchReject`, `ConflictCopy`, `RenameForCollision`, `Undelete`, `Purge`, `Verdict`. Mỗi sự kiện mang `state` đầy đủ sau sự kiện để thành viên áp dụng không cần suy luận.
+
+## SE2. Phân xử (`sync-engine::arbitrate`)
+
+`arbitrate(&mut Canonical, &Batch, &Members, hub_time: CivilDateTime) -> Vec<Event>`; sự kiện được `apply` ngay, nên đề xuất sau trong cùng batch thấy kết quả của đề xuất trước.
+- Thiết bị không trong `Members` → `batch_reject`. `proposal_id` đã xử lý → `verdict{of_seq}`. Base < `last_by_device` của chính thiết bị cho nhóm đó → `reject proposal.stale`.
+- `S` = tác giả ≠ P của thay đổi trong nhóm có `seq` > base (nội dung–tồn tại xét chung; tên–cha riêng). `wins(P,Q)`: khác loại → `P.outranks(Q)`; cùng loại → `DeviceId` lớn hơn theo byte thắng.
+- Edit/Delete/Purge/Move/Create/trùng tên/khôi phục cha theo bảng ADR-003 §5.1–§5.2. Bản conflict do hub tạo: `EntryId = SHA-256("cpfs/conflict" ‖ proposal_id)[..16]`, cùng cha, tên `conflict_name(tên, loại máy tác giả của bản thua, giờ hub)`, dùng chung blob (`blob_refs` +1). Không bao giờ xóa entry hay blob trừ `purge` đúng phiên bản.
+- Mã từ chối ổn định: `entry.unknown`, `entry.purged`, `entry.exists`, `conflict.lost`, `delete.edited_concurrently`, `delete.not_empty`, `name.lost`, `move.deleted`, `move.cycle`, `move.parent`, `create.parent`, `create.duplicate`, `create.merged_dir`, `purge.newer_version`, `proposal.stale`, `batch.unknown_device`.
+
+## SE3. Kiểm
+
+- Unit theo từng dòng bảng ADR-003 §5.1, §5.2, V5 (U, W, A cùng sửa từ v1).
+- Property (proptest, PROPTEST_CASES ở checkpoint): sinh đề xuất đồng thời ngẫu nhiên từ 3 thiết bị trên vài entry; với mọi hoán vị thứ tự đến của các batch, **bản thắng và trạng thái còn/mất giống nhau** (I4b, I3); mọi nội dung đề xuất hoặc được chấp nhận, hoặc thành bản conflict, hoặc bị từ chối với `conflict.lost` (máy gửi tự giữ, I2 phía hub); giao lại cùng batch không đổi trạng thái (I4a); sửa nối tiếp không sinh conflict (I8); chỉ mục tên khớp và không có hai entry `Live` trùng `NameKey` trong một thư mục.
+- Không dùng chính engine để chấm engine: kỳ vọng tính từ "sự thật" của kịch bản (ai sửa từ base nào).
+
+## Task
+
+| Task | Acceptance (tối đa 3) | Files |
+|---|---|---|
+| E1 — Kiểu chuẩn | Kiểu SE1 parse/giới hạn; `apply` giữ chỉ mục tên và lịch sử; property chỉ mục khớp | index: Cargo.toml, src/lib.rs, src/model.rs, src/canonical.rs, tests/canonical.rs |
+| E2 — Nội dung–tồn tại | Bảng §5.1 đúng; verdict/stale/batch_reject; V5 mọi thứ tự | sync-engine: Cargo.toml, src/lib.rs, src/arbitrate.rs, tests/content.rs |
+| E3 — Tên, tạo, trùng tên | Bảng §5.2; khôi phục cha; gộp thư mục; vòng | src/names.rs, tests/names.rs |
+| E4 — Property thứ tự đến | I3/I4/I8/chỉ mục qua 10000 ca ở checkpoint | tests/order.rs |

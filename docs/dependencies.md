@@ -63,3 +63,7 @@ Truy vấn `https://crates.io/api/v1/crates/<crate>` và `/owners` ngày 2026-10
 |---|---|---|
 | serde_json 1.0.151, MIT OR Apache-2.0 (2026-07-20) | [serde-rs/json](https://github.com/serde-rs/json); owners `dtolnay`, `github:serde-rs:publish` (đã dùng làm dev ở identity-crypto) | Parse `Value` của phản hồi token/lỗi; không dùng derive. Body luôn bị giới hạn kích thước trước khi parse |
 | zeroize 1.9.1 | như identity-crypto | Xóa refresh token, client secret và form body khỏi RAM khi bỏ |
+
+## index — 2026-10-15
+
+Không có dependency thường mới: chỉ `cpfs-core-types` và `cpfs-path-model` (chiều CAPABILITY-MAP §3). Dev: proptest 1.11.0, cùng bản và cấu hình đã duyệt ở core-types. SQLite (`rusqlite` bundled, ADR-008) được thêm ở lát lưu trữ sau D29.

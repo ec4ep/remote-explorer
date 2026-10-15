@@ -211,6 +211,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpfs-index"
+version = "0.1.0"
+dependencies = [
+ "cpfs-core-types",
+ "cpfs-path-model",
+ "proptest",
+]
+
+[[package]]
 name = "cpfs-path-model"
 version = "0.1.0"
 dependencies = [
