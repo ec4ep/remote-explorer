@@ -19,6 +19,8 @@ use std::{
 
 pub const DB_FILE: &str = "state.db";
 pub const LOCK_FILE: &str = "state.lock";
+/// Cursor holding the last outbox position ever given (positions are never reused).
+pub const OUTBOX_LAST: &str = "outbox.last";
 
 /// Forward-only migrations; `PRAGMA user_version` is the number applied (ADR-008 §4).
 const MIGRATIONS: &[&str] = &[
@@ -736,11 +738,14 @@ impl Store {
                 }
             }
         }
-        for (entry, file_id) in write.file_ids {
+        // All removals before any insert: two entries may swap file ids in one write.
+        for (entry, _) in write.file_ids {
             tx.execute(
                 "DELETE FROM file_ids WHERE item = ?1 AND entry = ?2",
                 params![it, entry.as_bytes()],
             )?;
+        }
+        for (entry, file_id) in write.file_ids {
             if let Some(id) = file_id {
                 tx.execute(
                     "INSERT INTO file_ids VALUES (?1, ?2, ?3)",
@@ -754,19 +759,28 @@ impl Store {
                 params![it, id.as_bytes()],
             )?;
         }
+        // Positions only grow, also past proposals already settled and removed: the runtime
+        // tracks what it sent by position.
         let next: i64 = tx.query_row(
-            "SELECT coalesce(max(pos), 0) + 1 FROM outbox WHERE item = ?1",
-            params![it],
+            "SELECT max(coalesce((SELECT max(pos) FROM outbox WHERE item = ?1), 0),
+                        coalesce((SELECT value FROM cursors WHERE item = ?1 AND name = ?2), 0)) + 1",
+            params![it, OUTBOX_LAST],
             |r| r.get(0),
         )?;
-        for (offset, proposal) in write.queued.iter().enumerate() {
+        let mut last = next - 1;
+        for proposal in write.queued {
             let bytes = encode_proposal(proposal)?;
             // Frozen once: a proposal already queued keeps its first bytes (ADR-008 §2).
-            tx.execute(
+            let added = tx.execute(
                 "INSERT OR IGNORE INTO outbox VALUES (?1, ?2, ?3, ?4)",
-                params![it, proposal.id.as_bytes(), next + position(offset)?, bytes],
+                params![it, proposal.id.as_bytes(), last + 1, bytes],
             )?;
+            last += i64::try_from(added).map_err(|_| StoreError::Corrupt)?;
         }
+        tx.execute(
+            "INSERT OR REPLACE INTO cursors VALUES (?1, ?2, ?3)",
+            params![it, OUTBOX_LAST, last],
+        )?;
         for (name, value) in write.cursors {
             tx.execute(
                 "INSERT OR REPLACE INTO cursors VALUES (?1, ?2, ?3)",

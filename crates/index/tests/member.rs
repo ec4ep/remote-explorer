@@ -4,7 +4,7 @@
 use cpfs_core_types::{DeviceId, SyncItemId};
 use cpfs_index::{
     BlobId, Canonical, Content, EntryId, EntryKind, EntryState, Event, Intent, Mark, MemberWrite,
-    Op, Proposal, ProposalId, Seq, Sha256, Status, Store, Synced,
+    OUTBOX_LAST, Op, Proposal, ProposalId, Seq, Sha256, Status, Store, Synced,
 };
 use cpfs_path_model::Name;
 
@@ -103,6 +103,64 @@ fn member_state_round_trips_across_a_reopen() {
         store.load_member(SyncItemId::from_bytes([1; 16])).unwrap(),
         Default::default()
     );
+}
+
+/// Two entries swap file ids in one write (a conflict copy takes the old file, the canonical
+/// version a new one).
+#[test]
+fn file_ids_can_swap_in_one_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let ids = |pairs: &[(EntryId, Option<Vec<u8>>)]| {
+        let mut store = Store::open(dir.path()).unwrap();
+        store
+            .commit_member(
+                item(),
+                &MemberWrite {
+                    file_ids: pairs,
+                    ..MemberWrite::default()
+                },
+            )
+            .unwrap();
+        store.load_member(item()).unwrap().file_ids
+    };
+    ids(&[(id(1), Some(vec![1])), (id(2), Some(vec![2]))]);
+    let swapped = ids(&[(id(1), Some(vec![2])), (id(2), Some(vec![1]))]);
+    assert_eq!(swapped[&id(1)], vec![2]);
+    assert_eq!(swapped[&id(2)], vec![1]);
+}
+
+/// Positions are never reused, even after every queued proposal settled: the runtime sends by
+/// position and would otherwise never send the next one.
+#[test]
+fn outbox_positions_only_grow() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let write = |store: &mut Store, queued: &[Proposal], done: &[ProposalId]| {
+        store
+            .commit_member(
+                item(),
+                &MemberWrite {
+                    queued,
+                    done,
+                    ..MemberWrite::default()
+                },
+            )
+            .unwrap();
+    };
+    write(&mut store, &[proposal(1, 1), proposal(2, 1)], &[]);
+    let ids = [
+        ProposalId::from_bytes([1; 32]),
+        ProposalId::from_bytes([2; 32]),
+    ];
+    write(&mut store, &[], &ids);
+    assert!(store.load_member(item()).unwrap().outbox.is_empty());
+    // A repeat of a queued proposal takes no position.
+    write(&mut store, &[proposal(3, 1), proposal(3, 1)], &[]);
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    let state = store.load_member(item()).unwrap();
+    assert_eq!(state.outbox, vec![(3, proposal(3, 1))]);
+    assert_eq!(state.cursors[OUTBOX_LAST], 3);
 }
 
 #[test]

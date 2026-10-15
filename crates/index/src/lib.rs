@@ -19,4 +19,6 @@ pub use model::{
     ExistChange, Group, History, MAX_SEQ, Mark, ModelError, NameChange, Op, Proposal, ProposalId,
     RejectCode, Seq, Sha256, Status,
 };
-pub use store::{DB_FILE, Intent, LOCK_FILE, MemberState, MemberWrite, Store, StoreError};
+pub use store::{
+    DB_FILE, Intent, LOCK_FILE, MemberState, MemberWrite, OUTBOX_LAST, Store, StoreError,
+};
