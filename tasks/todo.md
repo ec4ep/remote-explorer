@@ -55,11 +55,20 @@
 - [x] PERF P1 — 10 000 file 18 s → 2,74 s (index `last_by`, prepared statement, `last_by_of`) `41e7234`; P2 — file 512 MiB 3,95 s `26758bf`.
 - [x] R6 — File mọi cỡ qua file nháp (GF9 `ee7c6b0`, `b7436e7`); luật 10 phút trình soạn thảo `c8b4aa3` (đối chứng bị bắt).
 - [ ] A1 — Binary `agent-desktop` (Linux, rồi Windows): chỉ còn đọc file cấu hình và gọi `Agent::round()`; chờ duyệt dòng `deny.toml` (pending-owner).
-- [ ] R7 — Còn lại: heartbeat `tl_head` + thu hồi thiết bị (bắt buộc đi cùng nhau), dọn blob/log cũ trên depot, vòng tròn đổi tên ở hub, resume tải lớn qua restart, `Disk` cho Windows (chờ `windows-probe`).
+- [x] R7a — Heartbeat + thu hồi + xoay khóa (D46) `7754479`; review `security-auditor` 2 High + 1 Medium + Low đã sửa `7bd6d87`, `72318da` (đối chứng bị bắt).
+- [x] R7b — Dọn blob đã bị thay trên depot sau 24 h (D47) `855461b`; transfer lớn tiếp tục giữa các vòng `6e42806`.
+- [ ] R7c — Còn lại: vòng tròn đổi tên (a↔b) ở hub, tiếp tục tải lớn qua restart tiến trình, `Disk` cho Windows (chờ `windows-probe`).
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
 ## Ghi chú phiên
+
+### Session note — 2026-10-16 (Claude Code, tự chạy) — thu hồi, heartbeat, dọn depot
+
+- **Xong:** R7a (heartbeat 6 h/72 h, thu hồi + xoay khóa, D46) và sửa 2 review bảo mật (counter head + epoch + mốc đồng hồ lưu bền; thu hồi theo thứ tự an toàn khi crash; máy vào sau xoay khóa đọc được nội dung cũ); R7b dọn blob cũ (D47); tiếp tục transfer lớn giữa các vòng.
+- **Verify:** `check.sh task` qua trước mỗi commit; checkpoint qua và đã push `7bd6d87`; các ca đối chứng đột biến (H1, H2, bọc mọi epoch, heartbeat, khóa cho máy bị thu hồi, GC `blob_refs`, resume gửi/tải) đều bị bắt.
+- **Sự cố:** một lần sửa tài liệu chạy hai lần (check fail giữa chừng) làm trùng mục R7b/D47 → đã gỡ `37b0b6e`. Từ đây sửa tài liệu chỉ sau khi check code qua, hoặc bằng thao tác không lặp.
+- **Chờ chủ dự án:** như trước (`deny.toml` cho binary agent, floor-guard, S-OQ7, H8, gói Windows).
 
 ### Session note — 2026-10-15 (tiếp 2, Claude Code, tự chạy) — agent, hiệu năng, file lớn
 
