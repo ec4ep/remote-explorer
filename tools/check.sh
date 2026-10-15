@@ -81,6 +81,15 @@ else
   skip "C2-C9, C13-C14: no Cargo workspace yet (it starts at S0)"
 fi
 
+# tools/fs-oracle sits outside the workspace (D41): format, lint and test it on its own manifest.
+if [ -f tools/fs-oracle/Cargo.toml ] && { [ "$stage" = checkpoint ] || touches '^(tools/fs-oracle/|crates/path-model/)'; }; then
+  step "C2-C5 tools/fs-oracle (outside the workspace)"
+  oracle=(--manifest-path tools/fs-oracle/Cargo.toml)
+  run C2 cargo fmt "${oracle[@]}" --check
+  run C3 cargo clippy "${oracle[@]}" --locked --all-targets -- -D warnings
+  [ "$stage" = fast ] || run C5 cargo test "${oracle[@]}" --locked
+fi
+
 if [ "$stage" != fast ] && [ -f Cargo.toml ]; then
   # C5 tests and C6 changed-line coverage: one test run, instrumented (no second run for the number).
   step "C5 tests with coverage (cargo llvm-cov)"

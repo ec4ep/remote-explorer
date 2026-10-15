@@ -8,3 +8,12 @@ export CC_x86_64_pc_windows_gnu="$cpfs_repo/tools/.platforms/llvm-mingw/bin/x86_
 export CXX_x86_64_pc_windows_gnu="$cpfs_repo/tools/.platforms/llvm-mingw/bin/x86_64-w64-mingw32-clang++"
 export AR_x86_64_pc_windows_gnu="$cpfs_repo/tools/.platforms/llvm-mingw/bin/llvm-ar"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$CC_x86_64_pc_windows_gnu"
+# llvm-mingw ships libunwind and compiler-rt, not the libgcc_eh/libgcc that the windows-gnu
+# target links: a local shim maps them (needed to link, not to check).
+cpfs_shim="$cpfs_repo/tools/.platforms/mingw-shim"
+if { [ ! -e "$cpfs_shim/libgcc.a" ] || [ ! -e "$cpfs_shim/libgcc_eh.a" ]; } && [ -d "$cpfs_repo/tools/.platforms/llvm-mingw" ]; then
+  mkdir -p "$cpfs_shim" &&
+    ln -sf ../llvm-mingw/x86_64-w64-mingw32/lib/libunwind.a "$cpfs_shim/libgcc_eh.a" &&
+    "$cpfs_repo/tools/.platforms/llvm-mingw/bin/llvm-ar" rcs "$cpfs_shim/libgcc.a"
+fi
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$cpfs_shim"

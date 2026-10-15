@@ -85,18 +85,18 @@ cargo test -p cpfs-path-model
 PROPTEST_CASES=10000 cargo test -p cpfs-path-model --release
 cargo clippy -p cpfs-path-model --all-targets -- -D warnings
 
-# Oracle trên hệ file thật (mục 5.3): --mode families (bộ names.txt) hoặc --mode sweep (quét toàn bộ code point)
-cargo run -p cpfs-path-model --example fs_oracle -- \
-    --mode families --target linux --dir "$(mktemp -d)" --out target/oracle-linux.txt
+# Oracle trên hệ file thật (mục 5.3, D41): crate riêng tools/fs-oracle, ngoài workspace.
+# --dir phải chưa tồn tại: oracle tự tạo và tự xóa khi xong. Mã thoát 1 khi có vi phạm hoặc bỏ sót.
+cargo run --release --manifest-path tools/fs-oracle/Cargo.toml -- \
+    --mode families --target linux --dir "$(mktemp -u)" --out target/oracle-linux.txt
 
-# Windows: agent build, chủ dự án chạy bằng user thường
-tools/cross-windows.sh example fs_oracle          # tạo target/windows-tests/fs_oracle.exe
-#   PowerShell: .\fs_oracle.exe --mode sweep --target windows --dir $env:TEMP\cpfs-oracle --out $env:TEMP\cpfs-oracle-windows.txt
+# Windows: agent build gói zip, chủ dự án chạy run.cmd bằng user thường (D30)
+tools/build-windows-bundle.sh                     # tạo target/windows-bundle/cpfs-windows-test.zip
 
 # Android: chạy trên máy 26.04, với emulator API 36 hoặc CPH2743 (CPH2743 cần chủ dự án đồng ý)
-cargo ndk -t arm64-v8a build -p cpfs-path-model --example fs_oracle --release
-adb push target/aarch64-linux-android/release/examples/fs_oracle /data/local/tmp/
-adb shell /data/local/tmp/fs_oracle --mode sweep --target android \
+cargo ndk -t arm64-v8a build --release --manifest-path tools/fs-oracle/Cargo.toml
+adb push tools/fs-oracle/target/aarch64-linux-android/release/fs-oracle /data/local/tmp/
+adb shell /data/local/tmp/fs-oracle --mode sweep --target android \
     --dir /storage/emulated/0/CpfsSpike/oracle --out /data/local/tmp/oracle-android.txt
 adb pull /data/local/tmp/oracle-android.txt target/
 
@@ -104,7 +104,7 @@ adb pull /data/local/tmp/oracle-android.txt target/
 python3 tools/key-reference.py --out crates/path-model/tests/fixtures/keys.reference
 ```
 
-Cú pháp `cargo ndk … build --example` được xác minh ở task đầu tiên dùng tới nó (`source-driven-development`). Trên Android, oracle còn phải chạy trong process của app có All files access (mục 5.3); lệnh cho việc đó có khi có `android-app` hoặc app probe.
+Cú pháp `cargo ndk … build --manifest-path` được xác minh ở task đầu tiên dùng tới nó (`source-driven-development`). Trên Android, oracle còn phải chạy trong process của app có All files access (mục 5.3); lệnh cho việc đó có khi có `android-app` hoặc app probe.
 
 ## 3. Project Structure
 
@@ -126,8 +126,7 @@ crates/path-model/
 │   ├── fixtures/fs-equivalence/    kết quả sweep của oracle cho từng hệ file: lớp tên trùng nhau, ký tự bị từ chối
 │   ├── rules.rs                    test theo bảng cho từng luật ở mục 1.3
 │   └── prop_names.rs               property test P1–P7
-└── examples/
-    └── fs_oracle.rs                oracle trên hệ file thật: có IO, không thuộc thư viện
+tools/fs-oracle/                    oracle trên hệ file thật: có IO, ngoài workspace (D41)
 ```
 
 - `names.txt` có định dạng đơn giản để không cần thêm dependency:
@@ -217,7 +216,7 @@ Bộ sinh tên gồm:
 
 ### 5.3 Oracle trên hệ file thật
 
-`examples/fs_oracle.rs` đem tên thật thử trên một hệ file thật, rồi so với dự đoán của `path-model`. Thiết kế dưới đây được viết để tránh các kiểu "tự tin giả" mà review đã chỉ ra.
+`tools/fs-oracle` (D41) đem tên thật thử trên một hệ file thật, rồi so với dự đoán của `path-model`. Thiết kế dưới đây được viết để tránh các kiểu "tự tin giả" mà review đã chỉ ra.
 
 **Nguyên tắc:**
 - **Mọi tên của một lần chạy nằm trong cùng một thư mục**, để phát hiện được cả trùng nhau giữa các nhóm mà người viết fixture không nghĩ tới. Mỗi tên được tạo bằng `create_new`, với nội dung riêng (số thứ tự của tên đó).
@@ -239,11 +238,21 @@ Bộ sinh tên gồm:
   - chạy dưới `adb shell` và trong process của app có All files access, vì UID của shell có thể được MediaProvider đối xử khác;
   - chạy ở một thư mục cấp cao do MediaProvider quản lý (`Music/`, `Download/`) và ở một thư mục thường (`CpfsSpike/`).
 
+**Định dạng báo cáo (D41, v2):** text, mỗi dòng một bản ghi, các cột ngăn bằng TAB, tên viết theo cách thoát của `names.txt`. Loại dòng: `same` (hệ file coi hai tên là một, kèm thao tác; `create-group` là hai tên cùng trùng vào một entry), `violation`, `rejected`, `miss`, `cautious`, `e1` (kết quả đổi tên chỉ khác cách viết: `renamed`, `kept`…), `error`, `blind` (thao tác không qua đối chứng nên không được dùng), `unknown`, `stray`, `skipped`. Hai dòng đầu là header (gồm độ phủ của sweep) và số đếm. Mã thoát 1 khi có vi phạm hoặc bỏ sót, 3 khi có bằng chứng không kết luận được trên cặp tên có ý nghĩa.
+
+**Đã đo (2026-10-15):**
+- btrfs và tmpfs (Fedora, kernel 7.1): `families` 0 vi phạm, 0 bỏ sót. Chỉ các tên dài hơn 255 byte bị từ chối, và `validate` cũng từ chối chúng.
+- tmpfs casefold (kernel 7.1): `families` 540 cặp trùng; `sweep` 179 854 tên (BMP, mọi code point ngoài BMP đã gán trừ vùng riêng, dạng NFD của mọi ký tự phân rã được) 15 046 cặp trùng; cả hai 0 vi phạm, 0 không kết luận. Kết quả sweep ở `fixtures/fs-equivalence/linux-casefold-tmpfs.txt`.
+  - Kernel này **vẫn bỏ qua** ký tự default-ignorable (`❤️≡❤`, `a\u{200b}b≡ab`, cả khối tag và variation selector), nên luật gộp (a) là cần thiết với casefold của Linux.
+  - **Đổi tên chỉ khác hoa/thường bằng `rename(2)` không có tác dụng** trên thư mục casefold (108 `kept`, 6 `renamed` là các cặp khác nhau cả sau casefold, vd `ß`/`ss`). Adapter Linux/Android phải đổi tên qua tên tạm cho e1 (§5.5).
+- Android (FUSE, MediaProvider) và NTFS vẫn phải đo riêng. Kết quả NTFS chờ gói thử Windows (D30).
+
 **Hai chế độ chạy:**
 - `--mode families`: chạy bộ `names.txt`. Chạy mỗi khi bảng luật hoặc bảng gộp thay đổi.
-- `--mode sweep`: quét toàn bộ code point.
+- `--mode sweep`: quét toàn bộ code point. Chỉ đo file; các thao tác trên thư mục chạy ở `families` (D41).
   - **NTFS:** mỗi đơn vị UTF-16 trong BMP (U+0000–U+FFFF, trừ surrogate) được đặt vào khuôn `a<c>.txt`. NTFS upcase **từng đơn vị UTF-16 một**, nên khoảng 65 000 tên này mô tả **đầy đủ** quan hệ hoa/thường của NTFS. Thêm một mẫu ký tự ngoài BMP.
   - **Android:** mọi code point đã được gán trong Unicode, cộng dạng NFD của mỗi ký tự dựng sẵn, và các cặp hoa/thường.
+    `tools/fs-oracle` làm đúng như vậy cho `--target linux|android` (D41). Riêng cặp hoa/thường gồm nhiều ký tự (vd `ß`/`SS` dạng chuỗi) chỉ có trong `names.txt`.
   - Kết quả ghi vào `tests/fixtures/fs-equivalence/<fs>.txt`: các lớp tên bị coi là một, và các ký tự bị từ chối. File này được commit, rồi dùng cho P3 và cho FS giả của `sim-harness`.
   - Sweep trên CPH2743 tạo rồi xóa khoảng 150 000 file test trong `CpfsSpike/oracle`, nên **cần chủ dự án đồng ý trước**.
 

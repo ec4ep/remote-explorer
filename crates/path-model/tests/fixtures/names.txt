@@ -1,0 +1,36 @@
+# Bộ tên khó cho fs-oracle (dữ liệu giả, SPEC-path-model §5.3).
+# Mỗi dòng là một nhóm biến thể, ngăn cách bằng TAB. Ký tự đặc biệt viết \u{…}, dấu \ viết \\.
+# Dòng trống và dòng bắt đầu bằng # bị bỏ qua. Tên dài được oracle tự sinh.
+a.txt	A.txt	a.TXT	A.TXT
+Báo cáo.txt	Ba\u{301}o ca\u{301}o.txt	BÁO CÁO.txt	BA\u{301}O CA\u{301}O.txt
+Tiếng Việt.txt	Tie\u{302}\u{301}ng Vie\u{323}\u{302}t.txt	TIẾNG VIỆT.txt	tiếng việt.txt
+đ.txt	Đ.txt
+ß.txt	ẞ.txt	ss.txt	SS.txt
+σ.txt	ς.txt	Σ.txt
+ǆ.txt	ǅ.txt	Ǆ.txt
+ﬁ.txt	fi.txt	FI.txt
+k.txt	K.txt	\u{212a}.txt
+å.txt	Å.txt	\u{212b}.txt	A\u{30a}.txt	a\u{30a}.txt
+ı.txt	i.txt	I.txt	İ.txt	i\u{307}.txt
+ω.txt	Ω.txt	\u{2126}.txt
+ǰ.txt	J\u{30c}.txt	j\u{30c}.txt
+ⅻ.txt	Ⅻ.txt
+ⓐ.txt	Ⓐ.txt
+ꭰ.txt	Ꭰ.txt	ᏸ.txt	Ᏸ.txt
+ⱥ.txt	Ⱥ.txt	ɐ.txt	Ɐ.txt
+ꞵ.txt	Ꞵ.txt
+𐐨.txt	𐐀.txt
+𞤢.txt	𞤀.txt
+❤.txt	❤\u{fe0f}.txt
+ab.txt	a\u{200b}b.txt	a\u{ad}b.txt	a\u{200d}b.txt	\u{feff}ab.txt
+NUL.txt	nul.txt	NUL	nul	NUL .txt
+CON	con.txt	AUX	PRN	COM1	LPT1	COM0	LPT0	COM\u{b9}	LPT\u{b2}	COM\u{b3}	LPT\u{b3}	COM1.txt	CONIN$	CONOUT$
+x	x.	x..	x\u{20}	x. .
+x:y.txt	x<y.txt	x>y.txt	x"y.txt	x\\y.txt	x|y.txt	x?y.txt	x*y.txt
+x\u{1}y.txt	x\u{1f}y.txt	x\u{7f}y.txt	x\u{9}y.txt
+desktop.ini	Desktop.ini	DESKTOP.INI	Thumbs.db	.DS_Store
+abcdefghij.txt	ABCDEF~1.TXT	abcdef~1.txt	PROGRA~1
+\u{20}lead.txt	lead.txt
+Việt.txt	Vie\u{323}\u{302}t.txt	Vie\u{302}\u{323}t.txt
+한.txt	\u{1112}\u{1161}\u{11ab}.txt
+Ａ.txt	ａ.txt	A.txt
