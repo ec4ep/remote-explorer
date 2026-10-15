@@ -27,7 +27,7 @@ Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39
 | Tạo OAuth client (desktop + Android) trong Cloud project, thêm GitHub Pages vào Branding và publish | D31, D32 | Trước S0 trên Drive thật |
 | ~~Tạo khóa SSH cho máy làm việc vào 26.04~~ (xong 2026-10-15) | D34 | Xong |
 | Chạy gói thử Windows bằng một tài khoản Windows riêng, gửi lại `ket-qua-<giờ>.zip`. Gói: `target/windows-bundle/cpfs-windows-test.zip` trên máy làm việc (build lại bằng `tools/build-windows-bundle.sh`; agent gửi SHA-256 của zip qua chat). Chủ dự án chọn cách chép sang máy Windows (USB, tự gửi cho mình…) | D30, D41 | **Gói đã sẵn sàng** |
-| Chọn chỗ chứa cho Drive: tài khoản Google hiện tại đã hết bộ nhớ. Khuyến nghị tài khoản Google riêng cho app (15 GB, tách khỏi Gmail/Photos), cộng Google One nếu cần; phương án khác: dọn tài khoản, hoặc đổi thiết kế cho Drive chỉ làm trạm trung chuyển (ADR-004) | D13, D31 | Trước S0 trên Drive thật |
+| Chọn kênh trung chuyển (2026-10-15: gói Google 5 TB của D13 không còn; chủ dự án đang cân nhắc trả phí). Phương án đã trình bày: Backblaze B2 (~$6,95/TB/tháng, S3, trả theo dùng), Hetzner Storage Box (1 TB €3,2/tháng, WebDAV qua 443 cần thử qua proxy), Cloudflare R2 ($0,015/GB), Google One (không sửa code); miễn phí thì tài khoản Google mới 15 GB + chế độ trung chuyển (xóa sau khi mọi máy nhận). Chọn B2/R2/Hetzner thì cần đồng ý cho thử CONNECT tới endpoint mới (chỉ đọc) và ghi quyết định thay D13 | D13, D31, ADR-004 | Trước S0 trên kênh thật; phần đồng bộ không phụ thuộc kênh vẫn làm tiếp |
 | Cắm điện thoại CPH2743, bật USB debugging | D34 | Khi tới lát Android |
 
 Các kiểm thẩm định bên ngoài chưa chạy sẽ ghi rõ là chưa kiểm chứng, không đổi thành PASS để coi kế hoạch hoàn thành.
