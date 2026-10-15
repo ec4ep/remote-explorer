@@ -18,11 +18,13 @@ webpki-roots = "=1.0.9"
 hyper = { version = "=1.11.0", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 http-body-util = "=0.1.4"
+sha2 = "=0.11.0"
 
 [dev-dependencies]
 cpfs-core-types = { workspace = true, features = ["testing"] }
 tokio = { version = "=1.53.1", default-features = false, features = ["rt", "macros", "net", "io-util", "time"] }
 rcgen = { version = "=0.14.9", default-features = false, features = ["ring"] }
+proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

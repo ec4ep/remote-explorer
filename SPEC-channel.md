@@ -17,7 +17,7 @@ Lịch sử: crate trước là `drive-channel` (client Google Drive, D13). D42 
 
 - `ObjectName`: ASCII `[a-z0-9._-]` theo từng đoạn ngăn bằng `/`, 1–8 đoạn, mỗi đoạn 1–64 byte, tổng ≤ 255 byte; không đoạn rỗng, `.`, `..` hay bắt đầu bằng `.`. Tên do bố cục ADR-004 §4 sinh, đã mờ (ID, số thứ tự), không chứa tên file.
 - `Digest` = SHA-256 của byte đúng như lưu (ciphertext).
-- **Chữ ký request:** header `Cpfs-Auth: v1 device=<DeviceId>, ts=<ms Unix>, nonce=<32 hex>, sig=<base64url Ed25519>`. Chuỗi ký: `cpfs-depot-v1\n<host>\n<METHOD>\n<path và query đúng như gửi>\n<hex SHA-256 body>\n<ts>\n<nonce>`. Body rỗng dùng SHA-256 của chuỗi rỗng.
+- **Chữ ký request:** header `Cpfs-Auth: v1 device=<DeviceId>, ts=<ms Unix>, nonce=<32 hex>, sig=<128 hex Ed25519>` (hex chữ thường, không cần thêm dependency mã hóa). Client ký qua trait `Signer` (runtime cài trên danh tính thiết bị), nên `channel` không giữ khóa và không phụ thuộc `identity-crypto`. Chuỗi ký: `cpfs-depot-v1\n<host>\n<METHOD>\n<path và query đúng như gửi>\n<hex SHA-256 body>\n<ts>\n<nonce>`. Body rỗng dùng SHA-256 của chuỗi rỗng.
 - Danh sách và feed trả **TSV có giới hạn** (mỗi dòng ≤ 512 byte, ≤ 1000 dòng một trang), không cần dependency JSON; parse lỗi → `Malformed`.
 
 ## CH3. Giao thức HTTP của depot
@@ -43,8 +43,8 @@ Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, requ
 - Nghe **chỉ** `127.0.0.1:<port>`; `cloudflared` nối vào. Cấu hình: thư mục gốc, cổng, khóa gốc tin cậy được ghim, giới hạn.
 - **Thành viên:** đọc `trust/tl-<n>` mới nhất, kiểm chuỗi bằng `identity-crypto` (`TrustState::restore` với khóa ghim); chỉ thành viên trong danh sách hiện hành mới đọc/ghi. Thu hồi có hiệu lực ngay khi có danh sách mới.
 - **Chống phát lại:** `|ts − giờ depot| ≤ 10 phút`; nonce đã thấy trong cửa sổ bị từ chối (bảng nonce có hạn).
-- **Giới hạn:** object nhỏ 4 MiB, object lớn ≤ 64 GiB, ≤ 16 phiên mở mỗi thiết bị, ≤ 50 request/s mỗi thiết bị (burst 100); từ chối ghi (`507`) khi ổ còn dưới max(5 %, 10 GiB) trống.
-- **Lưu trữ:** root có marker `.cpfs-depot`; object ở `o/<2 hex>/<hex SHA-256 của tên>`; phiên ở `tmp/`; commit bằng đổi tên không ghi đè. Mọi ghi/xóa qua lớp path có giới hạn của `platform-adapters`. Metadata, feed, phiên và nonce ở `depot.db` (SQLite, WAL, `synchronous=FULL`, một writer; như ADR-008).
+- **Giới hạn:** object nhỏ 4 MiB, object lớn ≤ 64 GiB, ≤ 16 phiên mở mỗi thiết bị, ≤ 50 request/s mỗi thiết bị (burst 100); từ chối ghi (`507`) khi tổng dung lượng vượt `max_bytes`.
+- **Lưu trữ (chốt 2026-10-15, D22):** mọi thứ trong **một file SQLite** `depot.db` ở thư mục dữ liệu của depot (WAL, `synchronous=FULL`, `auto_vacuum=INCREMENTAL`, một writer; như ADR-008): object được chia thành khối ≤ 4 MiB trong bảng `chunks`, phiên upload giữ khối của nó cho tới khi commit, commit là một transaction đổi chủ khối. Lý do: depot không phải xóa hay đổi tên file nào, nên không cần lớp path của Windows (chưa có); commit nguyên tử; sao lưu là chép một file. Giới hạn tổng dung lượng bằng cấu hình `max_bytes` (thay cho kiểm dung lượng ổ còn trống, cần API riêng từng nền tảng).
 - Log `info`: phương thức, mã trạng thái, kích thước, thời gian, 8 ký tự đầu của DeviceId; không có tên object đầy đủ, token hay nội dung.
 
 ## Kiểm
@@ -58,9 +58,9 @@ Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, requ
 | Task | Acceptance (tối đa 3) | Files |
 |---|---|---|
 | H0 — Dọn Drive/Oracle (xong) | Còn `net` + `pace` + `ChannelError`; 20 test qua; chính sách và selftest theo tên mới | crates/channel/** |
-| H1 — Kiểu giao thức | `ObjectName` từ chối mọi tên ngoài CH2 (property, không panic); chuỗi ký tất định; TSV khứ hồi | src/proto.rs, tests/proto.rs |
+| H1 — Kiểu giao thức (xong) | `ObjectName` từ chối mọi tên ngoài CH2 (property, không panic); chuỗi ký tất định; TSV khứ hồi | src/proto.rs, tests/proto.rs |
 | H2 — Trait + depot trong bộ nhớ | Contract suite CH3 qua trên bản trong bộ nhớ, kể cả mất phản hồi sau commit | src/lib.rs, src/memory.rs, tests/contract.rs |
-| H3 — Lưu trữ depot | Ghi qua lớp path có giới hạn; crash giữa commit không để object dở; feed bền | crates/depot/src/store.rs |
+| H3 — Lưu trữ depot | Khối trong SQLite; crash giữa commit không để object dở; feed bền | crates/depot/src/store.rs |
 | H4 — Server depot + xác thực | Mọi ca bảo mật ở "Kiểm"; chỉ nghe loopback | crates/depot/src/{server,auth}.rs |
 | H5 — Client HTTP | Contract suite qua trên depot thật, qua loopback và qua proxy + TLS cục bộ | src/client.rs, tests/client.rs |
 | H6 — Review và thử thật | `security-auditor` không còn Critical/High; quick tunnel đọc được từ máy công ty | — |

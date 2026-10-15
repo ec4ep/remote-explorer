@@ -37,7 +37,7 @@ Windows agent ─HTTP───────────────────�
 - **Thu hồi có hiệu lực ngay ở depot:** thiết bị bị gỡ khỏi `trust_list` không còn đọc hay ghi được gì. Đây là điểm mạnh hơn Drive, nơi refresh token của bất kỳ máy nào cũng có toàn quyền (ADR-005 §1).
 - **Ghép thiết bị mới:** máy chưa là thành viên chỉ được ghi đúng một object vào vùng `join/`, kèm một token suy ra một chiều từ khóa lời mời (`HKDF(k_inv, "cpfs/depot-join")`). Depot chỉ biết SHA-256 của token, lấy từ lời mời mà một thành viên đã đăng. Token bị lộ chỉ cho phép ghi thêm một `join_request` mà máy mời vẫn kiểm HMAC như cũ (ADR-005).
 - **Chống làm đầy đĩa:** giới hạn kích thước object, phiên upload và tổng dung lượng; từ chối ghi khi ổ còn dưới ngưỡng trống cấu hình; giới hạn tần suất theo thiết bị.
-- Depot chỉ ghi vào **một thư mục gốc** do chủ dự án chọn, qua lớp path có giới hạn của `platform-adapters` (root allowlist, marker, không theo symlink), với tên file do depot tự sinh.
+- Depot chỉ ghi vào **một file SQLite** trong thư mục dữ liệu do chủ dự án chọn; không xóa, không đổi tên file nào trên đĩa.
 
 ### 3. Nguyên thủy của depot
 
@@ -56,8 +56,7 @@ Mọi thao tác ghi idempotent khi gửi lại (cùng tên, cùng digest → tr�
 
 ### 4. Lưu trữ trên Windows
 
-- Thư mục gốc có marker; object lưu dưới tên do depot sinh (hex của SHA-256 tên object), phiên upload ở thư mục tạm cùng ổ, commit bằng đổi tên không ghi đè.
-- Metadata và feed thay đổi ở một SQLite riêng của depot (cùng cách cấu hình như ADR-008: WAL, `synchronous=FULL`, một writer).
+- Mọi object, phiên upload, metadata và feed thay đổi nằm trong **một file SQLite** của depot (WAL, `synchronous=FULL`, một writer, như ADR-008); object chia thành khối ≤ 4 MiB. Depot không xóa hay đổi tên file nào, nên không cần lớp path của Windows; commit là một transaction (SPEC-channel CH4).
 
 ### 5. Sẵn sàng
 

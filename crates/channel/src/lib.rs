@@ -5,6 +5,7 @@
 mod error;
 mod net;
 mod pace;
+pub mod proto;
 
 pub use error::ChannelError;
 pub use net::{
