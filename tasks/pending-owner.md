@@ -19,6 +19,15 @@ Theo yêu cầu D25, file này giữ các mục cần chủ dự án trả lời
 
 Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39 trong DECISIONS.
 
+## Cần chủ dự án duyệt (gom 2026-10-15)
+
+| Mục | Đề xuất của agent | Vì sao cần duyệt |
+|---|---|---|
+| Che chuỗi bí mật trong báo cáo của floor-guard | `tools/floor-guard.mjs` dòng 107 chỉ che chuỗi ≥ 20 ký tự có **cả chữ lẫn số**. Token chỉ gồm chữ không bị che: ca đối chứng G30 (token giả ngẫu nhiên) fail khoảng 0,2% số lần chạy, đã gặp một lần ở `check.sh task` 2026-10-15 (chạy lại thì qua). Đề xuất: che mọi chuỗi ≥ 20 ký tự có chữ và (có số **hoặc** dài ≥ 32), và cho G30 thêm một token chỉ gồm chữ. Đây là siết bar | Mọi sửa đổi file guard đều bị chính guard chặn (`guard-changed`), phải chủ dự án review và commit riêng |
+| S-OQ7: cho `sim-harness` chạy `core-runtime`/`transfer` thật | Thêm `cpfs-sim-harness` vào `wrappers` của `cpfs-transfer`, `cpfs-core-runtime` (và `cpfs-scanner` khi có) trong `deny.toml`, chỉ ở `[dev-dependencies]`. Khi đó mô phỏng ngẫu nhiên (I3/I7/I8) chạy trên vòng hub/thành viên thật với `MemoryDepot` có tiêm lỗi | Nới `wrappers` là nới policy |
+| `deny.toml`: dòng `wrappers = []` của `cpfs-agent-desktop`, `cpfs-core-ffi` | Khi tạo hai crate này, dòng `wrappers = []` sẽ cấm chính crate đó (đã gặp với `cpfs-depot`). Đề xuất xóa hai dòng đó lúc tạo crate (binary/cdylib vốn không ai phụ thuộc vào được) | Sửa `deny.toml` |
+| H8: chạy depot thật qua Internet với dữ liệu giả | Chạy `cpfs-depot` trên máy Windows sau tunnel, máy công ty gửi vài object giả (byte ngẫu nhiên đã mã hóa, không phải file thật) để đo độ trễ/thông lượng thật | CLAUDE.md: upload ra Internet để test cần đồng ý từng lần |
+
 ## Việc chủ dự án cần tự làm khi tới lúc
 
 | Việc | Cho | Khi nào |
@@ -28,7 +37,7 @@ Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39
 | ~~Tạo khóa SSH cho máy làm việc vào 26.04~~ (xong 2026-10-15) | D34 | Xong |
 | Chạy gói thử Windows bằng một tài khoản Windows riêng, gửi lại `ket-qua-<giờ>.zip`. Gói: `target/windows-bundle/cpfs-windows-test.zip` trên máy làm việc (build lại bằng `tools/build-windows-bundle.sh`; agent gửi SHA-256 của zip qua chat). Chủ dự án chọn cách chép sang máy Windows (USB, tự gửi cho mình…) | D30, D41 | **Gói đã sẵn sàng** |
 | ~~Chọn kênh trung chuyển~~ → **D42 (2026-10-15): depot trên máy Windows ở nhà + Cloudflare Tunnel** | D42 | Xong |
-| Thử sớm đường đi (chỉ đọc): trên máy Windows cài `cloudflared`, chạy `cloudflared tunnel --hello-world`, gửi agent địa chỉ `https://….trycloudflare.com` hiện ra; agent GET thử từ máy công ty qua proxy (không upload gì) | D42, ADR-009 | Càng sớm càng tốt: đây là rủi ro lớn nhất của D42 |
+| ~~Thử sớm đường đi (chỉ đọc) qua quick tunnel~~ (xong 2026-10-15: GET qua proxy công ty tới `trycloudflare.com` thành công với `--protocol http2`, ADR-009) | D42 | Xong |
 | Tạo tài khoản Cloudflare (miễn phí) và, nếu muốn địa chỉ cố định, một tên miền (khoảng 10 USD/năm, mua ở Cloudflare Registrar hay nơi khác rồi trỏ về Cloudflare) | D42 | Trước khi chạy depot thật (H6) |
 | Cắm điện thoại CPH2743, bật USB debugging | D34 | Khi tới lát Android |
 
