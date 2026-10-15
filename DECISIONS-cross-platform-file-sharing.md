@@ -61,6 +61,7 @@
 | **D37** | Developer verification cho APK cài tay (R8) | **Để sau;** agent theo dõi và nhắc trước khi quy định áp dụng cho Việt Nam, lúc đó chủ dự án quyết đăng ký. | Chủ dự án chọn 2026-10-15. |
 | **D38** | Rủi ro R8–R14 và ADR-005 Q6 | **Chấp nhận tất cả,** kèm phương án ở mục 5; chấp nhận admin công ty đọc được khóa/token trên máy Ubuntu (đã có D6). | Chủ dự án chọn 2026-10-15. |
 | **D39** | Các hành vi người dùng thấy do agent chọn theo khuyến nghị | **Chấp nhận tất cả:** Ubuntu tắt > 3 ngày thì mọi item dừng (ADR-005 Q5); item W↔A do Windows làm hub (ADR-002 Q1); bản cũ vào thùng rác khi bị thay (S-OQ5); chặn thay đổi hàng loạt ≥ 50 file/20% (S-OQ6); luật 10 phút (ADR-003 Q7); xóa/sửa theo ưu tiên, di chuyển/xóa thì xóa thắng (ADR-003 Q1–Q2); hai ngoại lệ I4b khi gộp; Music `bulk` ngoài 08–18h, chunk ≤ 16 MiB (ADR-004 Q2, Q5); tên không hợp lệ bỏ qua và báo cáo, không sync thuộc tính (ADR-006); thùng rác app Android 30 ngày, Windows lùi về thùng rác app, khôi phục desktop qua hệ điều hành (ADR-007); mã ghép 52 ký tự/QR, không khóa khôi phục, thu hồi không mã hóa lại blob cũ (ADR-005); polling hub 10 s / desktop 15 s (ADR-002 Q4). | Chủ dự án chọn 2026-10-15. |
+| **D40** | Push lên GitHub bằng SSH key có sẵn trên máy Ubuntu 26.04 (bổ sung D33) | **Cho phép riêng git (push/fetch) tới `ssh.github.com:443` qua CONNECT của proxy chính thức `proxy.hcm.fpt.vn:80`.** Không dùng cho bất kỳ giao thức hay đích nào khác; không mở cổng vào, không tunnel ngược. Agent vào máy 26.04 bằng khóa riêng giới hạn `from=` IP máy làm việc (D34) để push. | Chủ dự án chọn "cách 2" ngày 2026-10-15, sau khi được báo đây là chạy SSH trên cổng của HTTPS và nên kiểm chính sách mạng công ty. Ngoại lệ hẹp này được ghi vào luật cứng của CLAUDE.md. |
 
 ## 3. Mặc định do agent đề xuất, chủ dự án đã chấp nhận
 
@@ -127,3 +128,4 @@
 | 2026-10-15 | Thêm D28 theo câu trả lời "cho phép commit local": agent commit local, chưa push. |
 | 2026-10-15 | Thêm D29 theo quyền D22: lõi phân xử và kiểu dữ liệu chuẩn trước lớp SQLite. |
 | 2026-10-15 | Thêm D30–D39 theo câu trả lời của chủ dự án (Windows, Drive thật, OAuth, Git, thiết bị, pilot, thứ tự, R8, rủi ro, mặc định hành vi). D33 thay D11. Chép R8–R14 sang mục 5. |
+| 2026-10-15 | Thêm D40: ngoại lệ hẹp cho git over SSH tới `ssh.github.com:443` qua proxy chính thức, theo lựa chọn của chủ dự án. |
