@@ -1,0 +1,325 @@
+# tasks/todo.md
+
+> Kế hoạch hiện tại: `tasks/plan.md`. D22 cho phép agent tự chốt kỹ thuật và tiến hành các lát cục bộ; ghi chú phiên được giữ đầy đủ bên dưới.
+
+## Task hiện tại
+
+- [x] N0 — Môi trường native, C15 49/49 qua, gồm dev-only license controls.
+- [x] N1 — Workspace và vai trò thiết bị; `task` qua.
+- [x] N2 — Định danh mờ canonical; 10 test qua, changed-line coverage 100%, `task` qua.
+- [x] N3 — Clock/lịch, 3035 fixture Python và compiler contracts đúng diagnostic.
+- [x] N4 — Clock giả, fractional overflow và concurrent advances qua.
+- [x] N5 — Phân loại lỗi và log che dữ liệu; bytes/Unicode và trạng thái hasher qua.
+- [x] K1 — Checkpoint core; review test-engineer đã sửa; property 10000 và cross Windows/Android Rust thuần qua. Packaging/runtime thiết bị chưa kiểm.
+- [x] P1 — Tên và path giữ nguyên cách viết; task qua.
+- [x] P2 — ICU4X2.3.0, 6056 Python fixtures và SHA256 full Unicode golden qua.
+- [x] P3 — Kiểm theo profile và ValidPath; compiler từ chối raw/wrong/forged profiles.
+- [x] P4 — Conflict/collision/ignore; review sửa reserved-name truncation, original key và canonical dot segments.
+- [x] K2 — Checkpoint native/property10000 qua sau sửa review; NTFS/ColorOS oracle chưa được chạy.
+- [x] C1–C3 — Identity/envelope/HPKE/STREAM unit, RFC8032/9180/5869 và checkpoint native qua; security review chưa thấy bypass trong primitive, có yêu cầu integration đã ghi.
+- [x] C4 — Pairing/trust: security-auditor review 2026-10-15 (0 Critical/High); sửa M1 restore theo floor, L1 signer có kiểm, L2/L3 admission theo trust state; đối chứng 3/3 bị bắt; `task` qua. Ledger spent-invitation bền và revoked anchor (M2) chuyển sang index/wire trước phát hành.
+- [x] D1a — `cpfs-drive-channel`: trait async, `FakeDrive` (ID sinh sẵn/409, changes gộp, resumable 256 KiB/7 ngày, Range/416, lỗi tiêm, thao tác ngoài luồng), contract suite 14 test; đối chứng 3/3 bị bắt; `task` qua.
+- [x] D1b — `publish_small`: 9 test gồm duyệt 259 chuỗi lỗi (≤ 3 lỗi get/create), 0 xóa, 0 bản trùng; thêm `Misplaced`; đối chứng 2/2; `task` qua.
+- [x] D2a — Tunnel: `NetConfig` (hồ sơ công ty bắt buộc proxy), `ProxyAddr`/`Host` chặt, CONNECT đọc từng byte (≤ 8 KiB), rustls(ring)+webpki-roots, lỗi cert → `Tls`, proxy 403 → `ProxyDenied`; 5 test với proxy/TLS giả trong process + 3 unit. Lint siết `tokio::net::{TcpStream,TcpSocket}::connect`, `UdpSocket::bind` (đối chứng 3/3). rustls nâng 0.23.46 do RUSTSEC-2026-0346…0349. `task` qua.
+- [x] D2b — `HttpClient` HTTP/1.1 keep-alive (hyper conn), thay kết nối ở 270 s, tối đa 4 idle/host, `Limited` body → `Malformed`, timeout cả exchange, path origin-form chặt; không retry tự động. 5 test + 2 unit; đối chứng 2/2; `task` qua.
+- [x] D3a — `TokenSource` (refresh qua `HttpTransport`, cache tới 60 s trước hạn, `invalidate` sau 401, header sensitive, secret `Zeroizing`), `classify_error` theo bảng DC5; 3 test kịch bản + 5 unit; đối chứng 2/2; `task` qua.
+- [ ] D3b — Client Drive REST cài `DriveChannel` trên `HttpTransport` + `TokenSource`; server Drive giả cục bộ để chạy contract suite qua proxy giả.
+- [ ] D3c — Resumable thích ứng chunk 1–16 MiB + backoff lũy thừa có jitter, trần 64 s.
+- [ ] K3 — Checkpoint Sprint 2: `tools/check.sh checkpoint`, review `security-auditor` cho drive-channel.
+
+Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
+
+## Ghi chú phiên
+
+### Session note — 2026-10-15 — Sprint 2: C4 đóng, drive-channel D1a xong (Claude Code tiếp quản từ Codex)
+
+- **Kiểm tiến độ:** HEAD vẫn `92f5f8e`, mọi thay đổi chưa commit như phiên trước. `cargo test` và `tools/check.sh task` qua trước khi sửa gì (25 s, 49/49 controls). C4 đã có sửa lỗi revoked/duplicate head ghi ở phiên trước.
+- **C4:** chạy `security-auditor` (chỉ đưa artifact + hợp đồng): 0 Critical/High; M1 restore nhận list rollback, L1 signer ký list phá chuỗi, L2/L3 admission/joiner chưa kiểm theo trust state. Đã sửa: `TrustFloor` + `restore(list, head?, floor)`, head khôi phục cần tươi lại, `sign_trust_list(root, &prior, members)` chạy thử `apply`, `sign_raw_trust_list` chỉ sau feature `testing`, `verify_admission(vouch, join, &TrustState, clock)`, `confirm_admitted`, `InviteSession::restore(bootstrap, vouch)`. Đối chứng: tắt từng kiểm floor/dry-run/known đều làm test fail. M2 (revoked anchor) và ledger bền ghi ở pending-owner.
+- **drive-channel:** D27 (HTTP stack), `SPEC-drive-channel.md`, crate `cpfs-drive-channel`: `model.rs` (kiểu parse, `DriveError` theo ADR-004 §11), trait async `DriveChannel`, `FakeDrive` (feature `fake`), `tests/contract.rs` 9 test + 5 unit. Đối chứng 3 lỗi cố ý trong bản giả đều bị suite bắt. ADR-004 §10 đổi sang giữ mọi `trust_list`.
+- **Verify:** `tools/check.sh task` exit 0, 26–34 s; C6 93% dòng thay đổi; cargo deny qua; floor-guard sạch.
+- **File thay đổi:** `Cargo.toml`, `Cargo.lock`, `crates/clippy.toml`, `CONSTRAINTS.md` §3.1 (siết), `crates/drive-channel/**`, `crates/identity-crypto/{Cargo.toml,src/lib.rs,src/trust.rs,src/admission.rs,tests/trust.rs,tests/pairing.rs}`, `SPEC-drive-channel.md`, `SPEC-identity-crypto.md`, `SPEC.md`, `DECISIONS…` (D27, sửa bảng, lịch sử D26–D27), ADR-004 §10, `docs/dependencies.md`, `tasks/*`.
+- **Cùng phiên, làm tiếp:** D1b `publish_small` (duyệt 259 chuỗi lỗi, thêm `Misplaced`); D2a tunnel CONNECT + rustls, siết lint `tokio::net` (đối chứng 3/3), nâng rustls 0.23.46 vì RUSTSEC-2026-0346…0349 do C7 bắt; D2b `HttpClient` keep-alive, thay kết nối ở 270 s; D3a OAuth `TokenSource` + `classify_error`. Mỗi bước `task` qua (26–34 s), floor guard sạch, coverage dòng thay đổi 94%.
+- **Tiếp theo:** D3b client REST + server Drive giả, D3c resumable/backoff, rồi checkpoint Sprint 2 và review bảo mật drive-channel. Không gọi Google API thật; máy này không có Docker nên Squid/strace (SPEC §6.4) chưa chạy, dùng proxy CONNECT cục bộ trong test.
+- **Chờ chủ dự án:** như `tasks/pending-owner.md` (commit/push, Drive thật, thiết bị, deploy).
+
+### Session note — 2026-10-09 — D25: triển khai liên tục các Sprint
+
+- Theo yêu cầu mới nhất, thực hiện Sprint 0–8 không dừng gate tài liệu hay hỏi từng quyết định. Câu hỏi/kiểm chứng ngoài quyền ghi ở `tasks/pending-owner.md` và gom cuối Sprint 8. Không commit/push, API Google thật, máy khác, dữ liệu thật hay deploy.
+- Core-types K1 đã qua checkpoint native và cross check thuần Windows/Android; review test-engineer đã sửa PeerWallTime raw getter, property calendar false-negative và test hasher bytes. Trybuild có đối chứng diagnostic sai bị bắt.
+- C8 phát hiện cargo-deny mặc định không kiểm license dev-only: bật include-dev, fixture dependency nằm ngoài workspace roots; C15 49/49, không nới allowlist.
+- Path P1 task qua. P2a key Unicode và `.cpfs` giả dạng qua task. P2b 6056 fixture Python độc lập khớp; đo fingerprint toàn bộ Unicode trước khi đóng băng golden. P3 đang kiểm target profiles; chưa coi P2b/P3 hoàn tất trước full task.
+- Tiếp theo: hoàn thiện path, Drive/crypto, SQLite/guarded FS, engine/sim, scanner/transfer/runtime, desktop/Android, packaging và benchmark. Không coi native cross check là oracle thiết bị hay chứng minh runtime đã dùng được.
+
+### Tiến độ tiếp nối — 2026-10-09 — Sprint1 qua, Sprint2 đang làm
+
+- Path checkpoint native đã qua property10000/golden/Python/compiler và49controls. Test-engineer tái hiện 3 lỗi conflict/dot namespace; regressions fail trước sửa và suite qua sau sửa. Oracle NTFS/ColorOS vẫn chưa kiểm chứng.
+- Identity-crypto C1–C3 checkpoint native qua (target/crypto-intermediate-checkpoint.log); changed-line coverage91%. Security-auditor standalone flip/truncate/context/re-sign probes qua; caller phải resolve issuer từ hub config đã xác thực, giữ original Blob Domain trong manifest, quarantine không được publish trên lỗi.
+- Pairing invitation/join/vouch/restore session unit qua; trust list/heartbeat/hub policy unit qua. Regression mới bắt mất revoked record và duplicate head: đang sửa và task chạy; chưa mark C4 hoàn tất trước durable root admission ở index/runtime.
+- Wire revisionD26 CPF2/CPB2/CPW2 đã ghi trước interoperability, v1 chưa phát hành bị từ chối. Không hạ license allowlist. UniFFI MPL và notify CC0 ngoài allowlist đang xem phương án JNI/polling khi tới Android/scanner.
+- Tiếp theo: crypto C4 task/review/cross checks; Drive offline fake + Google client implementation qua proxy/local HTTP tests; SQLite và guarded FS. Không dừng gate/câu hỏi; cần triển khai tiếp toàn bộ Sprint2–8, không kết thúc chỉ ở foundation.
+
+
+### Session note — 2026-10-09 — Phase 3: bootstrap qua, đang triển khai core-types
+
+- **Quyền / hướng đi:** tiếp tục theo D22. Cài native bootstrap đã được cấp quyền và hoàn thành; không cần hỏi lại các lựa chọn kỹ thuật. Chưa commit/push, Google API, dữ liệu thật hay máy khác.
+- **Môi trường:** Rust 1.99.0, cargo-deny 0.20.2, cargo-llvm-cov 0.9.1, diff-cover 10.6.0 đã chạy được. Venv cũ được giữ ở `/tmp/cpfs-migrated-venv.hlZGIv/venv`. Rust std cho Windows GNU/Android ARM64 đã tải; SDK/NDK/cargo-ndk và môi trường chạy Windows/ColorOS vẫn chưa có.
+- **Verify bootstrap:** C15 47/47 ca dương/âm, 0 log chứa token giả. `tools/check.sh task` qua trong 15.406 s trước khi có workspace.
+- **Đã làm:** `tasks/plan.md` có lát nền tảng N1–K2 và thứ tự các lát đồng bộ tiếp theo. Tạo workspace Rust 2024 kế thừa lint, core-types không có dependency thường. N1/N2 đã qua `fast` và `task`: vai trò D3 đúng mọi cặp, ID canonical và fixture Python độc lập, coverage phần thay đổi 100%. C15 tiếp tục qua.
+- **Đang làm:** N3. Numeric clock và lịch đã qua unit/property; 3035 fixture Python khớp. Kiểm hợp đồng kiểu bằng trybuild đang dựng snapshot chẩn đoán. N3 chưa coi xong cho tới khi `task` và compiler contracts qua.
+- **Bằng chứng công cụ:** rustdoc stable 1.99.0 vẫn exit 0 với `compile_fail,E0000` dù compiler thật trả E0369; vì vậy dùng trybuild so `.stderr`, kèm ca hợp lệ, thay vì dựa vào annotation mã lỗi của rustdoc.
+- **Rủi ro / việc tiếp:** hoàn thiện FakeClock, lỗi và redaction, K1 review test-engineer rồi path-model. Cross `cargo check` cho crate thuần không chứng minh hành vi NTFS/ColorOS hay Android packaging. Không coi app đã chạy đồng bộ cho tới khi có demo end-to-end và số đo.
+- **Phê duyệt đang chờ:** chưa có hành động cần duyệt cho lát core cục bộ. Các quyền Google API thật/thiết bị/dữ liệu thật/deploy/commit/push vẫn chưa cấp.
+
+### Session note — 2026-10-09 — Phase 1, P1.6: chủ dự án ủy quyền tự quyết kỹ thuật
+
+- **Yêu cầu / quyết định:** chủ dự án không muốn tiếp tục duyệt từng chi tiết quy trình, yêu cầu agent tự chọn phương án phù hợp cho ứng dụng cá nhân, ưu tiên hoạt động đúng và hiệu năng. Ghi quyền này thành **D22**; **D23** chốt bỏ mutation testing, review nguồn/chủ sở hữu dependency khi thêm/nâng, giữ các kiểm tra và ngưỡng hiện có. Các cổng tài liệu/kế hoạch được agent tự kiểm thay vì hỏi lại từng mục; các quyền thao tác chưa được cấp vẫn cần xác nhận.
+- **Đã làm:**
+  - Đồng bộ D22–D23 vào `CLAUDE.md`, `CONSTRAINTS.md`, `SPEC.md` và ADR-005. Không tiếp tục phỏng vấn D18 hay kiểm chủ sở hữu crate.
+  - Thêm `PERF.md`: đo quét, sync file nhỏ, truyền file lớn, resume, RAM/CPU trên dữ liệu giả trước khi tối ưu. Chưa có baseline code sản phẩm.
+  - Khôi phục bit thực thi của `tools/check.sh`, `tools/selftest-constraints.sh` và hai script spike. Hai thay đổi mode của spike ngoài danh sách migration đã hết; `docs/references/` chưa track vẫn giữ nguyên.
+  - C15 kiểm tra công cụ cần thiết trước khi dựng workspace demo; thiếu công cụ thì exit 2 rõ ràng, không chạy ca đối chứng với môi trường thiếu và không coi là pass.
+  - Chuẩn bị `tools/bootstrap-dev.sh`: mặc định chỉ in kế hoạch; `--install` cài Rust 1.99.0, rustfmt/clippy/llvm-tools, cargo-deny 0.20.2, cargo-llvm-cov 0.9.1 và diff-cover 10.6.0. Dùng proxy cấu hình sẵn, giữ venv cũ trong `/tmp`, không sửa startup shell. Chưa cài đặt.
+- **Verify:** `bash -n tools/bootstrap-dev.sh tools/selftest-constraints.sh` qua; `tools/bootstrap-dev.sh --plan` qua; `tools/check.sh fast` exit 0, C10 và C1 qua. `tools/check.sh task` exit 1 tại C15: thiếu cargo, cargo-deny, cargo-llvm-cov, rustfmt và diff-cover có thể thực thi. Chưa xác nhận task qua toàn bộ kiểm tra. URL manifest Rust 1.99.0 trên static.rust-lang.org trả HTTP 200 qua proxy; cc/make/pkg-config đã có trên máy Fedora 44.
+- **File thay đổi / working tree:** D22–D23 và các tài liệu trên; `tools/selftest-constraints.sh`, quyền thực thi của script, `tools/bootstrap-dev.sh`, `PERF.md`, ghi chú này. Chưa commit/push; HEAD vẫn `92f5f8e`. Không gọi Google API hay chạy trên máy khác, không đụng dữ liệu thật.
+- **Task kế tiếp:** cài bộ công cụ kiểm native bằng script đã chuẩn bị sau khi được cấp quyền cài đặt; chạy đủ C15; tiếp tục tự rà spec/ADR, viết spec theo lát cần dùng, lập kế hoạch lát đồng bộ chạy được trước khi tối ưu bằng benchmark.
+- **Phê duyệt còn cần:** chạy `tools/bootstrap-dev.sh --install`, vì prompt tiếp quản yêu cầu hỏi trước khi cài và việc ghi vào `~/.cargo` / `~/.rustup` nằm ngoài workspace được phép. Các lựa chọn kỹ thuật/quy trình còn lại được agent xử lý theo D22, không hỏi lại hàng loạt.
+
+### Session note — 2026-10-09 — Phase 1, P1.6: Q4 đã trả lời, chờ xác nhận D18
+
+- **Quyết định trong phiên:** chủ dự án trả lời Q4 là "tạm chạy tay". Ghi thành **D21**: tạm chưa có CI tự động; chạy tay `tools/check.sh checkpoint` trên máy tiếp quản ở mỗi checkpoint của Phase 2 và 3, khi môi trường đủ công cụ. D11 giữ nguyên. Q1–Q4 đã có câu trả lời; chưa coi CONSTRAINTS hay các spec được duyệt toàn bộ.
+- **File đã sửa** (chưa commit): `DECISIONS-cross-platform-file-sharing.md` thêm D21 và dòng lịch sử; `CONSTRAINTS.md` cập nhật trạng thái Q4 và nơi chạy checkpoint; `SPEC.md` đồng bộ phần CI ở §6.5, §6.8 và §9 theo D21; `tasks/todo.md` thêm ghi chú phiên này.
+- **Verify:** `bash tools/check.sh task` → exit 1: C10 qua, C1 `floor-guard: clean`; C15 bị chặn vì `tools/selftest-constraints.sh` không có bit thực thi. Các kiểm Rust và Android SKIP do chưa có workspace / dự án Android. Chưa xác nhận task qua kiểm tra; chưa chạy giai đoạn checkpoint.
+- **Working tree:** HEAD vẫn `92f5f8e`; các thay đổi chưa commit từ trước còn nguyên. Không cài đặt, sửa quyền script, viết code sản phẩm, commit/push, gọi Google API hay chạy trên máy khác.
+- **Task kế tiếp:** mục 6, bước 2 của migration — xác nhận D18 nghĩa là không dùng mutation testing, kể cả chỉ đo; phỏng đoán đúng. Sau đó chốt cách kiểm chủ sở hữu crate đã bị sót ở P1.6.
+- **Đang chờ chủ dự án:** xác nhận D18; các mục migration §6 từ bước 3 trở đi. Các vấn đề môi trường vẫn còn như ghi chú kiểm môi trường; việc khôi phục quyền thực thi, dựng lại venv và cài/chỉnh công cụ chưa được cho phép.
+
+### Session note — 2026-10-09 — Phase 1, P1.6: Q3 đã trả lời, chờ Q4
+
+- **Quyết định trong phiên:** chủ dự án trả lời Q3 là "90". Ghi thành **D20**: ngân sách `tools/check.sh task` tối đa 90 giây, gồm C15 khi phải chạy. Không coi câu trả lời này là duyệt toàn bộ CONSTRAINTS.
+- **File đã sửa** (chưa commit): `DECISIONS-cross-platform-file-sharing.md` thêm D20 và dòng lịch sử; `CONSTRAINTS.md` cập nhật phần đầu, ngân sách ở §4 và trạng thái Q3 ở §9; `tasks/todo.md` thêm ghi chú phiên này.
+- **Verify:** `bash tools/check.sh task` → exit 1: C10 qua, C1 `floor-guard: clean`; C15 bị chặn vì `tools/selftest-constraints.sh` không có bit thực thi. Các kiểm Rust và Android SKIP theo trạng thái chưa có workspace / dự án Android. Chưa đo được thời gian chạy đầy đủ hay xác nhận task qua kiểm tra.
+- **Working tree:** HEAD vẫn `92f5f8e`; các thay đổi chưa commit từ trước còn nguyên. Không cài đặt, sửa quyền script, viết code sản phẩm, commit/push, gọi Google API hay chạy trên máy khác.
+- **Task kế tiếp:** Q4 — nơi chạy CI; phỏng đoán chưa có CI, chạy tay `tools/check.sh checkpoint` trên máy mới sau khi môi trường đủ công cụ.
+- **Đang chờ chủ dự án:** Q4; sau đó các mục còn lại theo migration §6, bắt đầu bằng xác nhận cách hiểu D18. Các vấn đề môi trường đã ghi ở phiên trước vẫn chưa được xử lý; việc khôi phục quyền thực thi, dựng lại venv và cài/chỉnh công cụ chưa được cho phép.
+
+### Session note — 2026-10-09 — Phase 1, P1.6: đã có skill/persona, kiểm môi trường và chờ Q3
+
+- **Yêu cầu:** chủ dự án nói "tiếp tục đi" sau khi trả lời Q2 là "a". Tiếp tục kiểm tra tiếp quản và P1.6; D19 giữ nguyên, Q3 và Q4 chưa có câu trả lời. Chưa chuyển phase hay coi bản nháp đã được duyệt.
+- **Skill/persona:** đã nạp `using-agent-skills` và `context-engineering`; đọc thêm `constraint-driven-development` và `interview-me` để tiếp tục các câu hỏi P1.6. Plugin `agent-skills` 0.6.12 hiện có trong danh mục skill của phiên, tại `/home/tun/.codex/plugins/cache/agent-skills/agent-skills/0.6.12/`; manifest marketplace ghi `addy-agent-skills`. Đã xác nhận đủ ba file persona `code-reviewer`, `security-auditor`, `test-engineer` của chính plugin này. Bản bàn giao dùng plugin 0.6.11.
+- **File đã sửa** (chưa commit): `CLAUDE.md` cập nhật vị trí và cách nạp skill/persona trên máy mới; `tasks/todo.md` thêm ghi chú phiên này. Không sửa code sản phẩm, các script kiểm hay quyền thực thi.
+- **Môi trường đo bằng lệnh phiên bản / metadata phiên bản:**
+
+  | Công cụ | Yêu cầu / bản bàn giao | Kết quả trên máy này |
+  |---|---|---|
+  | Claude Code / Codex CLI | Claude Code; dùng phiên Codex để tiếp quản | 2.1.295 / 0.162.0; lệnh phiên bản Codex có cảnh báo không tạo được PATH aliases trên filesystem chỉ đọc |
+  | git | bất kỳ | 2.55.0 |
+  | Node.js | v22 | 26.8.1, khác bản bàn giao |
+  | Python + venv | 3.10+ | 3.14.6, import `venv` được |
+  | Rust/rustup/Cargo, rustfmt, clippy, llvm-tools | Rust 1.99.0 và các component | Không tìm thấy Rust/rustup/Cargo trên PATH, kể cả sau khi thêm `~/.cargo/bin`; chưa kiểm được component |
+  | cargo-deny | 0.20.2 | Không tìm thấy binary trên PATH |
+  | cargo-llvm-cov | 0.9.1 | Không tìm thấy binary trên PATH |
+  | diff-cover | 10.6.0 trong `tools/.venv` | Metadata ghi 10.6.0; script mode `664`, shebang còn trỏ tới `/root/ecaep/cross-platform-file-sharing/tools/.venv/bin/python3` của host cũ; chưa chạy được. Không có lệnh global trên PATH |
+  | gitleaks | 8.30.1 | 8.30.0, khác bản bàn giao |
+  | Docker | bất kỳ | Không tìm thấy lệnh trên PATH |
+  | JDK | ≥ 17 | OpenJDK 25.0.4 |
+  | Android SDK / NDK | SDK 36 / r28c | Không có `adb` hay `sdkmanager` trên PATH; không tìm thấy metadata SDK/NDK tại các biến môi trường và vị trí thường dùng đã kiểm |
+  | cargo-ndk | 4.1.2 | Không tìm thấy binary trên PATH |
+
+- **Verify:**
+  - `tools/check.sh task` → exit 126: `tools/check.sh` vẫn mode `664`, không có bit thực thi.
+  - `bash tools/check.sh task` → exit 1: C10 qua; C1 `floor-guard: clean`; C15 bị chặn vì `tools/selftest-constraints.sh` cũng mode `664`. C2–C9, C13–C14 SKIP do chưa có workspace; C11–C12 SKIP do chưa có dự án Android.
+  - Chưa có kết quả 47/47 ca đối chứng hay thời gian chạy đầy đủ trên máy mới. Không coi task đã qua kiểm tra theo D19.
+- **Working tree:** HEAD vẫn `92f5f8e`. Hai file spike mất bit thực thi và thư mục `docs/references/` ngoài migration §2.2 đã báo ở phiên trước, chưa sửa. Không commit/push, cài đặt, gọi Google API hay chạy trên máy khác.
+- **Task kế tiếp:** hỏi Q3 (ngân sách thời gian `tools/check.sh task`, phỏng đoán 90 s), rồi Q4. Việc khôi phục quyền thực thi, dựng lại venv và cài/chỉnh công cụ cần được chủ dự án cho phép trước khi thực hiện trong phạm vi kiểm tra tiếp quản hiện tại.
+- **Đang chờ chủ dự án:** Q3–Q4; sau đó các mục migration §6 theo thứ tự (xác nhận D18, kiểm chủ sở hữu crate, duyệt CONSTRAINTS và công cụ, G1.4, G1.5, 13 spec module còn lại, R8–R14, G1.2, phê duyệt phụ và commit). Các giới hạn thao tác môi trường từ prompt tiếp quản vẫn áp dụng.
+
+### Session note — 2026-10-09 — Phase 1, P1.6: Q2 đã trả lời, tiếp quản còn bị chặn
+
+- **Quyết định trong phiên:** chủ dự án trả lời Q2 là "a". Ghi thành **D19**: chặn mọi kiểm tra C1–C15; agent phải sửa cho qua trước khi được báo xong task hay commit. Q3 và Q4 chưa được trả lời; CONSTRAINTS vẫn là bản nháp.
+- **File đã sửa** (chưa commit):
+  - `DECISIONS-cross-platform-file-sharing.md`: thêm D19 và dòng lịch sử.
+  - `CONSTRAINTS.md`: cập nhật trạng thái Q2 ở phần đầu, §2 và §9 theo D19.
+  - `tasks/todo.md`: thêm ghi chú phiên này.
+- **Tiếp quản:** đã đọc CLAUDE → toàn bộ MIGRATION-HANDOFF → DECISIONS → hai ghi chú phiên mới nhất → CONSTRAINTS; chạy `git status --short` và `git log --oneline -15`.
+  - HEAD khớp `92f5f8e`. Ngoài danh sách migration §2.2 còn hai file spike mất bit thực thi (`100755` → `100644`): `spikes/android-probe/build.sh`, `spikes/relay-echo/make_cloud_init.sh`; và thư mục chưa track `docs/references/`. Đã báo chủ dự án; chưa sửa các mục này.
+  - Registry local chưa có `agent-skills@addy-agent-skills` hay marketplace `addy-agent-skills`. Không tìm thấy `using-agent-skills` và `context-engineering`; các file persona cùng tên ở marketplace khác chưa được coi là bộ persona yêu cầu. Phần kiểm môi trường dừng theo migration §9.2; chưa cài gì.
+- **Verify:**
+  - `tools/check.sh task` → exit 126, script không có bit thực thi (mode `664`).
+  - `bash tools/check.sh task` → exit 1: C10 qua, C1 `floor-guard: clean`; C15 không chạy được vì `tools/selftest-constraints.sh` cũng không có bit thực thi (mode `664`). C2–C9, C13–C14 SKIP do chưa có workspace; C11–C12 SKIP do chưa có dự án Android.
+  - Không coi task đã qua kiểm tra; chưa sửa quyền script hay hạ bar.
+- **Task kế tiếp:** hoàn tất điều kiện skill/persona và môi trường tiếp quản, khắc phục việc mất bit thực thi; sau đó hỏi Q3 rồi Q4, mỗi lần một câu qua `interview-me`.
+- **Đang chờ chủ dự án:** Q3–Q4 và các mục còn lại theo migration §6; xác nhận cách hiểu D18 vẫn còn mở. Không viết code sản phẩm, commit/push, gọi Google API hay chạy trên máy khác.
+
+### Session note — 2026-10-09 — Phase 1, P1.6: chuẩn bị chuyển máy
+
+- **Yêu cầu:** chủ dự án chuyển dự án sang máy khác để làm tiếp phần implementation ở đó.
+- **Đã làm** (vẫn **chưa commit**):
+  - `MIGRATION-HANDOFF-cross-platform-file-sharing.md`: prompt nạp ngữ cảnh (mục 0); trạng thái các cổng; luồng làm việc; bản đồ tài liệu; việc chờ chủ dự án; bộ nhớ của agent cũ; cách thiết lập máy mới.
+  - Gói chuyển `/root/ecaep/cpfs-migration-2026-10-09.tar.gz`, kèm file `.sha256`.
+    - Gồm: repo đầy đủ, có `.git` và mọi file chưa commit; thư mục `claude-memory/` chứa 5 file bộ nhớ của agent.
+    - Không gồm: các file bị gitignore (`target/`, `.venv/`, `__pycache__/`).
+- **Phát hiện:** ADR-005 §1 hẹn chốt ở P1.6 cách kiểm chủ sở hữu crate (`cargo vet` hoặc tương đương), nhưng `CONSTRAINTS.md` chưa có mục này. Đã đưa vào danh sách việc chờ (mục 6, bước 3 của file migration).
+- **Verify gói chuyển:** đã giải nén thử vào một thư mục trống.
+  - `sha256sum -c` OK. HEAD là `92f5f8e`, `git fsck` sạch.
+  - `git status`, diff của các file đã track và 22 file chưa track đều giống hệt repo gốc. Bit thực thi của `tools/*.sh` còn nguyên.
+  - gitleaks (`dir` trên cả gói, `git` trên lịch sử) không thấy secret.
+  - Trong bản giải nén: floor guard sạch, `tools/check.sh fast` exit 0.
+- **Task kế tiếp:** trên máy mới, chạy prompt ở mục 0 của file migration, rồi hỏi lại Q2.
+- **Đang chờ chủ dự án:** như mục 6 của file migration.
+
+### Session note — 2026-10-05 — Phase 1, P1.6: Q1 đã trả lời, chờ Q2
+
+- **Quyết định trong phiên:** chủ dự án trả lời Q1 là "a". Ghi thành **D18**: ép ranh giới kiến trúc (C9); không dùng mutation testing, kể cả ở dạng chỉ đo. Cách hiểu "không chọn (b)" chưa được xác nhận riêng.
+- **Đã sửa** (vẫn **chưa commit**):
+  - `DECISIONS-cross-platform-file-sharing.md`: thêm dòng D18 và một dòng lịch sử.
+  - `CONSTRAINTS.md`: C9 bỏ dấu *(Q1)*; xóa số đo mutation; M3, M4 đổi thành M2, M3; Q1 ghi đã trả lời.
+  - `SPEC.md` §2, §3, §6.1: bỏ đề xuất `cargo-mutants`.
+  - `tools/check.sh`: bỏ dòng SKIP về mutation.
+- **Verify:** `tools/check.sh task` exit 0 trong 44 s. Floor guard sạch; selftest 47/47 ca ra đúng kết quả.
+- **Task kế tiếp:** Q2 (chặn hay cảnh báo), rồi Q3, Q4, mỗi lần một câu. Sau đó trình G1.
+- **Đang chờ chủ dự án:** như ghi chú bên dưới, trừ Q1.
+
+### Session note — 2026-10-02 (tối, UTC+7) — Phase 1, P1.6 chờ Q1 và G1
+
+- **Trạng thái:** đã có `CONSTRAINTS.md` bản nháp cùng các công cụ kiểm. **Chưa commit.** Q1–Q4 đang dùng giá trị mặc định (CONSTRAINTS.md §9).
+- **Phát hiện stack:**
+  - Chưa có code sản phẩm. Chỉ có 4 crate spike và spike Gradle `android-probe`. Chưa có test, CI hay AGENTS.md.
+  - Trên host `test`: có sẵn gitleaks 8.30.1; đã cài thêm cargo-deny 0.20.2, cargo-llvm-cov 0.9.1 (kèm llvm-tools) và diff-cover 10.6.0 (trong `tools/.venv`, đã gitignore).
+  - rustc trên host `test` là 1.98.1. SPEC ghim 1.99.0, nên S0 sẽ cài bản đó.
+- **Đã làm:**
+  - `CONSTRAINTS.md`: Floor, C1–C15 kèm lệnh kiểm và thời điểm chạy, số đo M1–M4, Q1–Q4.
+  - `tools/floor-guard.mjs`, chuyển thể từ bản tham chiếu của skill.
+  - `tools/check.sh` với 3 giai đoạn `fast`, `task`, `checkpoint`.
+  - `tools/selftest-constraints.sh`: 47 ca đối chứng dương và âm, chạy trên một workspace demo dựng tạm.
+  - `deny.toml`, `crates/clippy.toml`, `.constraintsignore`.
+  - Sửa `CLAUDE.md`: thêm dòng "Đọc CONSTRAINTS.md trước khi code, không hạ bar để cho pass", và sửa mục "Lệnh".
+  - Sửa `SPEC.md` §4 (vị trí clippy.toml, kiểm tra chiều phụ thuộc).
+- **Verify đã chạy:**
+  - `tools/selftest-constraints.sh`: 47/47 ca ra đúng kết quả, 0 log chứa token giả, khoảng 38 s.
+  - `tools/check.sh fast|task|checkpoint` trên repo thật: cả ba exit 0, lần lượt 2.3 s, 39.1 s (có C15, vì phần thay đổi có file policy) và 41.9 s. Các kiểm tra Rust và Android in `SKIP`, vì chưa có workspace hay `android/`.
+  - `cargo deny` trên spike `rust-proxy-ws` (67 crate, tokio + rustls): advisories, bans, sources đều ok. License chỉ lỗi ở chính crate spike, vì nó không khai license; crate sản phẩm có `publish = false` nên không bị.
+  - `gitleaks git --redact` trên cả lịch sử repo: sạch.
+- **Phát hiện nhờ chạy thử, đã sửa:**
+  - Khi có secret trong code, gitleaks che giá trị, nhưng clippy in lại nguyên dòng code chứa nó. Giờ C10 chạy trước tiên và dừng toàn bộ nếu fail; guard cũng che chuỗi dạng token trong báo cáo.
+  - Mỗi lần gọi gitleaks tốn khoảng 0.7 s. Quét từng file chưa track làm `fast` mất 15 s; gom lại quét một lần còn 2.3 s.
+  - `allow-unwrap-in-tests` không áp cho helper của integration test. Cách đúng: đặt `#![cfg(test)]` (đã thử).
+  - Danh sách license rút về đúng cây dependency thật: bỏ 5 license không dùng, thêm CDLA-Permissive-2.0 của webpki-roots.
+  - Guard từng báo nhầm khi siết ngưỡng 80 → 85, vì số trong `--fail-under=` không có chiều. Giờ guard hiểu đó là ngưỡng tối thiểu.
+- **Chưa chạy được:**
+  - C11–C12 (Android lint và unit test): cần `android/` và Android SDK, mà SDK chỉ có trên máy 26.04. Chạy thử trên spike `android-probe` ở máy đó cần chủ dự án cho phép (SPEC.md §7, *Ask first*).
+  - C14: cần `tools/cross-windows.sh` (viết ở S0) và `cargo-ndk`.
+- **Task kế tiếp:**
+  1. Chủ dự án trả lời Q1, rồi Q2–Q4, mỗi lần một câu. Ghi vào DECISIONS và sửa CONSTRAINTS.md.
+  2. Duyệt G1: CONSTRAINTS.md cùng các gate trước đó.
+- **Đề xuất chờ duyệt (chưa làm):**
+  - gắn `tools/check.sh fast` vào hook PostToolUse của Claude Code (`.claude/settings.json`);
+  - thêm git pre-commit hook chạy `tools/check.sh task`.
+  - Lý do chưa làm: cả hai đều đổi môi trường làm việc của chủ dự án.
+- **Đang chờ chủ dự án:**
+  - Q1–Q4 của CONSTRAINTS.md;
+  - cho phép chạy Android lint trên máy 26.04;
+  - hai hook ở trên;
+  - các mục cũ: G1.4, S-OQ5, G1.5, câu hỏi về cách kiểm tiếp ADR-003 và ADR-004, spike Drive (ADR-004 Q1), R8–R14, R12 (token hết hạn khoảng 2026-10-09), G1.2.
+
+### Session note — 2026-10-02 (cuối phiên, UTC+7) — Phase 1, P1.5 chờ G1.5
+
+- **Trạng thái:** đủ 8 ADR, cùng PROTOCOL và threat model, ở dạng bản nháp. **Chưa commit.**
+- **Review đã chạy:**
+
+  | Thứ được review | Vòng 1 | Vòng 2 | Hiện ở |
+  |---|---|---|---|
+  | ADR-003 (doubt-driven) | 13 lỗi chặn | 1 Critical, 8 High, 3 Medium | Bản 3 |
+  | ADR-004 (doubt-driven) | 15 vấn đề | 4 Critical, 5 High, 5 Medium | Bản 3 |
+  | Threat model + ADR-005 (`security-auditor`) | 0 Critical, 2 High, 5 Medium | — | ADR-005 bản 2 |
+
+  Phân loại: hầu như mọi phát hiện đều phải sửa. MEDIUM-3 của security-auditor là nhiễu, vì đã kiểm crates.io và `aead-stream` thuộc RustCrypto. Vài mục là rủi ro còn lại đã nêu tên.
+- **Thay đổi thiết kế đáng chú ý ở bản 3:**
+  - bỏ counter liền mạch của batch;
+  - mã hóa blob ra file tạm ciphertext, không mã hóa lại;
+  - xóa và sửa phân xử chung bằng `wins`;
+  - ưu tiên truyền theo sync item (`normal`, `bulk`);
+  - mọi máy đối chiếu các con số của mình với Drive khi khởi động;
+  - ghép thiết bị dùng `k_inv`, bỏ fingerprint 64 bit;
+  - có heartbeat cho danh sách tin cậy.
+- **Đã sửa I4 trong SPEC.md**; phần (b) chờ ADR-003 Q8.
+- **Doubt-driven đã đủ 2 vòng** cho ADR-003 và ADR-004, và vòng nào cũng còn phát hiện đáng kể. Đề nghị kiểm phần lõi bằng mô hình chạy được (ADR-003 Q9), thay vì thêm một vòng review bằng văn bản. Đây là câu hỏi đang chờ chủ dự án. Review cross-model: máy này không có CLI `gemini` hay `codex`.
+- **Đang chờ chủ dự án:**
+  - câu hỏi về cách kiểm tiếp ADR-003 và ADR-004;
+  - G1.4 (3 spec);
+  - G1.5 (8 ADR);
+  - S-OQ5;
+  - spike Drive (ADR-004 Q1);
+  - R8–R14;
+  - R12 (token hết hạn khoảng 2026-10-09);
+  - G1.2.
+
+### Session note — 2026-10-02 (chiều, UTC+7) — Phase 1, P1.5 (đang chạy)
+
+- **Phạm vi và quyết định trong phiên:**
+  - Chủ dự án ra lệnh chạy P1.5 trong khi **G1.4 chưa được duyệt** và **S-OQ5 chưa có câu trả lời**. Ba spec vẫn là bản nháp. Các ADR được xây trên đó.
+  - Prompt mẫu ở HANDOFF còn tả relay Oracle và WSS. ADR-002 và ADR-004 thiết kế cho Google Drive theo D13.
+  - **Không** ghi quyết định mới nào vào DECISIONS. Mọi lựa chọn mới đều nằm trong các ADR với trạng thái Proposed, có bảng "Cần chủ dự án quyết".
+- **Đã làm** (bản nháp, **chưa commit**):
+  - `docs/decisions/ADR-001` … `ADR-008`;
+  - `docs/protocol/PROTOCOL.md`;
+  - `docs/security/threat-model.md`;
+  - sửa I4 trong `SPEC.md` theo review ADR-004.
+- **Nghiên cứu qua subagent:**
+  - prior art (Syncthing, rclone bisync, Unison), dùng cho ADR-001;
+  - thư viện crypto và kho bí mật, dùng cho ADR-005;
+  - dữ kiện Drive API, dùng cho ADR-004.
+- **Doubt-driven, vòng 1:**
+  - ADR-003: 13 lỗi chặn, sửa thành bản 2.
+  - ADR-004: 15 vấn đề, sửa thành bản 2, và PROTOCOL cập nhật theo.
+  - Phân loại: không có lỗi nào do hiểu sai hợp đồng hay là nhiễu. Hầu hết đều phải sửa; vài mục là rủi ro còn lại đã nêu tên.
+- **Đang chạy:** `security-auditor` trên threat model và ADR-005; doubt-driven vòng 2 cho ADR-003 và ADR-004.
+- **Task kế tiếp:**
+  1. Gộp kết quả của ba review trên.
+  2. Hỏi chủ dự án về review cross-model. Máy này **không có** CLI `gemini` hay `codex`, nên chỉ còn review tay ở ngoài, hoặc bỏ qua.
+  3. Trình G1.5, từng ADR một.
+- **File thay đổi:** chưa commit gồm `SPEC*.md`, `docs/decisions/`, `docs/protocol/`, `docs/security/`, `tasks/todo.md`.
+- **Verify đã chạy:** script kiểm link, số cột bảng và tham chiếu chéo trên 14 file → OK.
+- **Đang chờ chủ dự án:**
+  - G1.4 (3 spec).
+  - S-OQ5.
+  - G1.5 (8 ADR), kèm các bảng "Cần chủ dự án quyết".
+  - Spike Drive trước S0 (ADR-004 Q1).
+  - R8–R14.
+  - R12: trang chủ và privacy policy (token Testing hết hạn khoảng 2026-10-09).
+  - G1.2 còn mở.
+- **Thấy nhưng không sửa (NOTICED BUT NOT TOUCHING):**
+  - HANDOFF vẫn tả relay.
+  - Dòng trạng thái của CAPABILITY-MAP đã cũ.
+  - Mục "Lệnh" trong CLAUDE.md chưa trỏ tới `SPEC.md` §3.
+  - OQ-CT1 (đã trả lời ở ADR-003), OQ-PM2 (đổi theo ADR-003 §5.2) và S-OQ6 (đã mở rộng sang "sửa hàng loạt" ở ADR-003 §10): cập nhật spec sau khi ADR được duyệt.
+
+### Session note — 2026-10-02 13:43 (UTC+7) — Phase 1
+
+- **Phạm vi và quyết định trong phiên:**
+  - Bắt đầu P1.4. Đã viết bản nháp `SPEC.md`, `SPEC-core-types.md` và `SPEC-path-model.md`.
+  - Persona `test-engineer` đã review phần Testing Strategy: 15 phát hiện, 7 ở mức Critical. Đã gộp vào spec, trừ việc mở rộng `sim-harness`. Việc đó đổi CAPABILITY-MAP nên đang chờ duyệt (S-OQ7).
+  - Trong lúc phiên chạy, chủ dự án commit D17 (Q3: máy Ubuntu không rời mạng công ty), sha `92f5f8e`.
+  - Phiên này **không** ghi quyết định mới nào vào DECISIONS.
+- **Task đã xong:** bản nháp của 3 spec trên. **Chưa commit**, chờ G1.4.
+- **Task kế tiếp:**
+  1. Chủ dự án duyệt 3 spec (G1.4).
+  2. Viết `SPEC-drive-channel.md`, rồi `SPEC-identity-crypto.md`, theo thứ tự build trong CAPABILITY-MAP §4.
+  3. `SPEC-platform-adapters` và `SPEC-android-app` chờ phần còn lại của G1.2.
+- **File thay đổi, trạng thái working tree:** chưa commit gồm `SPEC.md`, `SPEC-core-types.md`, `SPEC-path-model.md` và `tasks/todo.md` (file mới).
+- **Verify đã chạy:**
+  - Script Python kiểm link nội bộ, số cột của mọi bảng và các tham chiếu chéo (S-OQ*, I8, I9, V20, PM12, PM13) → OK.
+  - Đọc nguyên văn nguồn qua proxy, lưu ở scratchpad, không đưa vào repo:
+    - Microsoft *Naming Files* và *Maximum Path Length*;
+    - Unicode 18.0 chương 3 (D145);
+    - AOSP MediaProvider `FileUtils.java` và `MediaProvider.java`.
+- **Câu hỏi, rủi ro và phê duyệt đang chờ:**
+  - G1.4 cho cả 3 spec.
+  - **S-OQ5:** khi sync ghi bản mới lên file của máy nhận, bản cũ có vào thùng rác không. Đang hỏi qua `interview-me`.
+  - Đang chờ: S-OQ1 (test với Drive thật), S-OQ3, S-OQ6 (lớp chặn khi một lượt quét thấy mất nhiều file), S-OQ7 (mở rộng `sim-harness`, đổi map), OQ-PM4, OQ-PM7, Q5 (CI), R8–R14.
+  - R12: nơi đặt trang chủ và privacy policy. Token Drive ở chế độ Testing hết hạn khoảng 2026-10-09.
+  - G1.2 còn mở: Windows probe, lượt đo chạy nền A/B, (e3) khi máy lên bản vá 2026-09.
+  - Nhận định của `test-engineer` rằng `tcpdump` không thấy kết nối thẳng trong mạng `internal` chưa được đo. Persona này đã thử dựng mạng Docker tạm để kiểm nhưng bị chặn quyền; agent chính không chạy lại. Spec đã chuyển sang đếm `connect()` ở mức syscall.
+- **Thấy nhưng không sửa (NOTICED BUT NOT TOUCHING):**
+  - HANDOFF §1, §4.2 (S0 vẫn là relay), §7.2 và Phụ lục A vẫn mô tả relay Oracle. `SPEC.md` §0 và §8 đã ghi lại cách điều chỉnh theo D13.
+  - Dòng trạng thái của CAPABILITY-MAP vẫn ghi "chưa viết spec module nào".
+  - Mục "Lệnh" trong CLAUDE.md chưa trỏ tới `SPEC.md` §3. Sẽ sửa sau khi spec được duyệt.
