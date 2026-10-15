@@ -12,7 +12,7 @@ cpfs-identity-crypto.workspace = true
 cpfs-channel.workspace = true
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 getrandom = "=0.4.3"
-tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "signal"] }
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "signal", "macros"] }
 hyper = { version = "=1.11.0", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 http-body-util = "=0.1.4"

@@ -143,6 +143,11 @@ impl TrustState {
     pub fn from_bootstrap(bootstrap: &TrustedBootstrap) -> Self {
         Self::pinned(bootstrap.root().clone())
     }
+    /// Pinned to a root known only by its public identity (the depot, ADR-009 §2): it holds no
+    /// member until a list signed by that root is applied.
+    pub fn for_public_root(root: PublicIdentity) -> Self {
+        Self::pinned(root)
+    }
     fn pinned(root: PublicIdentity) -> Self {
         Self {
             root,

@@ -19,6 +19,7 @@ hyper = { version = "=1.11.0", default-features = false, features = ["client", "
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 http-body-util = "=0.1.4"
 sha2 = "=0.11.0"
+getrandom = "=0.4.3"
 
 [dev-dependencies]
 cpfs-core-types = { workspace = true, features = ["testing"] }

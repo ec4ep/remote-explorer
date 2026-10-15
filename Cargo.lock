@@ -169,6 +169,7 @@ name = "cpfs-channel"
 version = "0.1.0"
 dependencies = [
  "cpfs-core-types",
+ "getrandom 0.4.3",
  "http-body-util",
  "hyper",
  "hyper-util",

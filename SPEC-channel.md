@@ -10,7 +10,7 @@ Lịch sử: crate trước là `drive-channel` (client Google Drive, D13). D42 
 - `src/net/` là nơi duy nhất gọi `TcpStream::connect`, chỉ tới proxy (khi có). `CONNECT host:443`; proxy trả khác 2xx → `ProxyDenied`. TLS rustls với root `webpki-roots`, SNI là host depot; lỗi chứng chỉ → `Tls` (`NeedsUser`), không bao giờ bỏ qua.
 - HTTP/1.1 keep-alive qua `hyper` client `conn`; thay kết nối ở 270 s. Timeout request điều khiển 60 s; request mang dữ liệu `30 s + len / 256 KiB/s`, tối thiểu 60 s.
 - `pace`: chunk 1–16 MiB theo EWMA throughput, bội số 256 KiB (dưới giới hạn 100 MB/request của Cloudflare); backoff `2^n s + jitter`, trần 64 s.
-- Agent Windows nói chuyện với depot qua `127.0.0.1` (HTTP thường, không proxy): thêm một connector loopback chỉ nhận địa chỉ loopback (H5).
+- Agent Windows nói chuyện với depot qua `127.0.0.1` (HTTP thường, không proxy): `Connector::loopback(port)` chỉ nối `127.0.0.1` và bị từ chối ở hồ sơ công ty (Ubuntu luôn đi qua proxy).
 - `ChannelError` có mã ổn định `channel.<tên>` và lớp: `RateLimited`, `Unavailable` (502/503/504/530: máy nhà hay tunnel không sẵn), `Server`, `Network`, `ProxyDenied`, `LocalIo` → Retryable; `Unauthorized`, `Forbidden`, `StorageFull`, `Tls`, `Config` → NeedsUser; `NotFound`, `AlreadyExists`, `RangeNotSatisfiable`, `TooLarge`, `Limit` → Rejected; `BadRequest`, `Malformed` → Invariant.
 
 ## CH2. Kiểu giao thức (`channel::proto`, dùng chung với depot)
@@ -22,20 +22,20 @@ Lịch sử: crate trước là `drive-channel` (client Google Drive, D13). D42 
 
 ## CH3. Giao thức HTTP của depot
 
-Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, request thiếu hay sai chữ ký → `401`, thiết bị không phải thành viên → `403`.
+Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, request thiếu chữ ký, ký sai, ngoài cửa sổ thời gian, phát lại nonce, hay của thiết bị không có trong `trust_list` hiện hành → `401` (không nói lý do); thao tác không phải của thiết bị đó → `403`. Lỗi trả kèm header `cpfs-error: <mã>`; client chỉ tin mã khi khớp với HTTP status. `trust/tl-<n>` chỉ gốc tin cậy ghi được, phải là list kế tiếp hợp lệ (`409` nếu nhảy số, `400` nếu không kiểm được), và áp dụng ngay sau khi lưu. Upload session không bao giờ ghi vào `trust/` hay `join/`.
 
 | Request | Kết quả |
 |---|---|
 | `PUT /v1/o/{name}` + `Cpfs-Sha256`, body ≤ 4 MiB | `201 Cpfs-Seq`; tên đã có cùng digest → `200` (idempotent); khác digest → `409` kèm `Cpfs-Sha256` của bản đang có |
 | `POST /v1/u?name=&size=&sha256=` | Mở phiên upload: `201 Cpfs-Session`; tên đã có cùng digest → `200` không mở phiên |
-| `PUT /v1/u/{id}?offset=N` + body | Nhận chunk tại đúng offset → `200 Cpfs-Offset`; sai offset → `409 Cpfs-Offset` hiện tại |
+| `PUT /v1/u/{id}?offset=N` + body (≤ 16 MiB) | `200 Cpfs-Offset`: offset sau khi nhận; sai offset thì không lưu gì và trả offset hiện tại để tiếp tục |
 | `GET /v1/u/{id}` | `200 Cpfs-Offset`; phiên hết hạn (7 ngày không dùng) hay lạ → `404` |
 | `POST /v1/u/{id}/commit` | Đủ byte, đúng digest → đăng nguyên tử như `PUT /o` |
-| `GET /v1/o/{name}` (+ `Range: bytes=a-b`) | `200`/`206`, `Cpfs-Sha256`, `Content-Length`; ngoài phạm vi → `416` |
+| `GET /v1/o/{name}` (+ `Range: bytes=a-b`) | `200`/`206`, `Cpfs-Sha256`, `Cpfs-Size`; ngoài phạm vi → `416`; mỗi lần đọc ≤ 16 MiB (object lớn hơn phải đọc theo Range, không thì `413`). Client kiểm độ dài, và digest khi đọc cả object |
 | `GET /v1/list?prefix=&after=` | TSV `name size sha256 seq creator`, theo tên |
 | `GET /v1/changes?after=S&limit=L` | TSV `seq op(+/-) name size sha256 creator`; header `Cpfs-Head` = seq mới nhất. Mỗi lần tạo/xóa là một mục, không gộp |
-| `DELETE /v1/o/{name}` + `Cpfs-Sha256` | `204`; digest khác → `409`; không phải người tạo hay gốc tin cậy → `403` |
-| `POST /v1/join/{invite}` + `Cpfs-Join-Token` | Ghi đúng một `join_request` ≤ 64 KiB vào `join/{invite}/…` khi SHA-256 của token khớp lời mời còn hạn mà một thành viên đã đăng; lần thứ hai → `409` |
+| `DELETE /v1/o/{name}` + `Cpfs-Sha256` | `204`; digest khác → `409`; không phải người tạo hay gốc tin cậy → `403`; `trust/…` không bao giờ xóa được |
+| `POST /v1/join/{invite}` + `Cpfs-Join-Token` (64 hex) | Ghi đúng một `join/{invite}/request` ≤ 64 KiB khi SHA-256 của token khớp vé `join/{invite}/ticket` (32 byte digest + 8 byte hạn, ms) còn hạn mà một thành viên đã đăng; request thuộc về người mời; lần thứ hai → `409`; mọi từ chối khác đều là `401` |
 | `GET /v1/health` | `200`, không lộ gì ngoài phiên bản giao thức |
 
 ## CH4. Depot
@@ -61,6 +61,6 @@ Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, requ
 | H1 — Kiểu giao thức (xong) | `ObjectName` từ chối mọi tên ngoài CH2 (property, không panic); chuỗi ký tất định; TSV khứ hồi | src/proto.rs, tests/proto.rs |
 | H2 — Trait + depot trong bộ nhớ (xong) | Contract suite CH3 qua trên bản trong bộ nhớ, kể cả mất phản hồi sau commit | src/lib.rs, src/memory.rs, tests/contract.rs |
 | H3 — Lưu trữ depot (xong) | Khối trong SQLite; crash giữa commit không để object dở; feed bền | crates/depot/src/store.rs |
-| H4 — Server depot + xác thực | Mọi ca bảo mật ở "Kiểm"; chỉ nghe loopback | crates/depot/src/{server,auth}.rs |
-| H5 — Client HTTP | Contract suite qua trên depot thật, qua loopback và qua proxy + TLS cục bộ | src/client.rs, tests/client.rs |
+| H4 — Server depot + xác thực (xong) | Mọi ca bảo mật ở "Kiểm"; chỉ nghe loopback | crates/depot/src/{server,auth}.rs |
+| H5 — Client HTTP (xong) | Contract suite qua trên depot thật, qua loopback và qua proxy + TLS cục bộ | src/client.rs, tests/client.rs |
 | H6 — Review và thử thật | `security-auditor` không còn Critical/High; quick tunnel đọc được từ máy công ty | — |

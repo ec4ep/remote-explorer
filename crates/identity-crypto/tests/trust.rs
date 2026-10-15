@@ -371,3 +371,30 @@ fn restore_uses_the_persisted_floor_and_rejects_rollback_served_by_drive() {
     fresh_start.accept_head(&h3, &clock).unwrap();
     assert!(fresh_start.ensure_fresh(&clock).is_ok());
 }
+
+/// The depot knows the root only by its public identity: lists signed by that root apply, lists
+/// signed by anyone else do not.
+#[test]
+fn a_public_root_pin_applies_only_that_roots_lists() {
+    let root = Identity::from_secrets([1; 32], [2; 32]);
+    let other = Identity::from_secrets([5; 32], [6; 32]);
+    let members = [Member {
+        public: root.public(),
+        kind: DeviceKind::Ubuntu,
+        status: MemberStatus::Active,
+    }];
+    let list = sign_trust_list(&root, &TrustState::for_root(&root), &members).unwrap();
+    let mut pinned = TrustState::for_public_root(root.public());
+    assert_eq!(pinned.members().len(), 0);
+    assert!(pinned.apply(&list).unwrap());
+    assert_eq!(pinned.members(), &members);
+    let impostor = [Member {
+        public: other.public(),
+        kind: DeviceKind::Ubuntu,
+        status: MemberStatus::Active,
+    }];
+    let forged = sign_trust_list(&other, &TrustState::for_root(&other), &impostor).unwrap();
+    let mut pinned = TrustState::for_public_root(root.public());
+    assert!(pinned.apply(&forged).is_err());
+    assert_eq!(pinned.version(), 0);
+}

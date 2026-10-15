@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod channel;
+mod client;
 #[cfg(any(test, feature = "testing"))]
 pub mod contract;
 mod error;
@@ -13,6 +14,7 @@ mod pace;
 pub mod proto;
 
 pub use channel::{ChangePage, Channel, Created, Fetched, Opened, SessionId};
+pub use client::DepotClient;
 pub use error::ChannelError;
 pub use net::{
     Connector, Host, HttpClient, HttpRequest, HttpResponse, HttpTransport, MAX_CONNECTION_AGE,

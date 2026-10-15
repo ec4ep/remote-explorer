@@ -33,7 +33,7 @@
 | `path-model` | Khóa path chuẩn **NFC + casefold** dùng chung cho 3 máy; kiểm tra tên theo nền tảng đích (ký tự cấm, tên dành riêng, dấu chấm/dấu cách cuối tên, `:` sinh ADS, giới hạn 255 byte, path dài); sinh tên file conflict hợp lệ trên cả 3 hệ file; danh sách ignore mặc định. Hàm thuần | `core-types` | D3 (tên conflict), D4 (rename/move), B6, `04` mục 1 và 2.1 |
 | `identity-crypto` | Khóa thiết bị; pairing; danh sách thiết bị tin cậy; thu hồi thiết bị; **mã hóa đầu-cuối nội dung, tên file và metadata** bằng thư viện đã được kiểm định (chọn ở ADR-005) | `core-types` | A1, D5', Q7, "chỉ một người dùng" |
 | `channel` | Client tới depot: **proxy tường minh** (CONNECT + rustls), request ký bằng khóa thiết bị; tạo-nếu-chưa-có, upload resumable theo chunk, đọc theo Range, liệt kê, feed thay đổi, xóa có kiểm digest; backoff, cỡ chunk theo thông lượng; kiểu giao thức dùng chung với depot; bản giả trong bộ nhớ cho test. Chỉ nhìn thấy dữ liệu đã mã hóa | `core-types` | D42, D17, ADR-009 |
-| `depot` | Server kho object chạy trên máy Windows ở nhà, chỉ nghe `127.0.0.1` (Cloudflare Tunnel nối vào): kiểm chữ ký theo `trust_list`, giới hạn dung lượng/tần suất, lưu object trong một root qua lớp path có giới hạn, feed thay đổi. Không phân xử | `core-types`, `identity-crypto`, `channel` (chỉ kiểu giao thức), `platform-adapters` | D42, ADR-009 |
+| `depot` | Server kho object chạy trên máy Windows ở nhà, chỉ nghe `127.0.0.1` (Cloudflare Tunnel nối vào): kiểm chữ ký theo `trust_list`, giới hạn dung lượng/tần suất, lưu object thành khối trong một file SQLite (không xóa hay đổi tên file nào), feed thay đổi. Không phân xử | `core-types`, `identity-crypto`, `channel` (chỉ kiểu giao thức) | D42, ADR-009 |
 | `index` | State cục bộ của mỗi máy: các mục theo khóa path, file-id, size/mtime/hash, version vector, tombstone, cấu hình sync item, nhật ký thay đổi, xuất snapshot phục vụ browse | `core-types`, `path-model` | D3 (lịch sử phiên bản), D4 (tombstone), D9, ADR-008 |
 | `platform-adapters` | Cách cài đặt cho từng hệ điều hành: thùng rác (freedesktop / Recycle Bin / MediaStore hoặc thùng rác do app quản lý), ghi an toàn (file tạm + rename, `ReplaceFile` + retry), watcher (inotify / ReadDirectoryChangesW / FileObserver), file identity, path dài, **lớp chặn thao tác path ngoài root** | `core-types`, `path-model` | D4, R7, B1–B5, CLAUDE.md (thao tác path có giới hạn), `04` |
 | `scanner` | Phát hiện thay đổi cục bộ: quét định kỳ, watcher chỉ là gợi ý, quét lại khi overflow, chỉ hash khi file đã ổn định → sinh sự kiện thay đổi so với `index` | `index`, `platform-adapters`, `path-model` | A3, B6 |
@@ -54,7 +54,7 @@ core-types ─┬─► path-model ─┬─► index ────────�
             ├─► identity-crypto ───────────────────┤                 ├─► core-runtime ─┬─► agent-desktop
             └─► channel ───────────────────────────┴─► transfer ─────┤                 └─► core-ffi ─► android-app
                                                         └─► browse ──┘
-depot (binary trên Windows) ─► core-types, identity-crypto, channel (kiểu giao thức), platform-adapters
+depot (binary trên Windows) ─► core-types, identity-crypto, channel (kiểu giao thức)
 sim-harness (chỉ test) ─► sync-engine, index, path-model, bản giả của channel và platform-adapters
 ```
 

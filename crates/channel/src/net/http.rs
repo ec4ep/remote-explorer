@@ -35,6 +35,16 @@ pub enum Method {
 }
 
 impl Method {
+    /// The method name as it appears on the wire (and in request signatures).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
     fn as_hyper(self) -> hyper::Method {
         match self {
             Self::Get => hyper::Method::GET,

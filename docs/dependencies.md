@@ -79,3 +79,19 @@ Normal: `cpfs-core-types`, `cpfs-path-model`, `cpfs-index` (chiều CAPABILITY-M
 ## platform-adapters — 2026-10-15
 
 Normal (chỉ Linux/Android): rustix 1.1.5 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; owner `sunfishcode`; [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix); đã có trong lockfile qua tempfile) với `std`, `fs` cho các syscall `*at`, `renameat2`, `statx` không cần `unsafe`; getrandom 0.4.3 (đã duyệt) cho tên tạm 128 bit. Dev: tempfile 3.27.0. Windows là lát riêng sau probe W1–W3.
+
+## channel + depot (D42) — 2026-10-15
+
+Không thêm crate mới ngoài các bản đã duyệt trong workspace; cùng pin.
+
+| Crate / pin | Ở đâu | Vai trò |
+|---|---|---|
+| sha2 0.11.0 | channel (thường) | Digest object, chuỗi ký request |
+| getrandom 0.4.3 | channel, depot | Nonce của request; ID phiên upload |
+| dev: proptest 1.11.0 | channel | Property test kiểu giao thức |
+| rusqlite 0.40.2 (`bundled`, không default features) | depot | Một file SQLite chứa object theo khối, phiên, feed, nonce |
+| tokio 1.53.1 (`rt`, `net`, `io-util`, `time`, `sync`, `signal`, `macros`) | depot | Listener loopback, `spawn_blocking`, tắt bằng Ctrl-C |
+| hyper 1.11.0 (`server`, `http1`), hyper-util 0.1.21 (`tokio`), http-body-util 0.1.4 | depot | Server HTTP/1.1, timeout đọc header, giới hạn body |
+| dev: tempfile 3.27.0 | depot | Thư mục tạm cho test mở lại file |
+
+`cargo deny` qua; chiều phụ thuộc mới (depot → identity-crypto, depot → channel) đã được chủ dự án duyệt (commit `fc73805`).

@@ -2,9 +2,16 @@
 //! proxy, `CONNECT host:port`, then TLS with verified certificates.
 use crate::ChannelError;
 use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::TcpStream,
     time::timeout,
 };
@@ -158,19 +165,78 @@ async fn bounded<T>(
 }
 
 #[derive(Clone)]
-pub struct Connector {
-    config: NetConfig,
-    tls: TlsConnector,
+enum Route {
+    /// Verified TLS to a public host, through the proxy when one is configured.
+    Remote {
+        config: NetConfig,
+        tls: TlsConnector,
+    },
+    /// Plain HTTP to the depot on this machine (the Windows agent, D42); never leaves loopback.
+    Loopback { port: u16 },
 }
 
-pub type Tunnel = TlsStream<TcpStream>;
+#[derive(Clone)]
+pub struct Connector(Route);
+
+/// A connection: TLS to a public host, or plain TCP on loopback.
+pub enum Tunnel {
+    Tls(Box<TlsStream<TcpStream>>),
+    Loopback(TcpStream),
+}
+
+impl AsyncRead for Tunnel {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+            Self::Loopback(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Tunnel {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+            Self::Loopback(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
+            Self::Loopback(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+            Self::Loopback(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
 
 impl Connector {
     pub fn new(config: NetConfig, roots: &TlsRoots) -> Self {
-        Self {
+        Self(Route::Remote {
             config,
             tls: TlsConnector::from(roots.0.clone()),
+        })
+    }
+
+    /// The local depot on `127.0.0.1:port`. Refused on the company profile: the Ubuntu machine
+    /// reaches the depot only through its proxy (D17, D42).
+    pub fn loopback(config: &NetConfig, port: u16) -> Result<Self, ChannelError> {
+        if config.profile() == NetProfile::CompanyProxy || port == 0 {
+            return Err(ChannelError::Config);
         }
+        Ok(Self(Route::Loopback { port }))
     }
 
     /// The product's only TCP connect; with a proxy configured, the target is the proxy.
@@ -185,9 +251,30 @@ impl Connector {
         Ok(stream)
     }
 
-    /// Opens a verified TLS stream to `host:port`, through the proxy when one is configured.
+    /// The loopback connect of the Windows agent to its own depot.
+    #[allow(clippy::disallowed_methods, reason = "loopback only (D42)")]
+    async fn local(port: u16) -> Result<TcpStream, ChannelError> {
+        let stream = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .await
+            .map_err(|_| ChannelError::Unavailable)?;
+        stream
+            .set_nodelay(true)
+            .map_err(|_| ChannelError::Network)?;
+        Ok(stream)
+    }
+
+    /// A verified TLS stream to `host:port` (through the proxy when one is configured), or the
+    /// local depot for a loopback connector.
     pub async fn connect(&self, host: &Host, port: u16) -> Result<Tunnel, ChannelError> {
-        let tcp = match &self.config.proxy {
+        let (config, tls) = match &self.0 {
+            Route::Loopback { port } => {
+                return bounded(CONNECT_TIMEOUT, Self::local(*port))
+                    .await
+                    .map(Tunnel::Loopback);
+            }
+            Route::Remote { config, tls } => (config, tls),
+        };
+        let tcp = match &config.proxy {
             Some(proxy) => {
                 let mut stream =
                     bounded(CONNECT_TIMEOUT, Self::tcp(&proxy.host, proxy.port)).await?;
@@ -199,9 +286,10 @@ impl Connector {
         let name =
             ServerName::try_from(host.as_str().to_owned()).map_err(|_| ChannelError::Config)?;
         bounded(HANDSHAKE_TIMEOUT, async {
-            self.tls.connect(name, tcp).await.map_err(tls_error)
+            tls.connect(name, tcp).await.map_err(tls_error)
         })
         .await
+        .map(|s| Tunnel::Tls(Box::new(s)))
     }
 }
 
