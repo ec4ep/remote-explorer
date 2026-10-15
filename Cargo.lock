@@ -188,6 +188,7 @@ version = "0.1.0"
 dependencies = [
  "cpfs-channel",
  "cpfs-core-types",
+ "cpfs-depot",
  "cpfs-identity-crypto",
  "cpfs-index",
  "cpfs-path-model",

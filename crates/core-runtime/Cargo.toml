@@ -20,7 +20,8 @@ getrandom = "=0.4.3"
 [dev-dependencies]
 cpfs-core-types = { workspace = true, features = ["testing"] }
 cpfs-channel = { workspace = true, features = ["testing"] }
-tokio = { version = "=1.53.1", default-features = false, features = ["rt", "macros"] }
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "macros", "net", "sync"] }
+cpfs-depot = { workspace = true, features = ["testing"] }
 tempfile = "=3.27.0"
 
 [lints]
