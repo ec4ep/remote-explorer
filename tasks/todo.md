@@ -51,12 +51,22 @@
 - [x] R1/R2 (runtime) — `cpfs-core-runtime` hub loop + liên kết thành viên (D44) `3ab6224`; đối chứng 2/2.
 - [x] R3a–R3c — GF7 liệt kê `780adf2`, GF8 thùng rác bản bị thay dưới tên thật `449cc3a`, `Disk`/`LinuxDisk` `fc5c4f8`, máy thành viên trên đĩa thật `26d1f94`, chuỗi đổi tên `d18de69`; review `code-reviewer` 1 Critical + 6 Important đã sửa `44a1b0a` (đối chứng C1, I1 bị bắt).
 - [x] R4 — Vào fleet qua depot (trust list, keywrap item) `abf88ab`; test toàn tuyến qua server depot thật trên loopback `a7f5325` (0 lần 401/403).
-- [ ] A1 — `agent-desktop` (binary Linux, rồi Windows): chờ duyệt dòng `deny.toml` (pending-owner); cấu hình/khởi động làm trước trong `core-runtime`.
-- [ ] R5 — Còn lại của runtime: luật 10 phút trình soạn thảo, đọc/ghi file lớn theo luồng (> 256 MiB), index `lookup` theo (cha, tên), dọn blob/log, vòng tròn đổi tên ở hub.
+- [x] R5 — Cấu hình + khởi động agent (D45) `1906877`; review `security-auditor` 1 High + 2 Medium + 4 Low đã sửa `e982563` (đối chứng H1, M1 bị bắt).
+- [x] PERF P1 — 10 000 file 18 s → 2,74 s (index `last_by`, prepared statement, `last_by_of`) `41e7234`; P2 — file 512 MiB 3,95 s `26758bf`.
+- [x] R6 — File mọi cỡ qua file nháp (GF9 `ee7c6b0`, `b7436e7`); luật 10 phút trình soạn thảo `c8b4aa3` (đối chứng bị bắt).
+- [ ] A1 — Binary `agent-desktop` (Linux, rồi Windows): chỉ còn đọc file cấu hình và gọi `Agent::round()`; chờ duyệt dòng `deny.toml` (pending-owner).
+- [ ] R7 — Còn lại: heartbeat `tl_head` + thu hồi thiết bị (bắt buộc đi cùng nhau), dọn blob/log cũ trên depot, vòng tròn đổi tên ở hub, resume tải lớn qua restart, `Disk` cho Windows (chờ `windows-probe`).
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
 ## Ghi chú phiên
+
+### Session note — 2026-10-15 (tiếp 2, Claude Code, tự chạy) — agent, hiệu năng, file lớn
+
+- **Xong:** R5 agent (cấu hình, khóa thiết bị, kết nạp thủ công qua máy gốc, D45) + sửa review bảo mật (trust list lưu bền chống quay lui, khóa item không bao giờ sinh lần hai, quyền file khóa); PERF P1/P2 có số đo lặp (median/p95) bằng `examples/sync_probe.rs`; R6 file mọi cỡ (GF9 file nháp); luật 10 phút trình soạn thảo.
+- **Verify:** `check.sh task` qua trước mỗi commit; `check.sh checkpoint` qua (lần đầu fail C14 vì example chỉ chạy Linux → đã sửa `7542564`); đã push `7542564`. Đối chứng đột biến: H1, M1, luật 10 phút đều bị bắt.
+- **Tiếp theo:** A1 khi `deny.toml` được duyệt; R7 (heartbeat + thu hồi, dọn depot).
+- **Rủi ro mở:** chưa có thu hồi thiết bị (mất máy thì chưa loại được khỏi fleet); depot không bao giờ xóa blob cũ (dung lượng tăng theo số lần sửa); tải lớn bị ngắt phải tải lại từ đầu sau restart.
 
 ### Session note — 2026-10-15 (tiếp, Claude Code, tự chạy theo yêu cầu "làm tiếp liên tục") — transfer, runtime, đồng bộ end-to-end trên Linux
 
