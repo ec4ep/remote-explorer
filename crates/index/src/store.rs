@@ -70,6 +70,11 @@ CREATE TABLE log (item BLOB NOT NULL, seq INTEGER NOT NULL, bytes BLOB NOT NULL,
 CREATE TABLE marks (item BLOB NOT NULL, name TEXT NOT NULL, value BLOB NOT NULL,
     PRIMARY KEY (item, name));
 ",
+    // Rewriting one entry deletes its `last_by` rows: without this index each delete scanned
+    // the whole table (10 000 entries took 5 s to commit).
+    "
+CREATE INDEX last_by_entry ON last_by (item, entry);
+",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,6 +225,116 @@ fn touched(event: &Event) -> Option<EntryId> {
     }
 }
 
+/// The statements that rewrite one entry's rows, prepared once per save.
+struct EntryWriter<'t> {
+    entry: rusqlite::Statement<'t>,
+    clear: [rusqlite::Statement<'t>; 4],
+    content: rusqlite::Statement<'t>,
+    name: rusqlite::Statement<'t>,
+    exist: rusqlite::Statement<'t>,
+    created: rusqlite::Statement<'t>,
+    last_by: rusqlite::Statement<'t>,
+}
+
+impl<'t> EntryWriter<'t> {
+    fn new(tx: &'t Transaction<'_>) -> Result<Self, StoreError> {
+        let clear = |table: &str| {
+            tx.prepare(&format!(
+                "DELETE FROM {table} WHERE item = ?1 AND entry = ?2"
+            ))
+        };
+        Ok(Self {
+            entry: tx.prepare(
+                "INSERT OR REPLACE INTO entries VALUES
+                 (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            )?,
+            clear: [
+                clear("history_content")?,
+                clear("history_name")?,
+                clear("history_exist")?,
+                clear("last_by")?,
+            ],
+            content: tx.prepare("INSERT INTO history_content VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?,
+            name: tx.prepare("INSERT INTO history_name VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?,
+            exist: tx.prepare("INSERT INTO history_exist VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?,
+            created: tx.prepare("INSERT OR REPLACE INTO created_as VALUES (?1, ?2, ?3)")?,
+            last_by: tx.prepare("INSERT INTO last_by VALUES (?1, ?2, ?3, ?4, ?5)")?,
+        })
+    }
+
+    fn write(&mut self, item: &[u8], state: &Canonical, id: EntryId) -> Result<(), StoreError> {
+        let e = state.entry(&id).ok_or(StoreError::Corrupt)?;
+        let c = e.content;
+        self.entry.execute(params![
+            item,
+            id.as_bytes(),
+            e.parent.map(|p| p.as_bytes().to_vec()),
+            e.name.as_str(),
+            kind_code(e.kind),
+            status_code(e.status),
+            c.map(|c| c.blob.as_bytes().to_vec()),
+            c.map(|c| c.sha256.as_bytes().to_vec()),
+            c.map(|c| int(c.size)).transpose()?,
+            c.map(|c| c.mtime_ms),
+            int(e.ver_content.seq.get())?,
+            e.ver_content.by.as_bytes(),
+            int(e.ver_name.seq.get())?,
+            e.ver_name.by.as_bytes(),
+            int(e.ver_exist.seq.get())?,
+            e.ver_exist.by.as_bytes(),
+        ])?;
+        for stmt in &mut self.clear {
+            stmt.execute(params![item, id.as_bytes()])?;
+        }
+        let history = state.history(&id).ok_or(StoreError::Corrupt)?;
+        for (pos, h) in history.content.iter().enumerate() {
+            self.content.execute(params![
+                item,
+                id.as_bytes(),
+                position(pos)?,
+                int(h.seq.get())?,
+                h.sha256.as_bytes(),
+                h.by.as_bytes()
+            ])?;
+        }
+        for (pos, h) in history.name.iter().enumerate() {
+            self.name.execute(params![
+                item,
+                id.as_bytes(),
+                position(pos)?,
+                int(h.seq.get())?,
+                h.name.as_str(),
+                h.parent.map(|p| p.as_bytes().to_vec()),
+                h.by.as_bytes()
+            ])?;
+        }
+        for (pos, h) in history.exist.iter().enumerate() {
+            self.exist.execute(params![
+                item,
+                id.as_bytes(),
+                position(pos)?,
+                int(h.seq.get())?,
+                status_code(h.status),
+                h.by.as_bytes()
+            ])?;
+        }
+        if let Some(asked) = &history.created_as {
+            self.created
+                .execute(params![item, id.as_bytes(), asked.as_str()])?;
+        }
+        for (device, group, s) in state.last_by_of(id) {
+            self.last_by.execute(params![
+                item,
+                device.as_bytes(),
+                id.as_bytes(),
+                group_code(group),
+                int(s.get())?
+            ])?;
+        }
+        Ok(())
+    }
+}
+
 impl Store {
     /// Opens or creates `state.db` in `dir` with WAL and `synchronous=FULL` (every commit is
     /// fsynced, ADR-008 §1) and takes the writer lock.
@@ -298,16 +413,15 @@ impl Store {
     ) -> Result<(), StoreError> {
         let item = item.as_bytes().to_vec();
         let mut entries = BTreeSet::new();
+        let mut processed = tx.prepare("INSERT OR REPLACE INTO processed VALUES (?1, ?2, ?3)")?;
+        let mut alias = tx.prepare("INSERT OR REPLACE INTO aliases VALUES (?1, ?2, ?3)")?;
         for event in events {
             if let Some(id) = touched(event) {
                 entries.insert(id);
             }
             match event {
                 Event::Accept { seq, proposal, .. } | Event::Reject { seq, proposal, .. } => {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO processed VALUES (?1, ?2, ?3)",
-                        params![item, proposal.as_bytes(), int(seq.get())?],
-                    )?;
+                    processed.execute(params![item, proposal.as_bytes(), int(seq.get())?])?;
                 }
                 _ => {}
             }
@@ -318,122 +432,18 @@ impl Store {
                 ..
             } = event
             {
-                tx.execute(
-                    "INSERT OR REPLACE INTO aliases VALUES (?1, ?2, ?3)",
-                    params![item, entry.as_bytes(), target.as_bytes()],
-                )?;
+                alias.execute(params![item, entry.as_bytes(), target.as_bytes()])?;
             }
         }
+        // Statements are prepared once per save, not once per row (10 000 entries: 1.3 s → less).
+        let mut writer = EntryWriter::new(tx)?;
         for id in entries {
-            Self::write_entry(tx, &item, state, id)?;
+            writer.write(&item, state, id)?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO kv VALUES (?1, 'head', ?2)",
             params![item, int(state.head())?],
         )?;
-        Ok(())
-    }
-
-    fn write_entry(
-        tx: &Transaction<'_>,
-        item: &[u8],
-        state: &Canonical,
-        id: EntryId,
-    ) -> Result<(), StoreError> {
-        let e = state.entry(&id).ok_or(StoreError::Corrupt)?;
-        let c = e.content;
-        tx.execute(
-            "INSERT OR REPLACE INTO entries VALUES
-             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-            params![
-                item,
-                id.as_bytes(),
-                e.parent.map(|p| p.as_bytes().to_vec()),
-                e.name.as_str(),
-                kind_code(e.kind),
-                status_code(e.status),
-                c.map(|c| c.blob.as_bytes().to_vec()),
-                c.map(|c| c.sha256.as_bytes().to_vec()),
-                c.map(|c| int(c.size)).transpose()?,
-                c.map(|c| c.mtime_ms),
-                int(e.ver_content.seq.get())?,
-                e.ver_content.by.as_bytes(),
-                int(e.ver_name.seq.get())?,
-                e.ver_name.by.as_bytes(),
-                int(e.ver_exist.seq.get())?,
-                e.ver_exist.by.as_bytes(),
-            ],
-        )?;
-        for table in [
-            "history_content",
-            "history_name",
-            "history_exist",
-            "last_by",
-        ] {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE item = ?1 AND entry = ?2"),
-                params![item, id.as_bytes()],
-            )?;
-        }
-        let history = state.history(&id).ok_or(StoreError::Corrupt)?;
-        for (pos, h) in history.content.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO history_content VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    item,
-                    id.as_bytes(),
-                    position(pos)?,
-                    int(h.seq.get())?,
-                    h.sha256.as_bytes(),
-                    h.by.as_bytes()
-                ],
-            )?;
-        }
-        for (pos, h) in history.name.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO history_name VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    item,
-                    id.as_bytes(),
-                    position(pos)?,
-                    int(h.seq.get())?,
-                    h.name.as_str(),
-                    h.parent.map(|p| p.as_bytes().to_vec()),
-                    h.by.as_bytes()
-                ],
-            )?;
-        }
-        for (pos, h) in history.exist.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO history_exist VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    item,
-                    id.as_bytes(),
-                    position(pos)?,
-                    int(h.seq.get())?,
-                    status_code(h.status),
-                    h.by.as_bytes()
-                ],
-            )?;
-        }
-        if let Some(asked) = &history.created_as {
-            tx.execute(
-                "INSERT OR REPLACE INTO created_as VALUES (?1, ?2, ?3)",
-                params![item, id.as_bytes(), asked.as_str()],
-            )?;
-        }
-        for (device, group, s) in state.last_by_of(id) {
-            tx.execute(
-                "INSERT INTO last_by VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    item,
-                    device.as_bytes(),
-                    id.as_bytes(),
-                    group_code(group),
-                    int(s.get())?
-                ],
-            )?;
-        }
         Ok(())
     }
 
@@ -697,67 +707,58 @@ impl Store {
             return Err(StoreError::Corrupt);
         }
         let it = item.as_bytes().as_slice();
+        // Each statement is prepared once per write, not once per row.
         if write.log {
+            let mut log = tx.prepare("INSERT INTO log VALUES (?1, ?2, ?3)")?;
             for event in write.events {
-                tx.execute(
-                    "INSERT INTO log VALUES (?1, ?2, ?3)",
-                    params![
-                        it,
-                        int(event.seq().get())?,
-                        encode_segment(std::slice::from_ref(event))?
-                    ],
-                )?;
+                log.execute(params![
+                    it,
+                    int(event.seq().get())?,
+                    encode_segment(std::slice::from_ref(event))?
+                ])?;
             }
         }
+        let mut forget = tx.prepare("DELETE FROM synced WHERE item = ?1 AND entry = ?2")?;
+        let mut remember = tx.prepare(
+            "INSERT OR REPLACE INTO synced VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        )?;
         for (entry, synced) in write.synced {
             match synced {
                 None => {
-                    tx.execute(
-                        "DELETE FROM synced WHERE item = ?1 AND entry = ?2",
-                        params![it, entry.as_bytes()],
-                    )?;
+                    forget.execute(params![it, entry.as_bytes()])?;
                 }
                 Some(b) => {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO synced VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                        params![
-                            it,
-                            entry.as_bytes(),
-                            kind_code(b.kind),
-                            int(b.content_seq)?,
-                            int(b.exist_seq)?,
-                            b.live,
-                            b.sha256.map(|s| s.as_bytes().to_vec()),
-                            int(b.name_seq)?,
-                            b.parent.map(|p| p.as_bytes().to_vec()),
-                            b.name.as_str(),
-                            opt_int(b.held_base.map(|h| h.0))?,
-                            opt_int(b.held_base.map(|h| h.1))?,
-                        ],
-                    )?;
+                    remember.execute(params![
+                        it,
+                        entry.as_bytes(),
+                        kind_code(b.kind),
+                        int(b.content_seq)?,
+                        int(b.exist_seq)?,
+                        b.live,
+                        b.sha256.map(|s| s.as_bytes().to_vec()),
+                        int(b.name_seq)?,
+                        b.parent.map(|p| p.as_bytes().to_vec()),
+                        b.name.as_str(),
+                        opt_int(b.held_base.map(|h| h.0))?,
+                        opt_int(b.held_base.map(|h| h.1))?,
+                    ])?;
                 }
             }
         }
         // All removals before any insert: two entries may swap file ids in one write.
+        let mut unbind = tx.prepare("DELETE FROM file_ids WHERE item = ?1 AND entry = ?2")?;
         for (entry, _) in write.file_ids {
-            tx.execute(
-                "DELETE FROM file_ids WHERE item = ?1 AND entry = ?2",
-                params![it, entry.as_bytes()],
-            )?;
+            unbind.execute(params![it, entry.as_bytes()])?;
         }
+        let mut bind = tx.prepare("INSERT INTO file_ids VALUES (?1, ?2, ?3)")?;
         for (entry, file_id) in write.file_ids {
             if let Some(id) = file_id {
-                tx.execute(
-                    "INSERT INTO file_ids VALUES (?1, ?2, ?3)",
-                    params![it, entry.as_bytes(), id],
-                )?;
+                bind.execute(params![it, entry.as_bytes(), id])?;
             }
         }
+        let mut settled = tx.prepare("DELETE FROM outbox WHERE item = ?1 AND proposal = ?2")?;
         for id in write.done {
-            tx.execute(
-                "DELETE FROM outbox WHERE item = ?1 AND proposal = ?2",
-                params![it, id.as_bytes()],
-            )?;
+            settled.execute(params![it, id.as_bytes()])?;
         }
         // Positions only grow, also past proposals already settled and removed: the runtime
         // tracks what it sent by position.
@@ -768,13 +769,11 @@ impl Store {
             |r| r.get(0),
         )?;
         let mut last = next - 1;
+        let mut queue = tx.prepare("INSERT OR IGNORE INTO outbox VALUES (?1, ?2, ?3, ?4)")?;
         for proposal in write.queued {
             let bytes = encode_proposal(proposal)?;
             // Frozen once: a proposal already queued keeps its first bytes (ADR-008 §2).
-            let added = tx.execute(
-                "INSERT OR IGNORE INTO outbox VALUES (?1, ?2, ?3, ?4)",
-                params![it, proposal.id.as_bytes(), last + 1, bytes],
-            )?;
+            let added = queue.execute(params![it, proposal.id.as_bytes(), last + 1, bytes])?;
             last += i64::try_from(added).map_err(|_| StoreError::Corrupt)?;
         }
         tx.execute(
@@ -793,6 +792,8 @@ impl Store {
                 params![it, name, value],
             )?;
         }
+        // Prepared statements borrow the transaction: released before it commits.
+        drop((forget, remember, unbind, bind, settled, queue));
         tx.commit()?;
         Ok(())
     }

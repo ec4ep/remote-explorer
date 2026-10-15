@@ -26,4 +26,25 @@ Mục tiêu độ trễ đã chốt: desktop ≤ 1 phút; Android chạy nền k
 
 ## Kết quả
 
-Chưa có code sản phẩm hay số đo. Baseline đầu tiên được tạo cùng lát đồng bộ cục bộ đầu tiên; không tuyên bố tối ưu dựa trên thiết kế hoặc số đo của spike cũ.
+### P1 — Đồng bộ lần đầu và vòng rảnh, 2 máy + hub (2026-10-15)
+
+- **Lệnh:** `cargo run --release -p cpfs-core-runtime --example sync_probe -- <file> 5` (5 lần, báo median/p95). Máy A giữ `<file>` file nhỏ (50 file/thư mục) trên thư mục tạm thật (`LinuxDisk`, `/tmp` là tmpfs: số đo không gồm fsync của đĩa thật cho file người dùng); máy B và hub trên depot trong bộ nhớ; SQLite thật (WAL, `synchronous=FULL`), khóa và mã hóa thật.
+- **Máy:** 12th Gen Intel(R) Core(TM) i5-12400, Linux 7.1.8, release build.
+- **Baseline (trước tối ưu, 10 000 file):** ~18 s tới khi hai đĩa giống nhau (đo 3 lần bằng đoạn đo tạm); 1 batch/vòng nên 2 000 file cần 10 vòng.
+- **Đo theo pha cho thấy điểm nghẽn ở SQLite, không ở engine:** hub nhận 40 batch 5,1 s, máy B commit 10 200 event 5,3 s.
+
+| Thay đổi (giữ lại hết) | 10 000 file: tới khi giống nhau | Ghi chú |
+|---|---|---|
+| Baseline | ~18 s | |
+| Gửi hết outbox trong một vòng (1 batch → mọi batch) | ~18 s | 10 → 3 vòng; thời gian không đổi (điểm nghẽn khác) |
+| Tra view theo (cha, tên), tập "đang bay" | ~18 s | không đáng kể ở cỡ này |
+| Index `last_by (item, entry)` (migration 4) | 5,8 s | mỗi lần ghi entry xóa dòng `last_by` bằng quét cả bảng |
+| Prepared statement một lần mỗi lần lưu (`save_events`, `commit_member`) | 5,2 s | |
+| `Canonical::last_by_of` nhảy theo thiết bị thay vì quét cả bảng | **2,74 s** (p95 2,76) | commit máy B 5,3 s → 0,16 s; hub nhận 5,1 s → 0,5 s |
+
+| Số file | Tới khi giống nhau (median / p95) | Vòng rảnh của cả hai máy (median / p95) |
+|---|---|---|
+| 1 000 | 159 ms / 167 ms | 8,4 ms / 8,5 ms |
+| 10 000 | 2 739 ms / 2 760 ms | 115 ms / 118 ms |
+
+- **Còn lại / chưa đo:** CPU và RAM đỉnh; file lớn (hiện đọc cả file vào RAM, trần 256 MiB); đường mạng thật (proxy + tunnel, H8 chờ đồng ý); vòng rảnh vẫn tuyến tính theo số file (quét + đối chiếu mọi entry) — chấp nhận ở cỡ hiện tại.

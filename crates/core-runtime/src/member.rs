@@ -51,6 +51,8 @@ pub struct Member<C, D> {
     flying: BTreeMap<ProposalId, Proposal>,
     /// The disk as of the last scan, updated by every change this member makes.
     view: BTreeMap<FileId, Node>,
+    /// The view by place: parent, then exact name.
+    places: BTreeMap<Option<FileId>, BTreeMap<String, FileId>>,
     /// Content hash of each file, with the size and mtime it was computed for.
     hashes: BTreeMap<FileId, (u64, i128, Sha256)>,
     /// Entries moved aside to free a place, with the place they still logically have.
@@ -85,6 +87,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
             entry_of: BTreeMap::new(),
             flying: BTreeMap::new(),
             view: BTreeMap::new(),
+            places: BTreeMap::new(),
             hashes: BTreeMap::new(),
             staged: BTreeMap::new(),
             unknown: BTreeSet::new(),
@@ -215,7 +218,8 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 ..MemberWrite::default()
             },
         )?;
-        self.link.push(store, fleet, self.replica.head()).await?;
+        // The whole outbox goes this round, one batch at a time.
+        while self.link.push(store, fleet, self.replica.head()).await? > 0 {}
         Ok(!events.is_empty() || !proposals.is_empty() || self.progress || !self.flying.is_empty())
     }
 
@@ -228,6 +232,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
         let scan = self.disk.scan().map_err(disk_error)?;
         self.view = scan.nodes.clone();
         self.unknown = scan.unknown.clone();
+        self.places.clear();
+        for (id, n) in &self.view {
+            self.places
+                .entry(n.parent)
+                .or_default()
+                .insert(n.name.as_str().to_owned(), *id);
+        }
         if scan.leftovers > 0 {
             self.findings.insert(format!(
                 "{} version(s) left under a temp name",
@@ -392,25 +403,49 @@ impl<C: Channel, D: Disk> Member<C, D> {
     }
 
     fn lookup(&self, parent: Option<FileId>, name: &str) -> Option<FileId> {
-        self.view
-            .iter()
-            .find(|(_, n)| n.parent == parent && n.name.as_str() == name)
-            .map(|(id, _)| *id)
+        self.places.get(&parent).and_then(|m| m.get(name)).copied()
+    }
+
+    fn children_of(&self, parent: Option<FileId>) -> Vec<FileId> {
+        self.places
+            .get(&parent)
+            .map(|m| m.values().copied().collect())
+            .unwrap_or_default()
     }
 
     fn subtree(&self, top: FileId) -> Vec<FileId> {
         let mut out = vec![top];
         let mut at = 0;
         while let Some(dir) = out.get(at).copied() {
-            out.extend(
-                self.view
-                    .iter()
-                    .filter(|(_, n)| n.parent == Some(dir))
-                    .map(|(id, _)| *id),
-            );
+            out.extend(self.children_of(Some(dir)));
             at += 1;
         }
         out
+    }
+
+    /// The view and its index by place change together.
+    fn view_insert(&mut self, id: FileId, node: Node) {
+        self.places
+            .entry(node.parent)
+            .or_default()
+            .insert(node.name.as_str().to_owned(), id);
+        if let Some(old) = self.view.insert(id, node) {
+            self.unplace(id, &old);
+        }
+    }
+
+    fn view_remove(&mut self, id: FileId) -> Option<Node> {
+        let node = self.view.remove(&id)?;
+        self.unplace(id, &node);
+        Some(node)
+    }
+
+    fn unplace(&mut self, id: FileId, node: &Node) {
+        if let Some(m) = self.places.get_mut(&node.parent)
+            && m.get(node.name.as_str()) == Some(&id)
+        {
+            m.remove(node.name.as_str());
+        }
     }
 
     async fn pull(
@@ -569,9 +604,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
     fn rename(&mut self, id: FileId, parent: Option<FileId>, name: Name) -> bool {
         match self.disk.rename(id, parent, &name) {
             Ok(()) => {
-                if let Some(n) = self.view.get_mut(&id) {
+                if let Some(mut n) = self.view_remove(id) {
                     n.parent = parent;
                     n.name = name;
+                    self.view_insert(id, n);
                 }
                 true
             }
@@ -672,8 +708,9 @@ impl<C: Channel, D: Disk> Member<C, D> {
         order.sort_by_key(|entry| self.depth(*entry));
         let mut proposals = Vec::new();
         let mut removes = Vec::new();
+        let flying: BTreeSet<EntryId> = self.flying.values().map(|p| p.entry).collect();
         for entry in order {
-            let in_flight = self.flying.values().any(|p| p.entry == entry);
+            let in_flight = flying.contains(&entry);
             let seen = self.observe(entry);
             let canonical = self.replica.entry(&entry).cloned();
             let plan = reconcile(
@@ -869,12 +906,12 @@ impl<C: Channel, D: Disk> Member<C, D> {
                         };
                         match self.disk.replace(id, expect, &data, round.now) {
                             Ok(Some(new)) => {
-                                let node = self.view.remove(&id);
+                                let node = self.view_remove(id);
                                 self.hashes.remove(&id);
                                 if let Some(mut node) = node {
                                     node.size = data.len() as u64;
                                     node.mtime_ns = -1;
-                                    self.view.insert(new, node);
+                                    self.view_insert(new, node);
                                 }
                                 self.hashes
                                     .insert(new, (data.len() as u64, -1, content.sha256));
@@ -923,7 +960,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
         };
         match created {
             Ok(id) => {
-                self.view.insert(
+                self.view_insert(
                     id,
                     Node {
                         parent,
@@ -1023,7 +1060,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
         }
         self.progress = true;
         for gone in inside {
-            self.view.remove(&gone);
+            self.view_remove(gone);
             self.hashes.remove(&gone);
             if let Some(gone_entry) = self.entry_of.get(&gone).copied() {
                 self.unmap(gone_entry);
@@ -1092,10 +1129,9 @@ impl<C: Channel, D: Disk> Member<C, D> {
         let mut round_dirs = BTreeSet::new();
         while let Some(dir) = queue.pop() {
             let children: Vec<(FileId, Node)> = self
-                .view
-                .iter()
-                .filter(|(_, n)| n.parent == dir)
-                .map(|(id, n)| (*id, n.clone()))
+                .children_of(dir)
+                .into_iter()
+                .filter_map(|id| self.view.get(&id).map(|n| (id, n.clone())))
                 .collect();
             for (id, node) in children {
                 if self.entry_of.contains_key(&id) {

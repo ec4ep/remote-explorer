@@ -148,12 +148,26 @@ impl Canonical {
     }
 
     /// `last_by` rows of one entry.
+    /// Jumps from device to device (there are a few) instead of reading every row: saving an
+    /// entry must not cost the size of the whole item.
     pub fn last_by_of(&self, entry: EntryId) -> Vec<(DeviceId, Group, Seq)> {
-        self.last_by_device
-            .iter()
-            .filter(|((_, e, _), _)| *e == entry)
-            .map(|((d, _, g), s)| (DeviceId::from_bytes(*d), *g, *s))
-            .collect()
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut out = Vec::new();
+        let mut next = self.last_by_device.keys().next().map(|(d, _, _)| *d);
+        while let Some(device) = next {
+            for group in [Group::ContentExist, Group::Name] {
+                if let Some(s) = self.last_by_device.get(&(device, entry, group)) {
+                    out.push((DeviceId::from_bytes(device), group, *s));
+                }
+            }
+            let last = (device, EntryId::from_bytes([0xff; 16]), Group::Name);
+            next = self
+                .last_by_device
+                .range((Excluded(last), Unbounded))
+                .next()
+                .map(|((d, _, _), _)| *d);
+        }
+        out
     }
 
     pub fn aliases_all(&self) -> impl Iterator<Item = (EntryId, EntryId)> + '_ {
