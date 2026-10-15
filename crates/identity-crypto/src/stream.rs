@@ -1,0 +1,195 @@
+//! Streaming authenticated blobs; callers write only to quarantine until success.
+use crate::{
+    CryptoError, Domain, EpochKey, random,
+    wire::{Reader, decode_domain, encode_domain},
+};
+use aead_stream::{DecryptorBE32, EncryptorBE32};
+use chacha20poly1305::{XChaCha20Poly1305, aead::Payload};
+use hkdf::Hkdf;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use zeroize::Zeroizing;
+pub const CHUNK_SIZE: usize = 65536;
+const HEADER: usize = 153;
+const MAX_PLAINTEXT: u64 = 16 * 1024 * 1024 * 1024 * 1024;
+#[derive(Clone, Eq, PartialEq)]
+pub struct BlobDigest {
+    pub hash: [u8; 32],
+    pub size: u64,
+}
+fn derived_key(
+    key: &EpochKey,
+    domain: &Domain,
+    salt: &[u8; 32],
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let mut info = b"cpfs/v2/blob\0".to_vec();
+    encode_domain(domain, &mut info);
+    let mut out = Zeroizing::new([0; 32]);
+    Hkdf::<Sha256>::new(Some(salt), key.for_domain(domain)?)
+        .expand(&info, &mut *out)
+        .map_err(|_| CryptoError::Key)?;
+    Ok(out)
+}
+fn write_frame(output: &mut impl Write, bytes: &[u8], last: bool) -> Result<(), CryptoError> {
+    output
+        .write_all(&[u8::from(last)])
+        .and_then(|()| output.write_all(&(bytes.len() as u32).to_be_bytes()))
+        .and_then(|()| output.write_all(bytes))
+        .map_err(|_| CryptoError::Io)
+}
+fn read_frame(input: &mut impl Read, size: usize, last: bool) -> Result<Vec<u8>, CryptoError> {
+    let mut header = [0; 5];
+    input
+        .read_exact(&mut header)
+        .map_err(|_| CryptoError::Malformed)?;
+    let length =
+        u32::from_be_bytes(header[1..].try_into().map_err(|_| CryptoError::Malformed)?) as usize;
+    if header[0] != u8::from(last) || length != size + 16 {
+        return Err(CryptoError::Malformed);
+    }
+    let mut bytes = vec![0; length];
+    input
+        .read_exact(&mut bytes)
+        .map_err(|_| CryptoError::Malformed)?;
+    Ok(bytes)
+}
+fn eof(input: &mut impl Read) -> Result<(), CryptoError> {
+    let mut extra = [0; 1];
+    if input.read(&mut extra).map_err(|_| CryptoError::Io)? != 0 {
+        Err(CryptoError::Malformed)
+    } else {
+        Ok(())
+    }
+}
+pub fn encrypt_blob(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    key: &EpochKey,
+    domain: &Domain,
+    size: u64,
+) -> Result<BlobDigest, CryptoError> {
+    if size > MAX_PLAINTEXT {
+        return Err(CryptoError::Limit);
+    }
+    let salt = random::<32>()?;
+    let nonce = random::<19>()?;
+    let mut header = vec![2];
+    encode_domain(domain, &mut header);
+    header.extend(*salt);
+    header.extend(*nonce);
+    header.extend((CHUNK_SIZE as u32).to_be_bytes());
+    header.extend(size.to_be_bytes());
+    let mut prefix = b"CPB2".to_vec();
+    prefix.extend((HEADER as u32).to_be_bytes());
+    prefix.extend(header);
+    let derived = derived_key(key, domain, &salt)?;
+    let mut cipher = EncryptorBE32::<XChaCha20Poly1305>::new((&*derived).into(), (&*nonce).into());
+    output.write_all(&prefix).map_err(|_| CryptoError::Io)?;
+    let mut hash = Sha256::new();
+    let mut remaining = size;
+    let mut buffer = Zeroizing::new(vec![0; CHUNK_SIZE]);
+    while remaining > CHUNK_SIZE as u64 {
+        input.read_exact(&mut buffer).map_err(|_| CryptoError::Io)?;
+        hash.update(&*buffer);
+        let encrypted = cipher
+            .encrypt_next(Payload {
+                msg: &buffer,
+                aad: &prefix,
+            })
+            .map_err(|_| CryptoError::Authentication)?;
+        write_frame(output, &encrypted, false)?;
+        remaining -= CHUNK_SIZE as u64;
+    }
+    let tail = &mut buffer[..remaining as usize];
+    input.read_exact(tail).map_err(|_| CryptoError::Io)?;
+    hash.update(&*tail);
+    eof(input)?;
+    let encrypted = cipher
+        .encrypt_last(Payload {
+            msg: tail,
+            aad: &prefix,
+        })
+        .map_err(|_| CryptoError::Authentication)?;
+    write_frame(output, &encrypted, true)?;
+    Ok(BlobDigest {
+        hash: hash.finalize().into(),
+        size,
+    })
+}
+pub fn decrypt_blob(
+    input: &mut impl Read,
+    quarantine: &mut impl Write,
+    key: &EpochKey,
+    expected: &Domain,
+    expected_size: u64,
+    expected_hash: [u8; 32],
+) -> Result<BlobDigest, CryptoError> {
+    if expected_size > MAX_PLAINTEXT {
+        return Err(CryptoError::Limit);
+    }
+    let mut framing = [0; 8];
+    input
+        .read_exact(&mut framing)
+        .map_err(|_| CryptoError::Malformed)?;
+    if &framing[..4] != b"CPB2" || framing[4..] != (HEADER as u32).to_be_bytes() {
+        return Err(CryptoError::Malformed);
+    }
+    let mut header = [0; HEADER];
+    input
+        .read_exact(&mut header)
+        .map_err(|_| CryptoError::Malformed)?;
+    let mut r = Reader {
+        bytes: &header,
+        offset: 0,
+    };
+    if r.byte()? != 2 {
+        return Err(CryptoError::Malformed);
+    }
+    let domain = decode_domain(&mut r)?;
+    let salt = r.array()?;
+    let nonce: [u8; 19] = r.array()?;
+    let segment = u32::from_be_bytes(r.array()?) as usize;
+    let size = r.u64()?;
+    if &domain != expected || segment != CHUNK_SIZE || size != expected_size {
+        return Err(CryptoError::Domain);
+    }
+    let mut prefix = framing.to_vec();
+    prefix.extend(header);
+    let derived = derived_key(key, &domain, &salt)?;
+    let mut cipher = DecryptorBE32::<XChaCha20Poly1305>::new((&*derived).into(), (&nonce).into());
+    let mut hash = Sha256::new();
+    let mut remaining = size;
+    while remaining > CHUNK_SIZE as u64 {
+        let frame = read_frame(input, CHUNK_SIZE, false)?;
+        let plain = cipher
+            .decrypt_next(Payload {
+                msg: &frame,
+                aad: &prefix,
+            })
+            .map(Zeroizing::new)
+            .map_err(|_| CryptoError::Authentication)?;
+        hash.update(&*plain);
+        quarantine.write_all(&plain).map_err(|_| CryptoError::Io)?;
+        remaining -= CHUNK_SIZE as u64;
+    }
+    let frame = read_frame(input, remaining as usize, true)?;
+    let plain = cipher
+        .decrypt_last(Payload {
+            msg: &frame,
+            aad: &prefix,
+        })
+        .map(Zeroizing::new)
+        .map_err(|_| CryptoError::Authentication)?;
+    hash.update(&*plain);
+    quarantine.write_all(&plain).map_err(|_| CryptoError::Io)?;
+    eof(input)?;
+    let actual = BlobDigest {
+        hash: hash.finalize().into(),
+        size,
+    };
+    if actual.hash != expected_hash {
+        Err(CryptoError::Authentication)
+    } else {
+        Ok(actual)
+    }
+}

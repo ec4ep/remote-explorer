@@ -1,0 +1,36 @@
+[package]
+name = "cpfs-identity-crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Unchecked trust-list signer for hostile-input tests; never enabled by product crates.
+testing = []
+
+[dependencies]
+cpfs-core-types.workspace = true
+chacha20poly1305 = "=0.11.0"
+aead-stream = { version = "=0.6.0", features = ["alloc"] }
+ed25519-dalek = "=3.0.0"
+x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
+hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "x25519", "chacha"] }
+sha2 = "=0.11.0"
+hmac = "=0.13.0"
+hkdf = "=0.13.0"
+getrandom = "=0.4.3"
+zeroize = { version = "=1.9.1", features = ["derive"] }
+rand_chacha = "=0.10.0"
+
+[dev-dependencies]
+serde_json = "=1.0.151"
+proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
+cpfs-core-types = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "trust"
+required-features = ["testing"]

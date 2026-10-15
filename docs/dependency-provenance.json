@@ -1,0 +1,127 @@
+{
+  "queried_utc_date": "2026-10-09",
+  "source": "https://crates.io/api/v1/crates/<name> and /owners; configured proxy",
+  "selected": [
+    {
+      "name": "sha2",
+      "version": "0.11.0",
+      "license": "MIT OR Apache-2.0",
+      "msrv": "1.85",
+      "repository": "https://github.com/RustCrypto/hashes",
+      "owners": [
+        "tarcieri",
+        "newpavlov",
+        "github:rustcrypto:hashes"
+      ]
+    },
+    {
+      "name": "chacha20poly1305",
+      "version": "0.11.0",
+      "license": "Apache-2.0 OR MIT",
+      "msrv": "1.85",
+      "repository": "https://github.com/RustCrypto/AEADs",
+      "owners": [
+        "newpavlov",
+        "github:rustcrypto:aeads"
+      ]
+    },
+    {
+      "name": "ed25519-dalek",
+      "version": "3.0.0",
+      "license": "BSD-3-Clause",
+      "msrv": "1.85",
+      "repository": "https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek",
+      "owners": [
+        "isislovecruft",
+        "github:dalek-cryptography:ed25519-maintainers"
+      ]
+    },
+    {
+      "name": "x25519-dalek",
+      "version": "3.0.0",
+      "license": "BSD-3-Clause",
+      "msrv": "1.85",
+      "repository": "https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek",
+      "owners": [
+        "isislovecruft",
+        "github:dalek-cryptography:x25519-maintainers"
+      ]
+    },
+    {
+      "name": "hkdf",
+      "version": "0.13.0",
+      "license": "MIT OR Apache-2.0",
+      "msrv": "1.85",
+      "repository": "https://github.com/RustCrypto/KDFs/",
+      "owners": [
+        "newpavlov",
+        "github:rustcrypto:kdfs"
+      ]
+    },
+    {
+      "name": "getrandom",
+      "version": "0.4.3",
+      "license": "MIT OR Apache-2.0",
+      "msrv": "1.85",
+      "repository": "https://github.com/rust-random/getrandom",
+      "owners": [
+        "dhardy",
+        "github:rust-random:maintainers"
+      ]
+    },
+    {
+      "name": "zeroize",
+      "version": "1.9.1",
+      "license": "Apache-2.0 OR MIT",
+      "msrv": "1.85",
+      "repository": "https://github.com/RustCrypto/utils",
+      "owners": [
+        "tarcieri",
+        "github:rustcrypto:utils"
+      ]
+    },
+    {
+      "name": "aead-stream",
+      "version": "0.6.0",
+      "license": "Apache-2.0 OR MIT",
+      "msrv": "1.85",
+      "repository": "https://github.com/RustCrypto/AEADs",
+      "owners": [
+        "newpavlov",
+        "github:rustcrypto:aeads"
+      ]
+    },
+    {
+      "name": "hpke",
+      "version": "0.14.1",
+      "license": "MIT/Apache-2.0",
+      "msrv": "1.85",
+      "repository": "https://github.com/rozbb/rust-hpke",
+      "owners": [
+        "rozbb"
+      ]
+    },
+    {
+      "name": "hmac",
+      "version": "0.13.0",
+      "license": "MIT OR Apache-2.0",
+      "msrv": "1.85",
+      "repository": "https://github.com/RustCrypto/MACs",
+      "owners": [
+        "newpavlov",
+        "github:rustcrypto:macs"
+      ]
+    },
+    {
+      "name": "rand_chacha",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "msrv": "1.85",
+      "repository": "https://github.com/rust-random/rand",
+      "owners": [
+        "dhardy",
+        "github:rust-random:maintainers"
+      ]
+    }
+  ]
+}
