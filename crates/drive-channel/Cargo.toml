@@ -1,0 +1,47 @@
+[package]
+name = "cpfs-drive-channel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# In-memory Drive for tests and sim-harness (SPEC-drive-channel DC2).
+fake = []
+
+[dependencies]
+cpfs-core-types.workspace = true
+md-5 = "=0.11.0"
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "io-util", "time"] }
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.9"
+hyper = { version = "=1.11.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
+http-body-util = "=0.1.4"
+serde_json = "=1.0.151"
+zeroize = "=1.9.1"
+
+[dev-dependencies]
+cpfs-core-types = { workspace = true, features = ["testing"] }
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "macros", "net", "io-util", "time"] }
+rcgen = { version = "=0.14.9", default-features = false, features = ["ring"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "contract"
+required-features = ["fake"]
+
+[[test]]
+name = "publish"
+required-features = ["fake"]
+
+[[test]]
+name = "net"
+required-features = ["fake"]
+
+[[test]]
+name = "google_auth"
+required-features = ["fake"]

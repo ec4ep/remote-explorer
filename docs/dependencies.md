@@ -26,3 +26,40 @@ K1 checkpoint qua cả hai dependency và compiler diagnostic controls. License 
 Pins, repository và owner thực đo nằm ở `docs/dependency-provenance.json` (crates.io metadata/owners qua proxy). Normal: chacha20poly1305 0.11.0, aead-stream0.6.0+alloc, ed25519-dalek3.0.0, x25519-dalek3.0.0+static_secrets, hpke0.14.1+alloc/x25519/chacha, hkdf/hmac0.13.0, sha2 0.11.0, getrandom0.4.3, zeroize1.9.1+derive, rand_chacha0.10.0. Owners tương ứng RustCrypto/dalek/rust-random teams và rozbb (hpke), không dependency git. Exact-version API đọc từ source tải Cargo; hpke `_with_rng` dùng ChaCha20Rng seed fallible OS để không panic khi RNG lỗi.
 
 Known vectors RFC8032/RFC9180/RFC5869; HPKE official fixture từ repo CFRG. Dev serde_json1.0.151 MIT/AP2, owners dtolnay/github:serde-rs:publish; chỉ parse fixture. Native C1–C2 task qua và cargo-deny qua license/advisory/source; C3 streaming unit qua, full task/review sẽ ghi checkpoint. Chưa có hoạt động với key/token thật.
+
+## drive-channel — 2026-10-15
+
+Truy vấn `https://crates.io/api/v1/crates/<crate>` và `/owners` ngày 2026-10-15. Chọn bản đã phát hành ≥ 2 tuần.
+
+| Crate / pin | Nguồn và owners | Vai trò |
+|---|---|---|
+| md-5 0.11.0, MIT OR Apache-2.0, MSRV 1.85 (2026-03-27) | [RustCrypto/hashes](https://github.com/RustCrypto/hashes); owners `newpavlov`, `github:rustcrypto:hashes` (cùng nhóm với sha2 đã dùng) | So `md5Checksum` của Drive với byte cục bộ (ADR-004 §3 bước 3). Không dùng cho bảo mật; toàn vẹn do chữ ký/AEAD lo |
+| dev: tokio 1.53.1, MIT, MSRV 1.71 (2026-07-20) | [tokio-rs/tokio](https://github.com/tokio-rs/tokio); owners `carllerche`, `Darksonn`, `github:tokio-rs:core` | Runtime cho test async (`rt`, `macros`). Bản 1.53.3 mới 2 ngày nên chưa dùng. D2 sẽ đưa tokio thành dependency thường cùng hyper 1.11.0, tokio-rustls, rustls 0.23.45 (ring), webpki-roots theo D27 |
+
+`cargo deny` qua (advisory, license, nguồn, wrappers). Không thêm license hay ngoại lệ.
+
+### D2a — tunnel (2026-10-15)
+
+| Crate / pin | Nguồn và owners | Vai trò |
+|---|---|---|
+| tokio 1.53.1 (thường: `rt`, `net`, `io-util`, `time`) | như trên | Socket, timeout |
+| rustls 0.23.46, Apache-2.0 OR ISC OR MIT, phát hành 2026-10-14 | [rustls/rustls](https://github.com/rustls/rustls); owners `ctz`, `djc`, `github:rustls:publishers`; publisher `ctz` | TLS, provider `ring`, không `aws-lc-rs` (license OpenSSL ngoài allowlist). **Ngoại lệ quy tắc ≥ 2 tuần:** C7 chặn 0.23.45 vì RUSTSEC-2026-0346…0349 (Debug lộ secret phiên, ECH, Brotli 1 GiB trước xác thực, hạ cấp key exchange); 0.23.46 là bản vá |
+| tokio-rustls 0.26.4, MIT OR Apache-2.0 (2025-09-26) | [rustls/tokio-rustls](https://github.com/rustls/tokio-rustls) | TLS trên tokio, feature `ring`, `tls12` |
+| webpki-roots 1.0.9, CDLA-Permissive-2.0 (2026-07-18) | [rustls/webpki-roots](https://github.com/rustls/webpki-roots) | Bộ CA Mozilla; không dùng kho CA hệ thống |
+| ring 0.17.14 (gián tiếp), Apache-2.0 AND ISC | [briansmith/ring](https://github.com/briansmith/ring); owner `briansmith` | Primitive của rustls; spike rust-proxy-ws đã dùng cùng bản |
+| dev: rcgen 0.14.9, MIT OR Apache-2.0 (2026-08-10) | [rustls/rcgen](https://github.com/rustls/rcgen); owners `est31`, `github:rustls:rcgen-publish` | Sinh CA và cert test lúc chạy; không có khóa nào nằm trong repo |
+
+### D2b — HTTP (2026-10-15)
+
+| Crate / pin | Nguồn và owners | Vai trò |
+|---|---|---|
+| hyper 1.11.0, MIT (2026-07-20) | [hyperium/hyper](https://github.com/hyperium/hyper); owners `seanmonstar`, `github:hyperium:core` | Chỉ `client` + `http1`, dùng `client::conn::http1` trên tunnel của mình; không bật h2, không dùng client tự kết nối |
+| hyper-util 0.1.21, MIT (2026-09-24) | cùng repo hyperium; owner `seanmonstar` | Chỉ `TokioIo` (feature `tokio`) |
+| http-body-util 0.1.4, MIT (2026-07-13) | [hyperium/http-body](https://github.com/hyperium/http-body); owner `seanmonstar` | `Full`, `Limited` (giới hạn body phản hồi) |
+
+### D3a — OAuth và lỗi Google (2026-10-15)
+
+| Crate / pin | Nguồn và owners | Vai trò |
+|---|---|---|
+| serde_json 1.0.151, MIT OR Apache-2.0 (2026-07-20) | [serde-rs/json](https://github.com/serde-rs/json); owners `dtolnay`, `github:serde-rs:publish` (đã dùng làm dev ở identity-crypto) | Parse `Value` của phản hồi token/lỗi; không dùng derive. Body luôn bị giới hạn kích thước trước khi parse |
+| zeroize 1.9.1 | như identity-crypto | Xóa refresh token, client secret và form body khỏi RAM khi bỏ |
