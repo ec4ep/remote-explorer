@@ -1,0 +1,538 @@
+//! The member's disk as the engine sees it (SPEC-core-runtime R3): a tree of files and
+//! directories by stable identity, and the few changes sync makes, each checking first that the
+//! target is still what the engine expects (ADR-003 §7). The Linux implementation goes only
+//! through the bounded path layer (`platform-adapters::guarded_fs`).
+use cpfs_core_types::{CivilDateTime, Classify, ErrorClass};
+use cpfs_index::Sha256;
+use cpfs_path_model::Name;
+use std::{collections::BTreeMap, fmt};
+
+/// Prefix of names the engine gives entries it moves aside for a moment to free a place
+/// (ADR-003 §5.2). The path layer refuses `.cpfs` names, so this one is visible; the engine knows
+/// the entry by identity and keeps its real place meanwhile.
+pub const ASIDE_PREFIX: &str = "~cpfs-aside-";
+
+/// Largest file sync reads into memory for now (SPEC-core-runtime R3, streaming is later).
+pub const MAX_FILE: u64 = 256 * 1024 * 1024;
+
+/// Identity of a file or directory on this disk: kept across renames, new when content is
+/// replaced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct FileId {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+impl FileId {
+    /// The bytes kept in the index's `file_ids` table.
+    pub fn to_bytes(self) -> Vec<u8> {
+        let mut out = self.dev.to_be_bytes().to_vec();
+        out.extend(self.ino.to_be_bytes());
+        out
+    }
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (dev, ino) = bytes.split_first_chunk::<8>()?;
+        let ino: [u8; 8] = ino.try_into().ok()?;
+        Some(Self {
+            dev: u64::from_be_bytes(*dev),
+            ino: u64::from_be_bytes(ino),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Node {
+    /// `None`: directly under the root.
+    pub parent: Option<FileId>,
+    pub name: Name,
+    pub dir: bool,
+    pub size: u64,
+    pub mtime_ns: i128,
+}
+
+/// The whole tree under the root, files and directories only.
+#[derive(Clone, Debug, Default)]
+pub struct Scan {
+    pub nodes: BTreeMap<FileId, Node>,
+    /// Symlinks, special files and names no device can hold: never synced.
+    pub skipped: usize,
+}
+
+impl Scan {
+    pub fn children(&self, parent: Option<FileId>) -> impl Iterator<Item = (&FileId, &Node)> {
+        self.nodes.iter().filter(move |(_, n)| n.parent == parent)
+    }
+    pub fn lookup(&self, parent: Option<FileId>, name: &str) -> Option<FileId> {
+        self.children(parent)
+            .find(|(_, n)| n.name.as_str() == name)
+            .map(|(id, _)| *id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiskError {
+    /// From the bounded path layer; its code says which (`fs.*`).
+    Fs(&'static str, ErrorClass),
+    /// Not in the last scan: scan again.
+    Unknown,
+    /// The place is taken (nothing was replaced).
+    Exists,
+    /// The entry changed since the scan: nothing was done.
+    Changed,
+    TooLarge,
+    Name,
+}
+
+impl Classify for DiskError {
+    fn class(&self) -> ErrorClass {
+        match self {
+            Self::Fs(_, class) => *class,
+            Self::Unknown | Self::Changed => ErrorClass::Retryable,
+            Self::Exists | Self::TooLarge | Self::Name => ErrorClass::Rejected,
+        }
+    }
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Fs(code, _) => code,
+            Self::Unknown => "disk.unknown",
+            Self::Exists => "disk.exists",
+            Self::Changed => "disk.changed",
+            Self::TooLarge => "disk.too_large",
+            Self::Name => "disk.name",
+        }
+    }
+}
+
+impl fmt::Display for DiskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for DiskError {}
+
+/// What sync does to a disk. Every change names what it expects to find and does nothing
+/// otherwise; nothing is ever deleted, only moved to the trash.
+pub trait Disk {
+    /// Reads the tree again; ids from earlier scans stay valid while their entries live.
+    fn scan(&mut self) -> Result<&Scan, DiskError>;
+    /// Content of a file of the last scan (at most `MAX_FILE`).
+    fn read(&self, id: FileId) -> Result<Vec<u8>, DiskError>;
+    fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError>;
+    /// Never replaces an entry already there (`Exists`).
+    fn create_file(
+        &mut self,
+        parent: Option<FileId>,
+        name: &Name,
+        data: &[u8],
+    ) -> Result<FileId, DiskError>;
+    /// Puts `data` in place of file `id` if it still holds `expect`; the previous version goes
+    /// to the trash. `Ok(None)`: the file had changed, the user's version stays where it was or
+    /// under a conflict name, and nothing of it is lost.
+    fn replace(
+        &mut self,
+        id: FileId,
+        expect: Sha256,
+        data: &[u8],
+        now: CivilDateTime,
+    ) -> Result<Option<FileId>, DiskError>;
+    /// Moves `id` under `parent` as `name`, never replacing an entry there.
+    fn rename(&mut self, id: FileId, parent: Option<FileId>, name: &Name) -> Result<(), DiskError>;
+    /// Moves `id` (a file still holding `expect`, or a directory) to the trash.
+    fn trash(
+        &mut self,
+        id: FileId,
+        expect: Option<Sha256>,
+        now: CivilDateTime,
+    ) -> Result<(), DiskError>;
+}
+
+pub fn sha256(data: &[u8]) -> Sha256 {
+    Sha256::from_bytes(cpfs_identity_crypto::digest(data))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use linux::LinuxDisk;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod linux {
+    use super::*;
+    use cpfs_core_types::DeviceKind;
+    use cpfs_path_model::{
+        Linux, NameKey, Problem, RelPath, RootLength, ValidPath, conflict_name, validate,
+    };
+    use cpfs_platform_adapters::guarded_fs::{
+        Displaced, Failure, GuardError, GuardedRoot, Kind, Meta, Rollback, TrashBin,
+    };
+    use std::{collections::BTreeSet, io::Read};
+
+    fn fs(e: GuardError) -> DiskError {
+        match e {
+            GuardError::Exists => DiskError::Exists,
+            GuardError::Raced => DiskError::Changed,
+            other => DiskError::Fs(other.code(), other.class()),
+        }
+    }
+
+    fn id_of(meta: &Meta) -> FileId {
+        FileId {
+            dev: meta.ident.dev,
+            ino: meta.ident.ino,
+        }
+    }
+
+    /// A sync root on Linux, reached only through the bounded path layer.
+    pub struct LinuxDisk {
+        root: GuardedRoot<Linux>,
+        bin: TrashBin,
+        kind: DeviceKind,
+        scan: Scan,
+        paths: BTreeMap<FileId, RelPath>,
+        metas: BTreeMap<FileId, Meta>,
+    }
+
+    impl LinuxDisk {
+        pub fn new(root: GuardedRoot<Linux>, bin: TrashBin, kind: DeviceKind) -> Self {
+            Self {
+                root,
+                bin,
+                kind,
+                scan: Scan::default(),
+                paths: BTreeMap::new(),
+                metas: BTreeMap::new(),
+            }
+        }
+
+        fn valid(path: RelPath) -> Result<ValidPath<Linux>, DiskError> {
+            validate::<Linux>(path, RootLength::ZERO)
+                .into_valid()
+                .map_err(|_| DiskError::Name)
+        }
+
+        fn path(&self, id: FileId) -> Result<ValidPath<Linux>, DiskError> {
+            Self::valid(self.paths.get(&id).ok_or(DiskError::Unknown)?.clone())
+        }
+
+        fn child(
+            &self,
+            parent: Option<FileId>,
+            name: &Name,
+        ) -> Result<ValidPath<Linux>, DiskError> {
+            let path = match parent {
+                None => RelPath::from_names([name.clone()]),
+                Some(p) => self
+                    .paths
+                    .get(&p)
+                    .ok_or(DiskError::Unknown)?
+                    .join(name.clone()),
+            };
+            Self::valid(path.map_err(|_| DiskError::Name)?)
+        }
+
+        fn sibling(
+            &self,
+            path: &ValidPath<Linux>,
+            name: &str,
+        ) -> Result<ValidPath<Linux>, DiskError> {
+            let mut names: Vec<Name> = path.relative().names().cloned().collect();
+            names.pop();
+            names.push(Name::parse(name).map_err(|_| DiskError::Name)?);
+            Self::valid(RelPath::from_names(names).map_err(|_| DiskError::Name)?)
+        }
+
+        fn parent_dir(path: &ValidPath<Linux>) -> Result<Option<ValidPath<Linux>>, DiskError> {
+            let names: Vec<Name> = path.relative().names().cloned().collect();
+            match names.split_last() {
+                Some((_, [])) | None => Ok(None),
+                Some((_, dirs)) => Ok(Some(Self::valid(
+                    RelPath::from_names(dirs.to_vec()).map_err(|_| DiskError::Name)?,
+                )?)),
+            }
+        }
+
+        /// Keeps a version this layer moved aside under a conflict name next to `path`.
+        /// On failure it stays under its temp name, a name sync ignores: hidden, never lost.
+        fn keep(
+            &self,
+            held: Displaced,
+            path: &ValidPath<Linux>,
+            now: CivilDateTime,
+        ) -> Result<(), DiskError> {
+            let leaf = path
+                .relative()
+                .names()
+                .last()
+                .cloned()
+                .ok_or(DiskError::Name)?;
+            let taken: BTreeSet<String> = self
+                .root
+                .list(Self::parent_dir(path)?.as_ref())
+                .map_err(fs)?
+                .entries
+                .into_iter()
+                .filter_map(|(n, _)| Name::parse(&n).ok())
+                .map(|n| NameKey::of(&n).as_str().to_owned())
+                .collect();
+            let name = conflict_name(&leaf, self.kind, now, |k| taken.contains(k.as_str()))
+                .map_err(|_| DiskError::Name)?;
+            let target = self.sibling(path, name.as_str())?;
+            self.root
+                .keep_as(held, &target)
+                .map(drop)
+                .map_err(|h| fs(h.error))
+        }
+    }
+
+    impl Disk for LinuxDisk {
+        fn scan(&mut self) -> Result<&Scan, DiskError> {
+            let mut scan = Scan::default();
+            let mut paths = BTreeMap::new();
+            let mut metas = BTreeMap::new();
+            let mut queue: Vec<(Option<FileId>, Option<RelPath>)> = vec![(None, None)];
+            while let Some((parent, dir)) = queue.pop() {
+                let valid = dir.clone().map(Self::valid).transpose()?;
+                let listing = match self.root.list(valid.as_ref()) {
+                    Ok(l) => l,
+                    // Gone or turned into something else since its parent was read.
+                    Err(GuardError::NotFound | GuardError::NotADirectory | GuardError::Symlink) => {
+                        continue;
+                    }
+                    Err(e) => return Err(fs(e)),
+                };
+                scan.skipped += listing.not_utf8;
+                for (text, meta) in listing.entries {
+                    let Ok(name) = Name::parse(&text) else {
+                        scan.skipped += 1;
+                        continue;
+                    };
+                    // `.cpfs` names (the marker, staged files) and ignored names are not
+                    // content: left out without a word. Other names no device can hold, and
+                    // symlinks or special files, are counted for the user.
+                    let path = match &dir {
+                        None => RelPath::from_names([name.clone()]),
+                        Some(d) => d.join(name.clone()),
+                    };
+                    let Ok(path) = path else { continue };
+                    let verdict = validate::<Linux>(path.clone(), RootLength::ZERO);
+                    if verdict.errors().contains(&Problem::Ignored) {
+                        continue;
+                    }
+                    if !verdict.errors().is_empty() || !matches!(meta.kind, Kind::File | Kind::Dir)
+                    {
+                        scan.skipped += 1;
+                        continue;
+                    }
+                    let id = id_of(&meta);
+                    let is_dir = meta.kind == Kind::Dir;
+                    if is_dir {
+                        queue.push((Some(id), Some(path.clone())));
+                    }
+                    scan.nodes.insert(
+                        id,
+                        Node {
+                            parent,
+                            name,
+                            dir: is_dir,
+                            size: meta.size,
+                            mtime_ns: meta.mtime_ns,
+                        },
+                    );
+                    paths.insert(id, path);
+                    metas.insert(id, meta);
+                }
+            }
+            self.scan = scan;
+            self.paths = paths;
+            self.metas = metas;
+            Ok(&self.scan)
+        }
+
+        fn read(&self, id: FileId) -> Result<Vec<u8>, DiskError> {
+            let meta = self.metas.get(&id).ok_or(DiskError::Unknown)?;
+            if meta.size > MAX_FILE {
+                return Err(DiskError::TooLarge);
+            }
+            let file = self.root.open_read(&self.path(id)?).map_err(fs)?;
+            let mut data = Vec::new();
+            file.take(MAX_FILE + 1)
+                .read_to_end(&mut data)
+                .map_err(|_| DiskError::Fs("fs.io", ErrorClass::Retryable))?;
+            if data.len() as u64 > MAX_FILE {
+                return Err(DiskError::TooLarge);
+            }
+            Ok(data)
+        }
+
+        fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError> {
+            let path = self.child(parent, name)?;
+            let placed = self.root.create_dir(&path).map_err(fs)?;
+            let id = id_of(&placed.meta);
+            self.paths.insert(id, path.relative().clone());
+            self.metas.insert(id, placed.meta);
+            Ok(id)
+        }
+
+        fn create_file(
+            &mut self,
+            parent: Option<FileId>,
+            name: &Name,
+            mut data: &[u8],
+        ) -> Result<FileId, DiskError> {
+            let path = self.child(parent, name)?;
+            let placed = self.root.write_new(&path, &mut data).map_err(fs)?;
+            let id = id_of(&placed.meta);
+            self.paths.insert(id, path.relative().clone());
+            self.metas.insert(id, placed.meta);
+            Ok(id)
+        }
+
+        fn replace(
+            &mut self,
+            id: FileId,
+            expect: Sha256,
+            mut data: &[u8],
+            now: CivilDateTime,
+        ) -> Result<Option<FileId>, DiskError> {
+            let path = self.path(id)?;
+            let ident = self.metas.get(&id).ok_or(DiskError::Unknown)?.ident;
+            let staged = self.root.stage(&path, &mut data).map_err(fs)?;
+            let displaced = match self.root.commit_replace(staged, ident) {
+                Ok(d) => d,
+                Err(Failure::NotDone(e, staged)) => {
+                    if let Err(held) = self.root.discard(staged) {
+                        self.keep(held.displaced, &path, now)?;
+                    }
+                    return match e {
+                        GuardError::Raced | GuardError::NotFound => Ok(None),
+                        other => Err(fs(other)),
+                    };
+                }
+                Err(Failure::Held(held)) => {
+                    self.keep(held.displaced, &path, now)?;
+                    return Ok(None);
+                }
+                // Ours is in place; what it displaced was removed by someone else.
+                Err(Failure::Vanished(_)) => {
+                    return Ok(self.root.stat(&path).map_err(fs)?.map(|m| id_of(&m)));
+                }
+            };
+            // ADR-003 §7 step 3: the version moved aside must be the one sync expected.
+            let mut old = Vec::new();
+            let matches = displaced
+                .old()
+                .map(|f| f.take(MAX_FILE + 1).read_to_end(&mut old).is_ok())
+                .unwrap_or(false)
+                && sha256(&old) == expect;
+            if matches {
+                if let Err(held) = self.root.trash_displaced(&self.bin, displaced, &path, now) {
+                    // Not trashed: kept next to the new version instead, never dropped.
+                    self.keep(held.displaced, &path, now)?;
+                }
+                let placed = self
+                    .root
+                    .stat(&path)
+                    .map_err(fs)?
+                    .ok_or(DiskError::Changed)?;
+                let new = id_of(&placed);
+                self.paths.insert(new, path.relative().clone());
+                self.metas.insert(new, placed);
+                return Ok(Some(new));
+            }
+            match self.root.rollback(displaced) {
+                Ok(Rollback::Done) => Ok(None),
+                Ok(Rollback::Kept(d)) => self.keep(d, &path, now).map(|()| None),
+                Err(held) => self.keep(held.displaced, &path, now).map(|()| None),
+            }
+        }
+
+        fn rename(
+            &mut self,
+            id: FileId,
+            parent: Option<FileId>,
+            name: &Name,
+        ) -> Result<(), DiskError> {
+            let from = self.path(id)?;
+            let to = self.child(parent, name)?;
+            self.root.rename(&from, &to).map_err(fs)?;
+            // The entry and everything under it now live under the new path.
+            let (old, new) = (from.relative(), to.relative());
+            let depth = old.names().len();
+            for path in self.paths.values_mut() {
+                if path.names().len() >= depth && path.names().take(depth).eq(old.names()) {
+                    let rest = path.names().skip(depth).cloned();
+                    *path = RelPath::from_names(new.names().cloned().chain(rest))
+                        .map_err(|_| DiskError::Name)?;
+                }
+            }
+            Ok(())
+        }
+
+        fn trash(
+            &mut self,
+            id: FileId,
+            expect: Option<Sha256>,
+            now: CivilDateTime,
+        ) -> Result<(), DiskError> {
+            let path = self.path(id)?;
+            let meta = *self.metas.get(&id).ok_or(DiskError::Unknown)?;
+            if meta.kind == Kind::File {
+                let data = self.read(id)?;
+                let current = self.root.stat(&path).map_err(fs)?;
+                if Some(sha256(&data)) != expect
+                    || current.map(|m| (m.size, m.mtime_ns)) != Some((meta.size, meta.mtime_ns))
+                {
+                    return Err(DiskError::Changed);
+                }
+            }
+            self.root
+                .trash(&self.bin, &path, meta.ident, now)
+                .map_err(fs)?;
+            self.paths.remove(&id);
+            self.metas.remove(&id);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn errors_have_stable_codes_and_classes() {
+        let all = [
+            DiskError::Fs("fs.io", ErrorClass::Retryable),
+            DiskError::Unknown,
+            DiskError::Exists,
+            DiskError::Changed,
+            DiskError::TooLarge,
+            DiskError::Name,
+        ];
+        let codes: BTreeSet<_> = all.iter().map(|e| e.to_string()).collect();
+        assert_eq!(codes.len(), all.len());
+        assert_eq!(all[0].class(), ErrorClass::Retryable);
+        assert_eq!(DiskError::Changed.class(), ErrorClass::Retryable);
+        assert_eq!(DiskError::Exists.class(), ErrorClass::Rejected);
+    }
+
+    #[test]
+    fn scans_answer_by_parent_and_name() {
+        let node = |parent, name: &str, dir| Node {
+            parent,
+            name: Name::parse(name).unwrap(),
+            dir,
+            size: 0,
+            mtime_ns: 0,
+        };
+        let (d, f) = (FileId { dev: 1, ino: 2 }, FileId { dev: 1, ino: 3 });
+        let scan = Scan {
+            nodes: [(d, node(None, "d", true)), (f, node(Some(d), "f", false))].into(),
+            skipped: 0,
+        };
+        assert_eq!(scan.lookup(None, "d"), Some(d));
+        assert_eq!(scan.lookup(Some(d), "f"), Some(f));
+        assert_eq!(scan.lookup(None, "f"), None);
+        assert_eq!(scan.children(Some(d)).count(), 1);
+    }
+}

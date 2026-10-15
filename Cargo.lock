@@ -191,6 +191,7 @@ dependencies = [
  "cpfs-identity-crypto",
  "cpfs-index",
  "cpfs-path-model",
+ "cpfs-platform-adapters",
  "cpfs-sync-engine",
  "cpfs-transfer",
  "getrandom 0.4.3",

@@ -15,10 +15,16 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 - `push(store, fleet, applied_seq)`: đề xuất trong outbox có vị trí > cursor `sent`, tối đa `BATCH_PROPOSALS` = 256, giảm một nửa khi không vừa một envelope. Giữ chỗ `batch_pos` (commit) **trước** khi upload, nên crash sau upload không dùng lại vị trí (hub đọc theo thứ tự tên). Upload xong mới commit `sent`. Gửi lặp vô hại: hub trả `Verdict` cho đề xuất đã xử lý.
 - `Fleet` là `Keyring` thật: gốc tin cậy pin, `TrustState` hiện hành, khóa theo scope/epoch, hub theo (item, term).
 
-## R3 (việc sau). Đĩa
+## R3. Đĩa
 
-- Scanner Linux (inode ↔ entry qua `file_ids`), áp `reconcile` qua `platform-adapters::guarded_fs` (stage → commit_replace/keep_as, trash freedesktop), intent cho thao tác nhiều bước, blob qua `transfer` vào quarantine.
-- Windows chờ kết quả `windows-probe` (D30).
+**R3b (đã có): trait `Disk`, bản Linux `LinuxDisk`.**
+- `scan` đọc cả cây qua `guarded_fs::list` (GF7), định danh bằng `(dev, ino)` (`FileId`, lưu vào bảng `file_ids`). Tên `.cpfs*` và tên bị ignore (PM) bị bỏ qua không báo; symlink, file đặc biệt và tên không thiết bị nào giữ được thì đếm vào `skipped`.
+- `create_dir`, `create_file` không bao giờ ghi đè (`Exists`); `rename` không bao giờ thay thế, và cập nhật đường dẫn của mọi thứ bên trong thư mục vừa dời.
+- `replace(id, expect, data)` theo ADR-003 §7: stage → `commit_replace` (đúng inode đã quét) → kiểm hash bản bị dời. Khớp: bản cũ vào thùng rác dưới tên thật (GF8); không vào được thùng rác thì giữ cạnh bản mới dưới tên conflict. Không khớp: đổi ngược lại; bản của người dùng ở lại hoặc được giữ dưới tên conflict. Không bao giờ mất một phiên bản.
+- `trash(id, expect)`: file phải còn đúng hash và cùng size/mtime với lúc quét.
+- Giới hạn hiện tại: nội dung đọc/ghi qua bộ nhớ, tối đa `MAX_FILE` = 256 MiB (đọc theo luồng là việc sau). Tên dời tạm `~cpfs-aside-*` nhìn thấy được, vì lớp path từ chối mọi tên `.cpfs*`.
+
+**R3c (việc tiếp):** máy thành viên trên `Disk`: quét → đối chiếu (`reconcile`) → áp thay đổi, đề xuất; blob tải lên trước khi đề xuất mang nó; tải blob về theo `ver_content.by`. Windows chờ kết quả `windows-probe` (D30).
 
 ## Kiểm chứng
 

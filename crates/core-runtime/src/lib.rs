@@ -4,11 +4,15 @@
 //! crash at any point resumes without losing or repeating an effect.
 #![forbid(unsafe_code)]
 
+mod disk;
 mod error;
 mod fleet;
 mod hub;
 mod link;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use disk::LinuxDisk;
+pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_FILE, Node, Scan, sha256};
 pub use error::RuntimeError;
 pub use fleet::Fleet;
 pub use hub::{Hub, HubRound, SEGMENT_EVENTS};

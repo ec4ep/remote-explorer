@@ -13,12 +13,13 @@ cpfs-channel.workspace = true
 cpfs-index.workspace = true
 cpfs-sync-engine.workspace = true
 cpfs-transfer.workspace = true
+cpfs-path-model.workspace = true
+cpfs-platform-adapters.workspace = true
 getrandom = "=0.4.3"
 
 [dev-dependencies]
 cpfs-core-types = { workspace = true, features = ["testing"] }
 cpfs-channel = { workspace = true, features = ["testing"] }
-cpfs-path-model.workspace = true
 tokio = { version = "=1.53.1", default-features = false, features = ["rt", "macros"] }
 tempfile = "=3.27.0"
 
