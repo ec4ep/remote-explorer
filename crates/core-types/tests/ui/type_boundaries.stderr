@@ -1,0 +1,125 @@
+error[E0369]: binary operation `>` cannot be applied to type `PeerWallTime`
+ --> tests/ui/type_boundaries.rs:7:24
+  |
+7 |     let _order = first > second;
+  |                  ----- ^ ------ PeerWallTime
+  |                  |
+  |                  PeerWallTime
+  |
+note: `PeerWallTime` does not implement `PartialOrd`
+ --> src/time.rs
+  |
+  | pub struct PeerWallTime {
+  | ^^^^^^^^^^^^^^^^^^^^^^^ `PeerWallTime` is defined in another crate
+
+error[E0599]: the method `max` exists for struct `PeerWallTime`, but its trait bounds were not satisfied
+ --> tests/ui/type_boundaries.rs:8:22
+  |
+8 |     let _max = first.max(second);
+  |                      ^^^ method cannot be called on `PeerWallTime` due to unsatisfied trait bounds
+  |
+ ::: src/time.rs
+  |
+  | pub struct PeerWallTime {
+  | ----------------------- doesn't satisfy `PeerWallTime: Iterator` or `PeerWallTime: Ord`
+  |
+  = note: the following trait bounds were not satisfied:
+          `PeerWallTime: Ord`
+          which is required by `&PeerWallTime: Ord`
+          `PeerWallTime: Ord`
+          which is required by `&mut PeerWallTime: Ord`
+          `PeerWallTime: Iterator`
+          which is required by `&mut PeerWallTime: Iterator`
+
+error[E0277]: the trait bound `PeerWallTime: Ord` is not satisfied
+ --> tests/ui/type_boundaries.rs:9:21
+  |
+9 |     [first, second].sort();
+  |                     ^^^^ the trait `Ord` is not implemented for `PeerWallTime`
+  |
+note: required by a bound in `slice::<impl [T]>::sort`
+ --> $RUST/alloc/src/slice.rs
+
+error[E0369]: cannot add `Duration` to `PeerWallTime`
+  --> tests/ui/type_boundaries.rs:10:22
+   |
+10 |     let _add = first + Duration::from_secs(1);
+   |                ----- ^ ---------------------- Duration
+   |                |
+   |                PeerWallTime
+   |
+note: `PeerWallTime` does not implement `Add<Duration>`
+  --> src/time.rs
+   |
+   | pub struct PeerWallTime {
+   | ^^^^^^^^^^^^^^^^^^^^^^^ `PeerWallTime` is defined in another crate
+
+error[E0369]: cannot subtract `PeerWallTime` from `PeerWallTime`
+  --> tests/ui/type_boundaries.rs:11:22
+   |
+11 |     let _sub = first - second;
+   |                ----- ^ ------ PeerWallTime
+   |                |
+   |                PeerWallTime
+   |
+note: `PeerWallTime` does not implement `Sub`
+  --> src/time.rs
+   |
+   | pub struct PeerWallTime {
+   | ^^^^^^^^^^^^^^^^^^^^^^^ `PeerWallTime` is defined in another crate
+
+error[E0277]: the trait bound `WallTime: From<PeerWallTime>` is not satisfied
+  --> tests/ui/type_boundaries.rs:12:34
+   |
+12 |     let _local: WallTime = first.into();
+   |                                  ^^^^ the trait `From<PeerWallTime>` is not implemented for `WallTime`
+   |
+   = note: required for `PeerWallTime` to implement `Into<WallTime>`
+
+error[E0369]: binary operation `<` cannot be applied to type `DeviceKind`
+  --> tests/ui/type_boundaries.rs:13:44
+   |
+13 |     let _device_order = DeviceKind::Ubuntu < DeviceKind::Windows;
+   |                         ------------------ ^ ------------------- DeviceKind
+   |                         |
+   |                         DeviceKind
+   |
+note: `DeviceKind` does not implement `PartialOrd`
+  --> src/device.rs
+   |
+   | pub enum DeviceKind {
+   | ^^^^^^^^^^^^^^^^^^^ `DeviceKind` is defined in another crate
+
+error[E0277]: the trait bound `DeviceKind: Ord` is not satisfied
+  --> tests/ui/type_boundaries.rs:14:47
+   |
+14 |     [DeviceKind::Ubuntu, DeviceKind::Windows].sort();
+   |                                               ^^^^ the trait `Ord` is not implemented for `DeviceKind`
+   |
+note: required by a bound in `slice::<impl [T]>::sort`
+  --> $RUST/alloc/src/slice.rs
+
+error[E0599]: no associated function or constant named `default` found for struct `DeviceId` in the current scope
+  --> tests/ui/type_boundaries.rs:15:34
+   |
+15 |     let _implicit_id = DeviceId::default();
+   |                                  ^^^^^^^ associated function or constant not found in `DeviceId`
+   |
+note: if you're trying to build a new `DeviceId` consider using one of the following associated functions:
+      DeviceId::from_bytes
+      DeviceId::parse
+  --> src/ids.rs
+   |
+   |               pub const fn from_bytes(bytes: [u8; $size]) -> Self {
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   |               pub fn parse(s: &str) -> Result<Self, IdParseError> {
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / opaque_id!(
+   | |     DeviceId,
+   | |     32,
+   | |     "Opaque 32-byte device identity (CT2, ADR-005)."
+   | | );
+   | |_- in this macro invocation
+   = note: this error originates in the macro `opaque_id` (in Nightly builds, run with -Z macro-backtrace for more info)

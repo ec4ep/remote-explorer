@@ -1,0 +1,17 @@
+error[E0599]: no method named `unix_ms` found for struct `PeerWallTime` in the current scope
+ --> tests/ui/peer_raw_conversion.rs:6:24
+  |
+6 |     let _order = first.unix_ms() > second.unix_ms();
+  |                        ^^^^^^^ private field, not a method
+
+error[E0599]: no method named `unix_ms` found for struct `PeerWallTime` in the current scope
+ --> tests/ui/peer_raw_conversion.rs:6:43
+  |
+6 |     let _order = first.unix_ms() > second.unix_ms();
+  |                                           ^^^^^^^ private field, not a method
+
+error[E0599]: no method named `unix_ms` found for struct `PeerWallTime` in the current scope
+ --> tests/ui/peer_raw_conversion.rs:7:38
+  |
+7 |     let _local = WallTime::new(first.unix_ms(), 0);
+  |                                      ^^^^^^^ private field, not a method
