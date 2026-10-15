@@ -1,0 +1,5 @@
+error[E0451]: fields `path` and `profile` of struct `ValidPath` are private
+ --> tests/ui/forged_profile.rs:3:43
+  |
+3 |     let _: ValidPath<Linux> = ValidPath { path: RelPath::parse("a").unwrap(), profile: std::marker::PhantomData };
+  |                                           ^^^^ private field                  ^^^^^^^ private field

@@ -1,0 +1,31 @@
+error[E0308]: mismatched types
+ --> tests/ui/wrong_profile.rs:5:11
+  |
+5 |     linux(&path);
+  |     ----- ^^^^^ expected `&ValidPath<Linux>`, found `&RelPath`
+  |     |
+  |     arguments to this function are incorrect
+  |
+  = note: expected reference `&ValidPath<cpfs_path_model::Linux>`
+             found reference `&RelPath`
+note: function defined here
+ --> tests/ui/wrong_profile.rs:2:4
+  |
+2 | fn linux(_: &ValidPath<Linux>) {}
+  |    ^^^^^ --------------------
+
+error[E0308]: mismatched types
+ --> tests/ui/wrong_profile.rs:7:11
+  |
+7 |     linux(&windows);
+  |     ----- ^^^^^^^^ expected `&ValidPath<Linux>`, found `&ValidPath<Windows>`
+  |     |
+  |     arguments to this function are incorrect
+  |
+  = note: expected reference `&ValidPath<cpfs_path_model::Linux>`
+             found reference `&ValidPath<cpfs_path_model::Windows>`
+note: function defined here
+ --> tests/ui/wrong_profile.rs:2:4
+  |
+2 | fn linux(_: &ValidPath<Linux>) {}
+  |    ^^^^^ --------------------

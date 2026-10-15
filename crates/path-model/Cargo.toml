@@ -1,0 +1,20 @@
+[package]
+name = "cpfs-path-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpfs-core-types.workspace = true
+icu_normalizer = "=2.3.0"
+icu_casemap = "=2.3.0"
+icu_properties = "=2.3.0"
+
+[dev-dependencies]
+proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
+sha2 = "=0.11.0"
+trybuild = "=1.0.122"
+
+[lints]
+workspace = true
