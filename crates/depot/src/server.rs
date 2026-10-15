@@ -10,12 +10,14 @@ use crate::{
 use cpfs_channel::{
     ChannelError, Created, MAX_CHUNK, Opened, SessionId,
     proto::{
-        ByteRange, Digest, HEADER_AUTH, HEADER_HEAD, HEADER_JOIN_TOKEN, HEADER_OFFSET, HEADER_SEQ,
-        HEADER_SESSION, HEADER_SHA256, MAX_JOIN_REQUEST, MAX_PAGE, MAX_SMALL_OBJECT, ObjectName,
-        Prefix, encode_changes, encode_entries, hex_array, number,
+        Auth, ByteRange, Digest, HEADER_AUTH, HEADER_ERROR, HEADER_HEAD, HEADER_JOIN_TOKEN,
+        HEADER_OFFSET, HEADER_REPLY, HEADER_SEQ, HEADER_SESSION, HEADER_SHA256, HEADER_SIZE,
+        MAX_JOIN_REQUEST, MAX_PAGE, MAX_SMALL_OBJECT, ObjectName, Prefix, REPLY_HEADERS,
+        ReplySigned, encode_changes, encode_entries, hex, hex_array, number,
     },
 };
 use cpfs_core_types::{Classify, Clock, DeviceId};
+use cpfs_identity_crypto::Identity;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Response, StatusCode,
@@ -69,6 +71,9 @@ pub struct Depot {
     pub gate: Gate,
     pub clock: Arc<dyn Clock>,
     pub log: Option<Box<Logger>>,
+    /// Signs every reply to a request that carries a readable `Cpfs-Auth` (H7); devices pin its
+    /// public half.
+    pub key: Identity,
 }
 
 enum Route {
@@ -199,7 +204,7 @@ impl Reply {
         self
     }
     fn error(error: ChannelError) -> Self {
-        Self::new(status(error)).header("cpfs-error", error.code())
+        Self::new(status(error)).header(HEADER_ERROR, error.code())
     }
     fn created(created: Created) -> Self {
         Self::new(if created.fresh {
@@ -265,6 +270,13 @@ async fn handle(
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     let started = depot.clock.mono();
+    // The nonce of the request this reply answers, when it has one (H7).
+    let nonce = req
+        .headers()
+        .get(HEADER_AUTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| Auth::parse(h).ok())
+        .map(|a| a.nonce);
     let mut outcome = Outcome {
         route: "unknown",
         device: None,
@@ -278,7 +290,7 @@ async fn handle(
         let code = reply
             .headers
             .iter()
-            .find(|(n, _)| *n == "cpfs-error")
+            .find(|(n, _)| *n == HEADER_ERROR)
             .map(|(_, v)| v.as_str());
         log(&LogLine {
             route: outcome.route,
@@ -293,6 +305,27 @@ async fn handle(
             device: outcome.device,
             code,
         });
+    }
+    let mut reply = reply;
+    if let Some(nonce) = nonce {
+        let value = |name: &str| {
+            reply
+                .headers
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(String::new(), |(_, v)| v.clone())
+        };
+        let values = REPLY_HEADERS.map(value);
+        let body = Digest::of(&reply.body);
+        let message = ReplySigned {
+            host: depot.gate.host(),
+            nonce: &nonce,
+            status: reply.status.as_u16(),
+            headers: values.each_ref().map(String::as_str),
+            body: &body,
+        }
+        .bytes();
+        reply = reply.header(HEADER_REPLY, hex(&depot.key.sign(&message)));
     }
     reply.into_response()
 }
@@ -504,7 +537,7 @@ async fn signed(
                 StatusCode::OK
             })
             .header(HEADER_SHA256, fetched.digest.hex())
-            .header("cpfs-size", fetched.size)
+            .header(HEADER_SIZE, fetched.size)
             .body(fetched.bytes))
         }
         Route::List => {

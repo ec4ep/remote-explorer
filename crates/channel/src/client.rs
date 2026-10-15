@@ -4,9 +4,9 @@ use crate::{
     ChangePage, Channel, ChannelError, Created, Fetched, Host, HttpRequest, HttpResponse,
     HttpTransport, MAX_CHUNK, Method, Opened, SessionId,
     proto::{
-        Auth, ByteRange, Digest, Entry, HEADER_AUTH, HEADER_HEAD, HEADER_OFFSET, HEADER_SEQ,
-        HEADER_SESSION, HEADER_SHA256, MAX_PAGE, ObjectName, Prefix, Signed, Signer,
-        decode_changes, decode_entries, number,
+        Auth, ByteRange, Digest, Entry, HEADER_AUTH, HEADER_HEAD, HEADER_OFFSET, HEADER_REPLY,
+        HEADER_SEQ, HEADER_SESSION, HEADER_SHA256, MAX_PAGE, ObjectName, Prefix, REPLY_HEADERS,
+        ReplySigned, Signed, Signer, Verifier, decode_changes, decode_entries, hex_array, number,
     },
 };
 use cpfs_core_types::{Classify, Clock};
@@ -71,6 +71,7 @@ pub struct DepotClient<T> {
     transport: T,
     host: Host,
     signer: Arc<dyn Signer>,
+    depot: Arc<dyn Verifier>,
     clock: Arc<dyn Clock>,
 }
 
@@ -112,13 +113,40 @@ fn seq_of(response: &HttpResponse) -> Result<u64, ChannelError> {
 
 impl<T: HttpTransport> DepotClient<T> {
     /// `host` is the depot's public name: it goes into every signature, also over loopback.
-    pub fn new(transport: T, host: Host, signer: Arc<dyn Signer>, clock: Arc<dyn Clock>) -> Self {
+    /// `depot` checks replies against the depot key pinned at pairing (H7).
+    pub fn new(
+        transport: T,
+        host: Host,
+        signer: Arc<dyn Signer>,
+        depot: Arc<dyn Verifier>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
             transport,
             host,
             signer,
+            depot,
             clock,
         }
+    }
+
+    /// Whether the depot signed this reply to the request with `nonce`.
+    fn signed_by_depot(&self, response: &HttpResponse, nonce: &[u8; 16]) -> bool {
+        let Some(signature) = response
+            .header(HEADER_REPLY)
+            .and_then(|h| hex_array::<64>(h).ok())
+        else {
+            return false;
+        };
+        let message = ReplySigned {
+            host: self.host.as_str(),
+            nonce,
+            status: response.status,
+            headers: REPLY_HEADERS.map(|name| response.header(name).unwrap_or("")),
+            body: &Digest::of(&response.body),
+        }
+        .bytes();
+        self.depot.verify(&message, &signature)
     }
 
     async fn call(&self, call: Call) -> Result<HttpResponse, ChannelError> {
@@ -168,6 +196,14 @@ impl<T: HttpTransport> DepotClient<T> {
             max_body: call.max_reply,
         };
         let response = self.transport.send(request).await?;
+        if !self.signed_by_depot(&response, &nonce) {
+            // Edge and tunnel errors never reach the depot, so they carry no signature; anything
+            // else unsigned is not the depot's answer and is not believed (H7).
+            return Err(match response.status {
+                502..=504 | 530 => ChannelError::Unavailable,
+                _ => ChannelError::Malformed,
+            });
+        }
         if (200..300).contains(&response.status) {
             Ok(response)
         } else {
@@ -380,6 +416,102 @@ impl<T: HttpTransport> Channel for DepotClient<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpfs_core_types::{DeviceId, FakeClock, MonoTime, WallTime};
+
+    /// A stand-in for the depot key: the "signature" of a message is its digest, twice.
+    struct DigestKey;
+    impl Verifier for DigestKey {
+        fn verify(&self, message: &[u8], signature: &[u8; 64]) -> bool {
+            let d = Digest::of(message);
+            signature[..32] == d.as_bytes()[..] && signature[32..] == d.as_bytes()[..]
+        }
+    }
+    struct NoSigner;
+    impl Signer for NoSigner {
+        fn device(&self) -> DeviceId {
+            DeviceId::from_bytes([1; 32])
+        }
+        fn sign(&self, _: &[u8]) -> [u8; 64] {
+            [0; 64]
+        }
+    }
+    struct Never;
+    impl HttpTransport for Never {
+        async fn send(&self, _: HttpRequest) -> Result<HttpResponse, ChannelError> {
+            Err(ChannelError::Network)
+        }
+    }
+
+    fn signed(nonce: [u8; 16], status: u16, seq: &str, body: &[u8]) -> HttpResponse {
+        let mut headers = [""; REPLY_HEADERS.len()];
+        headers[0] = seq;
+        let message = ReplySigned {
+            host: "depot.example.org",
+            nonce: &nonce,
+            status,
+            headers,
+            body: &Digest::of(body),
+        }
+        .bytes();
+        let d = Digest::of(&message);
+        let mut sig = d.as_bytes().to_vec();
+        sig.extend_from_slice(d.as_bytes());
+        HttpResponse {
+            status,
+            headers: vec![
+                (
+                    HeaderName::from_static(HEADER_SEQ),
+                    HeaderValue::from_str(seq).unwrap(),
+                ),
+                (
+                    HeaderName::from_static(HEADER_REPLY),
+                    HeaderValue::from_str(&crate::proto::hex(&sig)).unwrap(),
+                ),
+            ],
+            body: body.to_vec(),
+        }
+    }
+
+    #[test]
+    fn only_the_depots_reply_to_this_request_is_believed() {
+        let clock = Arc::new(FakeClock::new(
+            WallTime::new(1, 0).unwrap(),
+            MonoTime::from_elapsed(Duration::ZERO),
+        ));
+        let client = DepotClient::new(
+            Never,
+            Host::parse("depot.example.org").unwrap(),
+            Arc::new(NoSigner),
+            Arc::new(DigestKey),
+            clock,
+        );
+        let ok = signed([1; 16], 201, "7", b"");
+        assert!(client.signed_by_depot(&ok, &[1; 16]));
+        // A reply to another request, another status, a changed header or body: not believed.
+        assert!(!client.signed_by_depot(&ok, &[2; 16]));
+        let mut status = ok.clone_for_test();
+        status.status = 200;
+        assert!(!client.signed_by_depot(&status, &[1; 16]));
+        let mut header = ok.clone_for_test();
+        header.headers[0].1 = HeaderValue::from_static("8");
+        assert!(!client.signed_by_depot(&header, &[1; 16]));
+        let mut body = ok.clone_for_test();
+        body.body = b"x".to_vec();
+        assert!(!client.signed_by_depot(&body, &[1; 16]));
+        let mut unsigned = ok.clone_for_test();
+        unsigned.headers.truncate(1);
+        assert!(!client.signed_by_depot(&unsigned, &[1; 16]));
+    }
+
+    impl HttpResponse {
+        fn clone_for_test(&self) -> Self {
+            Self {
+                status: self.status,
+                headers: self.headers.clone(),
+                body: self.body.clone(),
+            }
+        }
+    }
 
     fn response(status: u16, code: Option<&str>) -> HttpResponse {
         HttpResponse {

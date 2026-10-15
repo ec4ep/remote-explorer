@@ -6,7 +6,7 @@ use cpfs_channel::{
     Channel, ChannelError, Connector, DepotClient, Host, HttpClient, HttpRequest, Method,
     NetConfig, NetProfile, Opened,
     contract::{self, Who},
-    proto::{Auth, ByteRange, Digest, MAX_SMALL_OBJECT, ObjectName, Signed, Signer, hex},
+    proto::{Auth, ByteRange, Digest, MAX_SMALL_OBJECT, ObjectName, Signed, Signer, Verifier, hex},
 };
 use cpfs_core_types::{DeviceId, DeviceKind, FakeClock, MonoTime, WallTime};
 use cpfs_depot::{Depot, Gate, Limits, LogLine, Store, serve};
@@ -22,6 +22,15 @@ const HOST: &str = "depot.example.org";
 const START_MS: i64 = 1_760_000_000_000;
 
 struct Device(Identity);
+
+/// The depot key as a device pins it.
+struct Pinned(cpfs_identity_crypto::PublicIdentity);
+
+impl Verifier for Pinned {
+    fn verify(&self, message: &[u8], signature: &[u8; 64]) -> bool {
+        self.0.verify(message, signature).is_ok()
+    }
+}
 
 impl Signer for Device {
     fn device(&self) -> DeviceId {
@@ -77,6 +86,7 @@ struct World {
     b: Identity,
     log: Arc<Mutex<Vec<String>>>,
     _stop: watch::Sender<bool>,
+    depot_key: Identity,
 }
 
 impl World {
@@ -86,6 +96,7 @@ impl World {
         let server_clock = clock_at(START_MS);
         let store = Arc::new(Store::in_memory(root.public().device_id(), u64::MAX).unwrap());
         let log = Arc::new(Mutex::new(Vec::new()));
+        let depot_key = Identity::generate().unwrap();
         let sink = log.clone();
         let depot = Arc::new(Depot {
             store,
@@ -100,6 +111,7 @@ impl World {
                     line.device
                 ));
             })),
+            key: copy(&depot_key),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -112,6 +124,7 @@ impl World {
             a,
             b,
             log,
+            depot_key,
             _stop: stop,
         }
     }
@@ -125,11 +138,17 @@ impl World {
     }
 
     fn client_at(&self, who: &Identity, ms: i64) -> DepotClient<HttpClient> {
+        self.client_pinning(who, ms, &self.depot_key)
+    }
+
+    fn client_pinning(&self, who: &Identity, ms: i64, depot: &Identity) -> DepotClient<HttpClient> {
         let signer: Arc<dyn Signer> = Arc::new(Device(copy(who)));
+        let pinned: Arc<dyn Verifier> = Arc::new(Pinned(depot.public()));
         DepotClient::new(
             self.http(),
             Host::parse(HOST).unwrap(),
             signer,
+            pinned,
             clock_at(ms),
         )
     }
@@ -659,4 +678,28 @@ async fn whole_object_reads_above_one_chunk_must_use_ranges() {
         a.get(&big, Some(range)).await.unwrap().bytes.len(),
         1024 * 1024
     );
+}
+
+/// H7: a device believes only replies signed by the depot key it pinned.
+#[tokio::test(flavor = "current_thread")]
+async fn replies_are_signed_by_the_pinned_depot_key() {
+    let (world, _) = World::with_members(Limits::default()).await;
+    let impostor = Identity::generate().unwrap();
+    let fooled = world.client_pinning(&world.a, START_MS, &impostor);
+    assert_eq!(fooled.changes(0, 1).await, Err(ChannelError::Malformed));
+    assert_eq!(
+        fooled.create(&world.own(&world.a, "x"), b"x").await,
+        Err(ChannelError::Malformed)
+    );
+    let raw = world.raw(
+        &world.a,
+        Method::Get,
+        "/v1/changes?after=0&limit=1",
+        b"",
+        START_MS,
+        [9; 16],
+    );
+    let response = world.http().send(raw).await.unwrap();
+    assert_eq!(response.header("cpfs-reply").map(str::len), Some(128));
+    assert!(world.client(&world.a).changes(0, 1).await.is_ok());
 }

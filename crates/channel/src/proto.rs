@@ -26,6 +26,20 @@ pub const HEADER_SESSION: &str = "cpfs-session";
 pub const HEADER_OFFSET: &str = "cpfs-offset";
 pub const HEADER_HEAD: &str = "cpfs-head";
 pub const HEADER_JOIN_TOKEN: &str = "cpfs-join-token";
+pub const HEADER_SIZE: &str = "cpfs-size";
+pub const HEADER_ERROR: &str = "cpfs-error";
+/// The depot's signature over its reply (H7).
+pub const HEADER_REPLY: &str = "cpfs-reply";
+/// Reply headers the depot's signature covers, in this order.
+pub const REPLY_HEADERS: [&str; 7] = [
+    HEADER_SEQ,
+    HEADER_SESSION,
+    HEADER_OFFSET,
+    HEADER_HEAD,
+    HEADER_SHA256,
+    HEADER_SIZE,
+    HEADER_ERROR,
+];
 
 const MAX_NAME: usize = 255;
 const MAX_SEGMENTS: usize = 8;
@@ -201,6 +215,39 @@ impl Signed<'_> {
         )
         .into_bytes()
     }
+}
+
+/// What the depot's reply signature covers (SPEC-channel H7): the depot host, the nonce of the
+/// request it answers (an old reply cannot answer a new request), the status, the values of
+/// [`REPLY_HEADERS`] in order (empty when absent) and the body digest.
+pub struct ReplySigned<'a> {
+    pub host: &'a str,
+    pub nonce: &'a [u8; 16],
+    pub status: u16,
+    pub headers: [&'a str; REPLY_HEADERS.len()],
+    pub body: &'a Digest,
+}
+
+impl ReplySigned<'_> {
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut text = format!(
+            "cpfs-depot-reply-v1\n{}\n{}\n{}",
+            self.host,
+            hex(self.nonce),
+            self.status
+        );
+        for (name, value) in REPLY_HEADERS.iter().zip(self.headers) {
+            text.push_str(&format!("\n{name}:{value}"));
+        }
+        text.push_str(&format!("\n{}", self.body.hex()));
+        text.into_bytes()
+    }
+}
+
+/// The client side of reply signatures: the depot's pinned public key, checked by the runtime
+/// over `identity-crypto`, so this crate holds no key code.
+pub trait Verifier: Send + Sync {
+    fn verify(&self, message: &[u8], signature: &[u8; 64]) -> bool;
 }
 
 /// The `Cpfs-Auth` header.
@@ -543,6 +590,46 @@ mod tests {
             ..base
         };
         assert_ne!(moved.bytes(), base.bytes());
+    }
+
+    #[test]
+    fn the_reply_signature_binds_request_status_headers_and_body() {
+        let (x, y) = (Digest::of(b"x"), Digest::of(b"y"));
+        let headers = ["1", "", "", "", "", "", ""];
+        let base = ReplySigned {
+            host: "depot.example.org",
+            nonce: &[1; 16],
+            status: 201,
+            headers,
+            body: &x,
+        };
+        let mut moved = headers;
+        moved[1] = "1";
+        moved[0] = "";
+        let variants = [
+            ReplySigned {
+                host: "depot.example.com",
+                ..base
+            },
+            ReplySigned {
+                nonce: &[2; 16],
+                ..base
+            },
+            ReplySigned {
+                status: 200,
+                ..base
+            },
+            ReplySigned {
+                headers: moved,
+                ..base
+            },
+            ReplySigned { body: &y, ..base },
+        ];
+        assert!(variants.iter().all(|v| v.bytes() != base.bytes()));
+        assert!(
+            base.bytes()
+                .starts_with(b"cpfs-depot-reply-v1\ndepot.example.org\n")
+        );
     }
 
     #[test]

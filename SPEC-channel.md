@@ -57,7 +57,7 @@ Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, requ
 - **Đọc theo Range** chỉ quét các dòng khối giao với khoảng đọc; độ dài khoảng không tràn số; bản release bật `overflow-checks`.
 - **Commit** dùng hash chạy theo từng phiên, không đọc lại object dưới khóa (sau khi khởi động lại mới phải băm lại một lần).
 - **Khác:** chữ ký đúng mới trừ hạn mức rồi mới ghi nonce; hạn mức chung toàn depot; nonce quên theo mốc giờ lớn nhất từng thấy (đồng hồ lùi không mở lại cửa sổ); gửi lại y hệt (trust list, join) → `200`; request quá giờ → `408` (client coi là lỗi mạng, thử lại); phiên của thiết bị bị thu hồi bị xóa cùng byte; bảo trì mỗi 10 phút; `trust/` không xóa được kể cả trong store; `LocalDepot` chỉ còn cho test; `#` trong giá trị cấu hình được giữ; mỗi request một dòng log (route, status, cỡ, thời gian, 8 ký tự DeviceId, không có tên object).
-- **Hạn chế đã biết (M6):** phản hồi của depot chưa được ký, nên bên kết thúc TLS (Cloudflare) có thể trả lời giả. Cho tới H7: `Created`, `seq`, `creator` và trang `list`/`changes` chỉ là gợi ý; tầng trên xác minh object bằng chữ ký envelope (ADR-005) và đọc lại trước khi bỏ bản cục bộ.
+- **M6 → H7 (xong):** depot có khóa Ed25519 riêng (`depot.key` trong thư mục dữ liệu, tạo một lần bằng `create_new`, quyền 0600 trên Unix, in khóa công khai khi khởi động). Mọi phản hồi cho request có `Cpfs-Auth` mang header `cpfs-reply`: chữ ký trên host, **nonce của request**, status, các header `cpfs-seq/session/offset/head/sha256/size/error` theo thứ tự, digest body (`proto::ReplySigned`). Client ghim khóa depot qua trait `Verifier` và không tin phản hồi không ký hay ký sai (`Malformed`); riêng 502/503/504/530 không chữ ký là lỗi biên Cloudflare (`Unavailable`). Bên kết thúc TLS không giả được, cũng không phát lại được phản hồi cũ.
 
 ## Kiểm
 
@@ -76,4 +76,4 @@ Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, requ
 | H4 — Server depot + xác thực (xong) | Mọi ca bảo mật ở "Kiểm"; chỉ nghe loopback | crates/depot/src/{server,auth}.rs |
 | H5 — Client HTTP (xong) | Contract suite qua trên depot thật, qua loopback và qua proxy + TLS cục bộ | src/client.rs, tests/client.rs |
 | H6 — Review và thử thật | `security-auditor` không còn Critical/High (xong: 2 High + 6 Medium + Low đã sửa, trừ M6); quick tunnel đọc được từ máy công ty | — |
-| H7 — Phản hồi có chữ ký | Depot ký phản hồi bằng khóa riêng được ghim trên thiết bị (phủ nonce của request, status, header `cpfs-*`, digest body); client từ chối phản hồi không ký hay ký sai | depot: src/server.rs; channel: src/client.rs |
+| H7 — Phản hồi có chữ ký (xong) | Depot ký phản hồi bằng khóa riêng được ghim trên thiết bị (phủ nonce của request, status, header `cpfs-*`, digest body); client từ chối phản hồi không ký hay ký sai | depot: src/server.rs; channel: src/client.rs |

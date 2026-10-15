@@ -104,6 +104,11 @@ impl Gate {
         self.root.device_id()
     }
 
+    /// The depot name every signature binds, requests and replies.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     /// Re-applies the stored trust lists in list order at start-up.
     pub fn load(&self, store: &Store) -> Result<(), ChannelError> {
         let prefix = Prefix::parse(TRUST_PREFIX)?;

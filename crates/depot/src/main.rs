@@ -1,7 +1,8 @@
 //! `cpfs-depot --config <file>`: runs the depot on `127.0.0.1:<port>` until Ctrl-C (D42,
 //! ADR-009). `cloudflared` forwards the public name to that port.
+use cpfs_channel::proto::hex;
 use cpfs_core_types::{Clock, SystemClock};
-use cpfs_depot::{Depot, Gate, Limits, LogLine, Store, parse_config, serve};
+use cpfs_depot::{Depot, Gate, Limits, LogLine, Store, load_or_create_key, parse_config, serve};
 use std::{
     fs::{OpenOptions, TryLockError},
     io::Write,
@@ -56,11 +57,21 @@ fn run() -> Result<(), String> {
             device
         ));
     };
+    let key = load_or_create_key(&config.data_dir)?;
+    let public = key.public();
+    let mut pinned = public.signing_key().to_vec();
+    pinned.extend_from_slice(public.exchange_key());
+    drop(writeln!(
+        std::io::stdout(),
+        "cpfs-depot key (pin on every device): {}",
+        hex(&pinned)
+    ));
     let depot = Arc::new(Depot {
         store,
         gate,
         clock,
         log: Some(Box::new(log)),
+        key,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
