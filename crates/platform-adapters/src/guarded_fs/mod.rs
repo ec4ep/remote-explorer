@@ -2,6 +2,7 @@
 //! from the root's file descriptor and walks one component at a time without following
 //! symlinks, so nothing checked can be swapped before it is used. The layer only ever removes
 //! an inode it created itself; anything else it moves is handed back to the caller to keep.
+mod trash;
 mod write;
 
 use cpfs_core_types::{Classify, ErrorClass, SyncItemId};
@@ -18,6 +19,7 @@ use std::{
     os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
 };
+pub use trash::{Restored, TrashBin, TrashStamps, Trashed};
 pub use write::{Displaced, Failure, Held, Placed, Rollback, Staged};
 
 /// Ownership evidence: a regular file holding the item's id (GF1).
@@ -31,6 +33,8 @@ pub enum GuardError {
     MarkerMissing,
     MarkerMismatch,
     RootChanged,
+    /// The trash directory is no longer the one opened.
+    TrashChanged,
     /// A directory on the path is the root of another item.
     NestedRoot,
     Symlink,
@@ -43,6 +47,10 @@ pub enum GuardError {
     NotAFile,
     /// A directory cannot move into itself.
     IntoItself,
+    /// The file system refuses this name length (e.g. eCryptfs, NAME_MAX 143).
+    NameTooLong,
+    /// Disk, quota or directory link count is full: the user has to make room.
+    NoSpace,
     /// Another process changed an entry between the check and the operation.
     Raced,
     Unsupported,
@@ -57,15 +65,18 @@ impl Classify for GuardError {
             | Self::MarkerMissing
             | Self::MarkerMismatch
             | Self::RootChanged
+            | Self::TrashChanged
             | Self::NestedRoot
             | Self::Symlink
             | Self::MountBoundary
-            | Self::Denied => ErrorClass::NeedsUser,
+            | Self::Denied
+            | Self::NoSpace => ErrorClass::NeedsUser,
             Self::NotADirectory
             | Self::Exists
             | Self::NotFound
             | Self::NotAFile
-            | Self::IntoItself => ErrorClass::Rejected,
+            | Self::IntoItself
+            | Self::NameTooLong => ErrorClass::Rejected,
             Self::Raced | Self::Io => ErrorClass::Retryable,
             Self::Unsupported => ErrorClass::Invariant,
         }
@@ -77,6 +88,7 @@ impl Classify for GuardError {
             Self::MarkerMissing => "fs.marker_missing",
             Self::MarkerMismatch => "fs.marker_mismatch",
             Self::RootChanged => "fs.root_changed",
+            Self::TrashChanged => "fs.trash_changed",
             Self::NestedRoot => "fs.nested_root",
             Self::Symlink => "fs.symlink",
             Self::MountBoundary => "fs.mount_boundary",
@@ -86,6 +98,8 @@ impl Classify for GuardError {
             Self::NotFound => "fs.not_found",
             Self::NotAFile => "fs.not_a_file",
             Self::IntoItself => "fs.into_itself",
+            Self::NameTooLong => "fs.name_too_long",
+            Self::NoSpace => "fs.no_space",
             Self::Raced => "fs.raced",
             Self::Unsupported => "fs.unsupported",
             Self::Io => "fs.io",
@@ -102,8 +116,13 @@ impl fmt::Display for GuardError {
 impl std::error::Error for GuardError {}
 
 /// `ELOOP` from `O_NOFOLLOW` means a symlink; the rest maps by meaning, never by text.
+/// Only errors that can clear by themselves are `Io` (retryable).
 fn errno(error: Errno) -> GuardError {
     match error {
+        // rename(2): a mount point is "busy"; it never clears by retrying.
+        Errno::BUSY => GuardError::MountBoundary,
+        Errno::NAMETOOLONG => GuardError::NameTooLong,
+        Errno::NOSPC | Errno::DQUOT | Errno::MLINK => GuardError::NoSpace,
         Errno::LOOP => GuardError::Symlink,
         Errno::NOTDIR => GuardError::NotADirectory,
         Errno::NOENT => GuardError::NotFound,
@@ -344,6 +363,7 @@ mod tests {
             MarkerMissing,
             MarkerMismatch,
             RootChanged,
+            TrashChanged,
             NestedRoot,
             Symlink,
             MountBoundary,
@@ -353,6 +373,8 @@ mod tests {
             NotFound,
             NotAFile,
             IntoItself,
+            NameTooLong,
+            NoSpace,
             Raced,
             Unsupported,
             Io,
@@ -368,10 +390,12 @@ mod tests {
             MarkerMissing,
             MarkerMismatch,
             RootChanged,
+            TrashChanged,
             NestedRoot,
             Symlink,
             MountBoundary,
             Denied,
+            NoSpace,
         ] {
             assert_eq!(refusal.class(), ErrorClass::NeedsUser, "{refusal:?}");
         }
@@ -393,6 +417,12 @@ mod tests {
             assert_eq!(errno(denied), GuardError::Denied);
         }
         assert_eq!(errno(Errno::XDEV), GuardError::MountBoundary);
+        assert_eq!(errno(Errno::BUSY), GuardError::MountBoundary);
+        assert_eq!(errno(Errno::NAMETOOLONG), GuardError::NameTooLong);
+        for full in [Errno::NOSPC, Errno::DQUOT, Errno::MLINK] {
+            assert_eq!(errno(full), GuardError::NoSpace);
+        }
+        assert_eq!(GuardError::NameTooLong.class(), ErrorClass::Rejected);
         for unsupported in [Errno::INVAL, Errno::NOSYS, Errno::OPNOTSUPP] {
             assert_eq!(errno(unsupported), GuardError::Unsupported);
         }

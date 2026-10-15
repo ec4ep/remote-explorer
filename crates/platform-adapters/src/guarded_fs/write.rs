@@ -54,7 +54,7 @@ fn umask() -> u32 {
 }
 
 #[allow(clippy::disallowed_methods, reason = "guarded rename (GF4)")]
-fn rename_flags(
+pub(super) fn rename_flags(
     from_dir: &OwnedFd,
     from: &str,
     to_dir: &OwnedFd,
@@ -65,11 +65,16 @@ fn rename_flags(
 }
 
 /// Removes a temp entry only while it is the very inode this layer staged (GF6).
-#[allow(clippy::disallowed_methods, reason = "own staged inode only (GF6)")]
 fn unlink_ours(dir: &OwnedFd, name: &str, ours: Ident) -> Result<(), GuardError> {
     if !is_temp_name(name) {
         return Err(GuardError::NotAFile);
     }
+    unlink_if_inode(dir, name, ours)
+}
+
+/// Removes `name` only while it is the regular file `ours` this layer created (GF6).
+#[allow(clippy::disallowed_methods, reason = "own inode only (GF6)")]
+pub(super) fn unlink_if_inode(dir: &OwnedFd, name: &str, ours: Ident) -> Result<(), GuardError> {
     match entry_meta(dir, name)? {
         None => Ok(()),
         Some(m) if m.kind == Kind::File && m.ident == ours => {

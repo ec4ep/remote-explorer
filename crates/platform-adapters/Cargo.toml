@@ -10,7 +10,7 @@ cpfs-core-types.workspace = true
 cpfs-path-model.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-rustix = { version = "=1.1.5", default-features = false, features = ["std", "fs"] }
+rustix = { version = "=1.1.5", default-features = false, features = ["std", "fs", "process"] }
 getrandom = "=0.4.3"
 
 [dev-dependencies]
