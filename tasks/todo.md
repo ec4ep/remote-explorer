@@ -46,9 +46,27 @@
 - [ ] R3 — sim-harness mở rộng: Drive giả (trễ, giao trùng, gộp), crash giữa bước, offline/mất index; I3/I7/I8 trên chuỗi ngẫu nhiên.
 - [x] S2 — Codec nhị phân có giới hạn cho `Proposal`/`Batch` (property round-trip, byte ngẫu nhiên không panic); migration v2 (expand-only, backup `VACUUM INTO`): `synced` (lớp b), `file_ids`, `outbox` (byte đóng băng, giữ thứ tự), `cursors`, `intents`; `commit_member` một transaction cho sự kiện + lớp (b) + outbox + con trỏ; `load_member`; journal ý định. Ghi chú gốc của task: lớp (b) `local_files`, outbox (byte đóng băng, ID sinh sẵn, `UploadState`), `drive_state` (page token cùng transaction), journal ý định.
 
+- [x] S3 — Codec segment log của hub (`CPS1`, seq ngầm theo vị trí, mã reject cố định) `9110c72`; schema 3: bảng `log`, `marks`, vị trí outbox `eff760a`; sửa vị trí outbox dùng lại + đổi chéo `file_ids` `279a03e`.
+- [x] T1–T4 — `cpfs-transfer` (D43): vùng tên trên depot, niêm phong batch/segment (đọc trước domain chưa xác thực rồi `verify_object` kiểm lại), blob upload/download resume `7fa896c`; review `security-auditor` 0 Critical/High, sửa M1 (depot lùi offset → lặp vô hạn) + L `eab637c`, đối chứng bắt được.
+- [x] R1/R2 (runtime) — `cpfs-core-runtime` hub loop + liên kết thành viên (D44) `3ab6224`; đối chứng 2/2.
+- [x] R3a–R3c — GF7 liệt kê `780adf2`, GF8 thùng rác bản bị thay dưới tên thật `449cc3a`, `Disk`/`LinuxDisk` `fc5c4f8`, máy thành viên trên đĩa thật `26d1f94`, chuỗi đổi tên `d18de69`; review `code-reviewer` 1 Critical + 6 Important đã sửa `44a1b0a` (đối chứng C1, I1 bị bắt).
+- [x] R4 — Vào fleet qua depot (trust list, keywrap item) `abf88ab`; test toàn tuyến qua server depot thật trên loopback `a7f5325` (0 lần 401/403).
+- [ ] A1 — `agent-desktop` (binary Linux, rồi Windows): chờ duyệt dòng `deny.toml` (pending-owner); cấu hình/khởi động làm trước trong `core-runtime`.
+- [ ] R5 — Còn lại của runtime: luật 10 phút trình soạn thảo, đọc/ghi file lớn theo luồng (> 256 MiB), index `lookup` theo (cha, tên), dọn blob/log, vòng tròn đổi tên ở hub.
+
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
 ## Ghi chú phiên
+
+### Session note — 2026-10-15 (tiếp, Claude Code, tự chạy theo yêu cầu "làm tiếp liên tục") — transfer, runtime, đồng bộ end-to-end trên Linux
+
+- **Xong:** S3, T1–T4, R1/R2 runtime, R3a–R3c, R4 (xem danh sách task). Hai máy đồng bộ thư mục tạm thật qua server depot thật trên loopback; kịch bản: tạo (tên tiếng Việt), sửa kiểu trình soạn thảo, đổi tên, chuỗi đổi tên, xóa file/thư mục, sửa đồng thời, sửa vs xóa, cùng tên mới, vòng lỗi, restart, thư mục không đọc được, thư mục tạo lại.
+- **Review:** `security-auditor` cho transfer (1 Medium sửa), `code-reviewer` cho member engine (1 Critical + 6 Important sửa). Lỗi thật do test tìm ra: vị trí outbox dùng lại (đề xuất mới không bao giờ được gửi), đổi chéo `file_ids` vi phạm UNIQUE, trình soạn thảo lưu qua rename bị coi là xóa + tạo.
+- **Verify:** `tools/check.sh task` qua trước mỗi commit; `check.sh checkpoint` qua 2 lần (đã push `d7c3772`, lần này push sau ghi chú); end-to-end 10/10 lần chạy liên tiếp.
+- **Sự cố đã xử lý:** một lần commit trước khi check pass (C2 format) → đã format và amend commit local chưa push; một lần thay chuỗi Python với khoảng cắt rỗng làm hỏng file test → khôi phục chính xác bằng cách bỏ chuỗi chèn. Từ đó chỉ commit khi `rc=0` thật.
+- **Tiếp theo:** cấu hình/khởi động agent trong `core-runtime` (đọc config, khóa thiết bị, vòng lặp), rồi `agent-desktop` khi `deny.toml` được duyệt; R5.
+- **Rủi ro mở:** phía Windows chưa có `Disk` (chờ `windows-probe`); file > 256 MiB chưa sync; đổi chéo tên ra tên conflict; G30 flaky 0,2% (đề xuất sửa guard trong pending-owner).
+- **Chờ chủ dự án:** xem `tasks/pending-owner.md` mục "Cần chủ dự án duyệt" (floor-guard che token chỉ gồm chữ, S-OQ7, `deny.toml` cho binary, H8), chạy gói Windows.
 
 ### Session note — 2026-10-15 (tiếp) — D42: bỏ Google Drive, chọn depot trên Windows
 
