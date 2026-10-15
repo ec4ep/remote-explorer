@@ -8,7 +8,9 @@ mod write;
 use cpfs_core_types::{Classify, ErrorClass, SyncItemId};
 use cpfs_path_model::{Profile, ValidPath};
 use rustix::{
-    fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat, StatxFlags, fstat, openat, statat, statx},
+    fs::{
+        AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, StatxFlags, fstat, openat, statat, statx,
+    },
     io::Errno,
 };
 use std::{
@@ -344,9 +346,58 @@ impl<P: Profile> GuardedRoot<P> {
         Ok(File::from(fd))
     }
 
+    /// Entries of the root (`None`) or of a directory under it, by name; `.` and `..` left out.
+    /// Nothing is followed: a symlink is listed as one. The directory itself is reached like any
+    /// other path, so another mount or a nested root below is refused (GF3, GF7).
+    pub fn list(&self, dir: Option<&ValidPath<P>>) -> Result<Listing, GuardError> {
+        let fd = match dir {
+            None => openat(&self.fd, ".", DIR_FLAGS, Mode::empty()).map_err(errno)?,
+            Some(path) => {
+                let (parent, leaf) = self.walk(path)?;
+                let fd = open_child_dir(&parent, leaf)?;
+                if meta(&fstat(&fd).map_err(errno)?).ident.dev != self.ident.dev
+                    || mount_id(&fd)? != self.mount
+                {
+                    return Err(GuardError::MountBoundary);
+                }
+                if entry_meta(&fd, MARKER)?.is_some() {
+                    return Err(GuardError::NestedRoot);
+                }
+                fd
+            }
+        };
+        let mut listing = Listing::default();
+        for entry in Dir::read_from(&fd).map_err(errno)? {
+            let entry = entry.map_err(errno)?;
+            let raw = entry.file_name().to_bytes();
+            if raw == b"." || raw == b".." {
+                continue;
+            }
+            match std::str::from_utf8(raw) {
+                // Gone between the read and the stat: as if it was never there.
+                Ok(name) => {
+                    if let Some(m) = entry_meta(&fd, name)? {
+                        listing.entries.push((name.to_owned(), m));
+                    }
+                }
+                Err(_) => listing.not_utf8 += 1,
+            }
+        }
+        listing.entries.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(listing)
+    }
+
     pub fn item(&self) -> SyncItemId {
         self.item
     }
+}
+
+/// One directory's entries (GF7).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listing {
+    pub entries: Vec<(String, Meta)>,
+    /// Names that are not UTF-8: never synced, only counted so the user can be told.
+    pub not_utf8: usize,
 }
 
 #[cfg(test)]

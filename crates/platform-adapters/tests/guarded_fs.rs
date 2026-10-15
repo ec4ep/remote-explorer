@@ -88,6 +88,67 @@ fn replaced(root: &GuardedRoot<Linux>) -> cpfs_platform_adapters::guarded_fs::Di
     root.commit_replace(staged, expect).unwrap()
 }
 
+/// GF7: listing shows names and kinds without following anything, and refuses what a walk
+/// refuses (a symlinked directory, a nested root).
+#[test]
+fn listing_reads_without_following() {
+    let f = fixture();
+    let root = f.root();
+    fs::create_dir(f.root.join("dir")).unwrap();
+    put(&f.root.join("dir/b.txt"), "b");
+    put(&f.root.join("a.txt"), "aa");
+    symlink(&f.outside, f.root.join("link")).unwrap();
+    sh(&["mkfifo", f.root.join("pipe").to_str().unwrap()]);
+    let top = root.list(None).unwrap();
+    let kinds: Vec<(&str, Kind)> = top
+        .entries
+        .iter()
+        .map(|(n, m)| (n.as_str(), m.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (MARKER, Kind::File),
+            ("a.txt", Kind::File),
+            ("dir", Kind::Dir),
+            ("link", Kind::Symlink),
+            ("pipe", Kind::Other),
+        ]
+    );
+    assert_eq!(top.entries[1].1.size, 2);
+    assert_eq!(top.not_utf8, 0);
+    let inside = root.list(Some(&vp("dir"))).unwrap();
+    assert_eq!(inside.entries.len(), 1);
+    assert_eq!(inside.entries[0].0, "b.txt");
+    assert_eq!(
+        root.list(Some(&vp("link"))).err(),
+        Some(GuardError::Symlink)
+    );
+    assert_eq!(
+        root.list(Some(&vp("a.txt"))).err(),
+        Some(GuardError::NotADirectory)
+    );
+    assert_eq!(
+        root.list(Some(&vp("missing"))).err(),
+        Some(GuardError::NotFound)
+    );
+    // Another item's root inside this one.
+    GuardedRoot::<Linux>::init(&f.root.join("dir"), &[f.root.join("dir")], item(2)).unwrap();
+    assert_eq!(
+        root.list(Some(&vp("dir"))).err(),
+        Some(GuardError::NestedRoot)
+    );
+    // A name that is not UTF-8 is counted, not listed.
+    sh(&[
+        "sh",
+        "-c",
+        &format!("touch \"{}/$(printf '\\377')\"", f.root.display()),
+    ]);
+    let top = root.list(None).unwrap();
+    assert_eq!(top.not_utf8, 1);
+    assert_eq!(top.entries.len(), 5);
+}
+
 #[test]
 fn roots_need_the_allowlist_and_this_items_marker() {
     let f = fixture();
