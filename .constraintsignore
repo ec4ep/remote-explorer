@@ -16,8 +16,8 @@ tools/selftest-constraints.sh
 crates/** :: #\[allow\(clippy::expect_used, reason = "[^"]+"\)\]
 # Lớp chặn path là nơi duy nhất được gọi API xóa, đổi tên, ghi đè của std::fs (CLAUDE.md, I6).
 crates/platform-adapters/src/guarded_fs/** :: #\[allow\(clippy::disallowed_methods, reason = "[^"]+"\)\]
-# drive-channel là nơi duy nhất mở kết nối mạng, và luôn đi qua proxy trong config (D17).
-crates/drive-channel/src/net/** :: #\[allow\(clippy::disallowed_methods, reason = "[^"]+"\)\]
+# channel là nơi duy nhất mở kết nối mạng, và luôn đi qua proxy trong config (D17, D42).
+crates/channel/src/net/** :: #\[allow\(clippy::disallowed_methods, reason = "[^"]+"\)\]
 # SystemClock là nơi duy nhất đọc đồng hồ hệ thống (R11, SPEC-core-types CT4).
 crates/core-types/src/time.rs :: #\[allow\(clippy::disallowed_methods, reason = "[^"]+"\)\]
 # agent-desktop đọc biến môi trường lúc khởi động, chỉ để tìm file config (không bao giờ để lấy proxy).

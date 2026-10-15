@@ -23,13 +23,13 @@ disallowed-methods = [
   { path = "std::fs::write", reason = "ghi đè tại chỗ: dùng file tạm rồi đổi chỗ (ADR-006 luật 6)" },
   { path = "std::fs::File::create", reason = "cắt cụt file đang có: đi qua platform-adapters" },
   { path = "std::fs::OpenOptions::truncate", reason = "cắt cụt file đang có: đi qua platform-adapters" },
-  # Mạng chỉ đi qua drive-channel, với proxy trong config (D17). Không có UDP (01).
-  { path = "std::net::TcpStream::connect", reason = "chỉ drive-channel, qua proxy trong config (D17)" },
-  { path = "std::net::TcpStream::connect_timeout", reason = "chỉ drive-channel, qua proxy trong config (D17)" },
+  # Mạng chỉ đi qua channel, với proxy trong config (D17). Không có UDP (01).
+  { path = "std::net::TcpStream::connect", reason = "chỉ channel, qua proxy trong config (D17)" },
+  { path = "std::net::TcpStream::connect_timeout", reason = "chỉ channel, qua proxy trong config (D17)" },
   { path = "std::net::UdpSocket::bind", reason = "không có UDP sau proxy công ty (01)" },
   # Bản async của cùng các API (D27). allow-invalid: crate không dùng tokio thì path không tồn tại.
-  { path = "tokio::net::TcpStream::connect", reason = "chỉ drive-channel/src/net, qua proxy trong config (D17)", allow-invalid = true },
-  { path = "tokio::net::TcpSocket::connect", reason = "chỉ drive-channel/src/net, qua proxy trong config (D17)", allow-invalid = true },
+  { path = "tokio::net::TcpStream::connect", reason = "chỉ channel/src/net, qua proxy trong config (D17)", allow-invalid = true },
+  { path = "tokio::net::TcpSocket::connect", reason = "chỉ channel/src/net, qua proxy trong config (D17)", allow-invalid = true },
   { path = "tokio::net::UdpSocket::bind", reason = "không có UDP sau proxy công ty (01)", allow-invalid = true },
   # Bản *at của rustix (D29/G1): xóa, đổi tên chỉ trong platform-adapters/src/guarded_fs.
   { path = "rustix::fs::unlinkat", reason = "đi qua lớp chặn path của platform-adapters", allow-invalid = true },

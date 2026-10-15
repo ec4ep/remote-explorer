@@ -2,6 +2,8 @@
 
 ## Status
 
+**Một phần bị thay bởi [ADR-009](ADR-009-home-depot-channel.md) (D42, 2026-10-15):** kênh vận chuyển giờ là depot trên máy Windows ở nhà qua Cloudflare Tunnel, không còn Google Drive. Phần còn áp dụng được nêu ở ADR-009 §7; mọi chỗ "Drive" dưới đây đọc là "depot", trừ các dữ kiện riêng của Drive API.
+
 **Proposed, bản 3.** Chờ chủ dự án duyệt (G1.5).
 
 Đã qua hai vòng `doubt-driven-development`:

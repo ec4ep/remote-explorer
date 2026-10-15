@@ -27,7 +27,9 @@ Pins, repository và owner thực đo nằm ở `docs/dependency-provenance.json
 
 Known vectors RFC8032/RFC9180/RFC5869; HPKE official fixture từ repo CFRG. Dev serde_json1.0.151 MIT/AP2, owners dtolnay/github:serde-rs:publish; chỉ parse fixture. Native C1–C2 task qua và cargo-deny qua license/advisory/source; C3 streaming unit qua, full task/review sẽ ghi checkpoint. Chưa có hoạt động với key/token thật.
 
-## drive-channel — 2026-10-15
+## channel (trước là drive-channel) — 2026-10-15
+
+D42 (2026-10-15) bỏ client Google Drive: `md-5`, `serde_json`, `zeroize` không còn là dependency của crate này (`zeroize` vẫn ở identity-crypto). Các dòng dưới giữ lại làm lịch sử.
 
 Truy vấn `https://crates.io/api/v1/crates/<crate>` và `/owners` ngày 2026-10-15. Chọn bản đã phát hành ≥ 2 tuần.
 

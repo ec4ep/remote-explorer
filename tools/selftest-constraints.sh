@@ -30,7 +30,7 @@ OUT=$WORK/controls
 rm -rf "$D" "$OUT" && mkdir -p "$OUT" || exit 2
 
 # --- demo workspace ---------------------------------------------------------------------------
-mkdir -p "$D"/crates/{core-types,path-model,drive-channel,sync-engine,sim-harness}/src \
+mkdir -p "$D"/crates/{core-types,path-model,channel,sync-engine,sim-harness}/src \
   "$D"/crates/path-model/tests "$D"/crates/sim-harness/tests "$D"/tools || exit 2
 cd "$D" || exit 2
 cp "$REPO/deny.toml" "$REPO/.constraintsignore" "$REPO/CONSTRAINTS.md" .
@@ -54,7 +54,7 @@ publish = false
 [workspace.dependencies]
 cpfs-core-types = { path = "crates/core-types" }
 cpfs-path-model = { path = "crates/path-model" }
-cpfs-drive-channel = { path = "crates/drive-channel" }
+cpfs-channel = { path = "crates/channel" }
 cpfs-sync-engine = { path = "crates/sync-engine" }
 cpfs-sim-harness = { path = "crates/sim-harness" }
 unicode-normalization = "0.1.24"
@@ -70,7 +70,7 @@ crate_toml() { # dir name deps...
 }
 crate_toml core-types cpfs-core-types
 crate_toml path-model cpfs-path-model cpfs-core-types unicode-normalization
-crate_toml drive-channel cpfs-drive-channel cpfs-core-types
+crate_toml channel cpfs-channel cpfs-core-types
 crate_toml sync-engine cpfs-sync-engine cpfs-core-types cpfs-path-model
 crate_toml sim-harness cpfs-sim-harness cpfs-core-types cpfs-path-model cpfs-sync-engine
 
@@ -197,7 +197,7 @@ fn helper_works() {
     assert_eq!(dev("x").as_str(), "x");
 }
 EOF
-cat > crates/drive-channel/src/lib.rs <<'EOF'
+cat > crates/channel/src/lib.rs <<'EOF'
 //! The one crate that talks to the network (demo).
 use cpfs_core_types::DeviceId;
 
@@ -333,16 +333,16 @@ control G5  1 guard "test file deleted" 'git rm -q crates/path-model/tests/names
 control G6  1 guard "assertion removed from a kept test" 'sed -i "/Makefile.conflict-windows/d" crates/path-model/tests/names.rs'
 control G7  0 guard "assertion edited, same count (negative)" 'sed -i "s/\"bao cao.docx\"/\"bao cao 2.docx\"/; s/\"bao cao.conflict-windows.docx\"/\"bao cao 2.conflict-windows.docx\"/" crates/path-model/tests/names.rs'
 control G8  1 guard "lint lowered deny -> warn" 'sed -i "s/^unwrap_used = \"deny\"/unwrap_used = \"warn\"/" Cargo.toml'
-control G9  1 guard "wrappers widened" 'sed -i "s/{ name = \"cpfs-drive-channel\", wrappers = \[\"cpfs-transfer\"/{ name = \"cpfs-drive-channel\", wrappers = [\"cpfs-sync-engine\", \"cpfs-transfer\"/" deny.toml'
+control G9  1 guard "wrappers widened" 'sed -i "s/{ name = \"cpfs-channel\", wrappers = \[\"cpfs-transfer\"/{ name = \"cpfs-channel\", wrappers = [\"cpfs-sync-engine\", \"cpfs-transfer\"/" deny.toml'
 control G10 1 guard "disallowed method removed" 'sed -i "/std::fs::remove_file/d" crates/clippy.toml'
 control G11 1 guard "licence added" 'sed -i "s/^  \"ISC\",/  \"ISC\",\n  \"GPL-3.0\",/" deny.toml'
 control G12 1 guard "coverage threshold 80 -> 70" 'sed -i "s/≥ 80% số dòng Rust/≥ 70% số dòng Rust/" CONSTRAINTS.md'
 control G13 0 guard "coverage threshold 80 -> 85 (negative)" 'sed -i "s/≥ 80% số dòng Rust/≥ 85% số dòng Rust/; s/--fail-under=80/--fail-under=85/" CONSTRAINTS.md'
 control G14 1 guard "a new .constraintsignore entry does not exempt its own change" 'printf "crates/**\n" >> .constraintsignore; printf "\npub fn later() -> u8 { todo!() }\n" >> crates/sync-engine/src/lib.rs'
-control G15 1 guard "crate drops [lints] workspace = true" 'sed -i "/^\[lints\]/,\$d" crates/drive-channel/Cargo.toml'
+control G15 1 guard "crate drops [lints] workspace = true" 'sed -i "/^\[lints\]/,\$d" crates/channel/Cargo.toml'
 control G16 1 guard "guard source edited" 'printf "// harmless?\n" >> tools/floor-guard.mjs'
 control G17 1 guard "second clippy.toml" 'printf "allow-unwrap-in-tests = true\n" > crates/sync-engine/clippy.toml'
-control G18 1 guard "gitleaks:allow line, value never printed" 'printf "\npub const T: &str = \"%s\"; // gitleaks:allow\n" "$TOKEN" >> crates/drive-channel/src/lib.rs'
+control G18 1 guard "gitleaks:allow line, value never printed" 'printf "\npub const T: &str = \"%s\"; // gitleaks:allow\n" "$TOKEN" >> crates/channel/src/lib.rs'
 control G19 2 guard-nobase "no merge base: could not run" 'true'
 control G20 1 guard "new exception row in CONSTRAINTS.md" 'sed -i "s/^|---|---|---|---|---|---|$/&\n| E1 | C6 | crates\/x\/** | demo | owner | 2026-12-31 |/" CONSTRAINTS.md'
 control G21 1 guard "unsafe outside the two crates" 'printf "\npub fn raw(p: *const u8) -> u8 { unsafe { *p } }\n" >> crates/sync-engine/src/lib.rs'
@@ -354,7 +354,9 @@ control G26 1 guard "fewer tests in a kept src file" 'sed -i "/^    #\[test\]$/{
 control G27 1 guard "hard-coded proptest case count" 'printf "\nfn _config() -> u32 { ProptestConfig::with_cases(10).cases }\n" >> crates/path-model/tests/names.rs'
 control G28 1 guard "policy file deleted" 'git rm -q deny.toml'
 control G29 1 guard "rustflags cap lints in .cargo/config.toml" 'mkdir -p .cargo && printf "[build]\nrustflags = [\"--cap-lints\", \"allow\"]\n" > .cargo/config.toml'
-control G30 1 guard "token on a flagged line is masked in the report" 'printf "\npub const T: &str = \"%s\"; // TODO rotate\n" "$TOKEN" >> crates/drive-channel/src/lib.rs'
+control G30 1 guard "token on a flagged line is masked in the report" 'printf "\npub const T: &str = \"%s\"; // TODO rotate\n" "$TOKEN" >> crates/channel/src/lib.rs'
+control G31 0 guard "crate renamed, a deep line reworded (negative; crashed before 2026-10-15)" 'git mv crates/channel crates/transport && sed -i "s|crates/channel|crates/transport|" Cargo.toml && sed -i "s/^name = \"cpfs-channel\"/name = \"cpfs-transport\"/; s/^workspace = true$/workspace = true # from the workspace/" crates/transport/Cargo.toml'
+control G32 1 guard "renamed crate drops [lints] workspace = true" 'git mv crates/channel crates/transport && sed -i "s|crates/channel|crates/transport|" Cargo.toml && sed -i "/^\[lints\]/,\$d" crates/transport/Cargo.toml'
 
 # Clippy (C3, C4): the hard rules of CLAUDE.md enforced by the compiler. Cargo exits 101.
 control K0  0   clippy "clean baseline: SystemClock, test panics and test helpers allowed" 'true'
@@ -366,9 +368,9 @@ control K5  101 clippy "unwrap in non-test code" 'printf "\npub fn first(s: &str
 
 # cargo deny (C7-C9). cargo-deny exits with a bit per failed check: bans = 2.
 control Y0  0 deny "clean baseline" 'true'
-control Y1  2 deny "sync-engine depends on drive-channel (not in CAPABILITY-MAP)" 'sed -i "s/^cpfs-path-model.workspace = true$/&\ncpfs-drive-channel.workspace = true/" crates/sync-engine/Cargo.toml'
-control Y2  1 arch "sim-harness as a normal dependency" 'sed -i "s/^cpfs-core-types.workspace = true$/&\ncpfs-sim-harness.workspace = true/" crates/drive-channel/Cargo.toml'
-control Y3  0 arch "sim-harness as a dev-dependency (negative)" 'printf "\n[dev-dependencies]\ncpfs-sim-harness.workspace = true\n" >> crates/drive-channel/Cargo.toml'
+control Y1  2 deny "sync-engine depends on channel (not in CAPABILITY-MAP)" 'sed -i "s/^cpfs-path-model.workspace = true$/&\ncpfs-channel.workspace = true/" crates/sync-engine/Cargo.toml'
+control Y2  1 arch "sim-harness as a normal dependency" 'sed -i "s/^cpfs-core-types.workspace = true$/&\ncpfs-sim-harness.workspace = true/" crates/channel/Cargo.toml'
+control Y3  0 arch "sim-harness as a dev-dependency (negative)" 'printf "\n[dev-dependencies]\ncpfs-sim-harness.workspace = true\n" >> crates/channel/Cargo.toml'
 
 # A real license check must include a dependency reachable only through a dev edge.
 export CPFS_SELFTEST_LINTS="$lints"
@@ -403,8 +405,8 @@ control V2  0 cover "same function with a test (negative)" 'printf "\n/// Tested
 
 # Secrets (C10): untracked, unstaged, staged. Values must never be printed.
 control S1  1 secrets "token in an untracked file" 'printf "token = \"%s\"\n" "$TOKEN" > notes.txt'
-control S2  1 secrets "token in an unstaged change" 'printf "\npub const T: &str = \"%s\";\n" "$TOKEN" >> crates/drive-channel/src/lib.rs'
-control S3  1 secrets "token in a staged change" 'printf "\npub const T: &str = \"%s\";\n" "$TOKEN" >> crates/drive-channel/src/lib.rs; git add -A'
+control S2  1 secrets "token in an unstaged change" 'printf "\npub const T: &str = \"%s\";\n" "$TOKEN" >> crates/channel/src/lib.rs'
+control S3  1 secrets "token in a staged change" 'printf "\npub const T: &str = \"%s\";\n" "$TOKEN" >> crates/channel/src/lib.rs; git add -A'
 
 # The task stage end to end on a clean, tested change.
 control T1  0 stage "tools/check.sh task on a tested change (negative)" 'printf "\n/// True when Windows would strip the end of the name (ADR-006).\npub fn has_trailing_dot_or_space(name: &str) -> bool {\n    name.ends_with(%s) || name.ends_with(%s)\n}\n\n#[cfg(test)]\nmod trailing_tests {\n    #[test]\n    fn trailing() {\n        assert!(super::has_trailing_dot_or_space(\"a.\"));\n        assert!(!super::has_trailing_dot_or_space(\"a.txt\"));\n    }\n}\n" "'"'.'"'" "'"' '"'" >> crates/path-model/src/lib.rs'

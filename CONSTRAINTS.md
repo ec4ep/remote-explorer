@@ -49,7 +49,7 @@ Mỗi dòng ghi lệnh cho ra kết luận. Dòng nào có số mà không có l
 | Nhóm | Bị cấm | Chỉ được gọi ở | Lý do |
 |---|---|---|---|
 | Xóa, đổi tên, ghi đè | `std::fs::{remove_file, remove_dir, remove_dir_all, rename, copy, write}`, `File::create`, `OpenOptions::truncate`; `rustix::fs::{unlinkat, renameat, renameat_with}` (thêm 2026-10-15) | `crates/platform-adapters/src/guarded_fs/` (lớp chặn path) | CLAUDE.md, I6, ADR-003 §7 |
-| Mạng | `TcpStream::connect`, `TcpStream::connect_timeout`, `UdpSocket::bind` của `std::net`; `TcpStream::connect`, `TcpSocket::connect`, `UdpSocket::bind` của `tokio::net` (thêm 2026-10-15 theo D27, có ca đối chứng) | `crates/drive-channel/src/net/` | D17, proxy tường minh. Mạng công ty không có UDP (01) |
+| Mạng | `TcpStream::connect`, `TcpStream::connect_timeout`, `UdpSocket::bind` của `std::net`; `TcpStream::connect`, `TcpSocket::connect`, `UdpSocket::bind` của `tokio::net` (thêm 2026-10-15 theo D27, có ca đối chứng) | `crates/channel/src/net/` | D17, proxy tường minh. Mạng công ty không có UDP (01) |
 | Đồng hồ | `SystemTime::now`, `Instant::now` | `crates/core-types/src/time.rs` (`SystemClock`) | R11, SPEC.md §5 (crate thuần không đọc đồng hồ) |
 | Biến môi trường | `std::env::var`, `std::env::var_os` | `crates/agent-desktop/src/main.rs`, chỉ để tìm thư mục config | D17: proxy chỉ lấy từ config, không lấy từ env |
 
@@ -86,7 +86,7 @@ disallowed_methods = "deny"
 ### 3.3 `deny.toml`
 
 - **Advisories:** chặn mọi mức (C7). Danh sách `ignore` rỗng.
-- **License:** MIT, Apache-2.0, BSD-3-Clause, ISC, Unicode-3.0, CDLA-Permissive-2.0 (webpki-roots). Đây đúng là các license mà cây tokio + rustls của spike `rust-proxy-ws` dùng (đo 2026-10-02). Crate của workspace có `publish = false` nên không cần khai license.
+- **License:** MIT, Apache-2.0, BSD-3-Clause, ISC, Unicode-3.0, CDLA-Permissive-2.0 (webpki-roots). Đây đúng là các license mà cây tokio + rustls dùng (đo trên spike `rust-proxy-ws`, đã xóa theo D42) (đo 2026-10-02). Crate của workspace có `publish = false` nên không cần khai license.
 - **License của dev-dependency cũng phải kiểm:** `licenses.include-dev = true` trong `deny.toml`, vì mặc định cargo-deny 0.20.2 bỏ phần này. C15 có ca dev-only GPL bị chặn và MIT được nhận; fixture nằm ngoài workspace roots để không tạo đối chứng giả.
 - **Bans:** cấm `openssl`, `openssl-sys` và `native-tls`. Mỗi crate của CAPABILITY-MAP có một danh sách `wrappers` liệt kê những crate được phụ thuộc trực tiếp vào nó. Đổi map thì sửa `deny.toml` trong cùng commit, sau khi map được duyệt.
 - **Sources:** chỉ crates.io.
@@ -156,7 +156,7 @@ Ghi số hiện tại và chiều được phép đi (ratchet). Mỗi lần đo 
 |---|---|---|---|---|
 | M1 | Coverage dòng của cả workspace Rust | chưa có (chưa có code; đo lần đầu ở S0) | không giảm, dung sai tối đa 0.5 điểm | `cargo llvm-cov report --summary-only` |
 | M2 | Cảnh báo Android lint | chưa có (chưa có `android/`) | không tăng | `./gradlew lint`, đọc `app/build/reports/lint-results-debug.xml` |
-| M3 | Crate trùng phiên bản | chưa có. Spike `rust-proxy-ws`: 1 (`getrandom`) | không tăng | `cargo deny check bans`, cảnh báo `duplicate` |
+| M3 | Crate trùng phiên bản | chưa có. Spike `rust-proxy-ws` (đã xóa): 1 (`getrandom`) | không tăng | `cargo deny check bans`, cảnh báo `duplicate` |
 
 ## 9. Câu hỏi còn mở
 

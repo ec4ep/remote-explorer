@@ -95,7 +95,7 @@ Viết theo thứ tự build trong CAPABILITY-MAP §4. Mỗi spec được duy�
 |---|---|---|---|
 | 1 | `core-types` | [SPEC-core-types.md](SPEC-core-types.md) | Bản nháp, chờ G1.4 |
 | 1 | `path-model` | [SPEC-path-model.md](SPEC-path-model.md) | Bản nháp, chờ G1.4 |
-| 2 | `drive-channel` | [SPEC-drive-channel.md](SPEC-drive-channel.md) | D27; D1a–D3a xong, còn D3b–D3c |
+| 2 | `channel` + `depot` | [SPEC-channel.md](SPEC-channel.md) | D42 (thay Drive của D13): H0 dọn xong, H1–H6 tiếp |
 | 3 | `identity-crypto` | — | Chưa viết |
 | 4 | `index`, `platform-adapters` | — | Chưa viết. `platform-adapters` chờ kết quả Windows probe (G1.2) |
 | 5 | `sync-engine`, `sim-harness` | — | Chưa viết. `sim-harness` chờ S-OQ7 |
@@ -110,7 +110,7 @@ Viết theo thứ tự build trong CAPABILITY-MAP §4. Mỗi spec được duy�
 |---|---|---|
 | Lõi và agent desktop | Rust, edition 2024. Ghim toolchain **1.99.0** trong `rust-toolchain.toml` (bản đang có trên máy 26.04) | D10; 04 §2 |
 | Async, TLS | `tokio`, `rustls`. Spike đã dùng tokio 1.53.1 và rustls 0.23.45 | 03 §4 |
-| HTTP tới Google API | HTTP client có hỗ trợ proxy và dùng lại kết nối (keep-alive hoặc h2). Chọn crate ở SPEC-drive-channel | 05 §0, §1 |
+| HTTP tới depot (D42) | HTTP client có hỗ trợ proxy và dùng lại kết nối (keep-alive). Đã chọn ở D27, SPEC-channel | 01, ADR-009 |
 | Thùng rác desktop | Crate `trash` 5.2.9, có lớp bọc riêng để xử lý giới hạn tên dài và file rỗng sót lại khi restore lỗi | 04 §1, ADR-007 |
 | Mã hóa đầu-cuối | Thư viện đã được kiểm định, chọn ở ADR-005 | A1 |
 | Lưu index | Chọn ở ADR-008 | — |
@@ -167,7 +167,8 @@ cross-platform-file-sharing/
 │   ├── core-types/         package cpfs-core-types
 │   ├── path-model/         cpfs-path-model
 │   ├── identity-crypto/    cpfs-identity-crypto
-│   ├── drive-channel/      cpfs-drive-channel
+│   ├── channel/            cpfs-channel (client tới depot, lớp net qua proxy)
+│   ├── depot/              cpfs-depot (server kho object trên máy Windows ở nhà)
 │   ├── index/              cpfs-index
 │   ├── platform-adapters/  cpfs-platform-adapters
 │   ├── scanner/            cpfs-scanner
@@ -267,9 +268,9 @@ Tỷ lệ mục tiêu khoảng **80 / 15 / 5** (small / medium / large), theo HA
 |---|---|---|---|---|
 | Unit | Small: không IO, mỗi test < 100 ms | `cargo test` | Hàm thuần: `core-types`, `path-model`, luật của `sync-engine` (bảng kịch bản bao trọn ma trận D3/D4: ai sửa, ai xóa, ai đổi tên, theo thứ tự nào) | Mỗi lần sửa |
 | Property-based | Small | `proptest` | `path-model` (chuẩn hóa, tên conflict); `sync-engine` (I1–I9 trên 3 thiết bị mô phỏng); `index` (round-trip); giải mã thông điệp (không panic với input bất kỳ) | Mỗi lần sửa với 256 case. Chạy sâu ở cuối task và checkpoint |
-| Mô phỏng tất định | Small/medium | `sim-harness` (mục 6.3) | `sync-engine` + `index`, với bản giả của `drive-channel` và `platform-adapters`, đúng phạm vi CAPABILITY-MAP hiện cho phép. Mở rộng sang `scanner`, `transfer`, `core-runtime`: chờ S-OQ7 | Mỗi lần sửa `sync-engine` hoặc `index` |
+| Mô phỏng tất định | Small/medium | `sim-harness` (mục 6.3) | `sync-engine` + `index`, với bản giả của `channel` và `platform-adapters`, đúng phạm vi CAPABILITY-MAP hiện cho phép. Mở rộng sang `scanner`, `transfer`, `core-runtime`: chờ S-OQ7 | Mỗi lần sửa `sync-engine` hoặc `index` |
 | Failpoint và mất điện | Medium: FS thật, process bị abort | Failpoint có tên đặt giữa **mọi syscall** của các thao tác ghi, xóa, đổi tên trong `platform-adapters` và ở lần commit index. LazyFS *(đề xuất)* để mô phỏng mất điện: dữ liệu và mục thư mục chưa `fsync` bị mất | Crash ở giữa một thao tác nhiều bước. Ví dụ: đổi tên bản thua sang tên conflict rồi mới ghi bản thắng; đưa bản cũ vào thùng rác rồi mới đặt bản mới; đổi tên chỉ khác hoa/thường qua tên tạm `.cpfs*` (tên bị ignore). Sau khi chạy lại: I2 đúng, và **không sinh lệnh xóa nào** | Cuối task có chạm ghi đĩa hoặc index |
-| Integration | Medium: FS thật trong thư mục tạm, Docker | `tempfile`, Squid, fake Drive qua HTTPS | `platform-adapters` trên FS thật; `drive-channel` qua Squid; 2–3 agent chạy cùng một máy với fake Drive | Cuối task |
+| Integration | Medium: FS thật trong thư mục tạm, Docker | `tempfile`, Squid, depot cục bộ qua HTTPS | `platform-adapters` trên FS thật; `channel` qua Squid; 2–3 agent chạy cùng một máy với fake Drive | Cuối task |
 | Nền tảng | Medium/large | Windows 11 thật (file test do agent build), Android emulator + CPH2743 | Thùng rác, thoát root, tên file, khóa file, chạy nền (mục 6.5) | Checkpoint có chạm tới nền tảng đó |
 | E2E thật | Large | Drive thật + proxy thật + 3 máy thật | V1–V20 (mục 8) | Walking skeleton S0, và thẩm định ở Phase 4 |
 
@@ -297,7 +298,7 @@ Version vector hay index của engine không bao giờ được dùng để ch�
 | **I1** Hội tụ | Khi các máy của một sync item đều online và không còn thay đổi mới, thì trong tối đa 3 lượt sync của mỗi máy *(đề xuất)* các máy phải có cùng cây, và không còn thông điệp hay object nào đang chờ. So theo **đúng cách viết** của tên (ở nơi đích biểu diễn được) và hash nội dung. So theo khóa thì sẽ che mất một lần đổi tên chỉ khác hoa/thường bị thất bại (04 e1). Ngoại lệ duy nhất là mục không tạo được trên một nền tảng, và mục đó phải được báo cáo (SPEC-path-model) | sim-harness, ở cuối mỗi kịch bản; V1–V15 |
 | **I2** Sync không hủy dữ liệu | Mọi nội dung mà sync thay thế hoặc xóa trên một máy đều còn trên chính máy đó: ở file hiện tại, ở bản conflict hoặc trong thùng rác. Chỉ ba thứ được hủy dữ liệu: người dùng ("xóa hẳn" có xác nhận, hoặc tự dọn thùng rác của hệ điều hành), và hạn 30 ngày của thùng rác app trên Android (D15). Cách phát biểu này áp dụng nguyên văn quy tắc trong HANDOFF 2.6. **Đang chờ chủ dự án xác nhận ở S-OQ5** | sim-harness, kiểm ở **mọi bước**; failpoint; kill -9 trên máy thật ở Phase 4 |
 | **I3** Ưu tiên | Xung đột thật được xác định theo sự thật của sim: hai máy cùng sửa, và lúc sửa không máy nào đã thấy phiên bản của máy kia. Khi đó, bản của máy có ưu tiên cao nhất trong số các máy cùng sửa là bản hiện tại ở mọi máy. Mỗi bản thua thành đúng một bản conflict, giống hệt nhau ở mọi máy | Unit (bảng D3/D4), sim-harness, V3–V5 |
-| **I4** Idempotent | (a) Một object trên Drive bị giao lại hay giao trùng không làm đổi trạng thái.<br>(b) Thứ tự đến của **các** đề xuất khác nhau không đổi **bản thắng**, và không đổi việc file còn hay đã bị xóa (D3, ADR-003 §5.1). Mọi nội dung của bên thua đều còn, ở bản conflict hoặc trong thùng rác. Thứ tự đến chỉ có thể đổi ba chi tiết:<br>• timestamp và nhãn trong tên bản conflict;<br>• số bản conflict, khi một chuỗi sửa nối tiếp của bên thua bị cắt ngang (ADR-003 §6);<br>• entry nào bị đổi tên khi trùng tên cục bộ;<br>• khi một lần tạo đồng thời được gộp/nối vào một entry đã thua tên, entry nào giữ tên đã yêu cầu (tập entry, loại và nội dung thì không đổi; E4c sẽ tính ưu tiên của cả nhóm gộp);<br>• cách viết hoa/thường của entry còn lại khi gộp hai thư mục hay nối hai file trùng nội dung tạo đồng thời (giữ cách viết của lần đến trước, để tránh đổi tên chỉ khác hoa/thường trên máy khác, 04 e1; D22, 2026-10-15).<br>*(Phần (b) đang chờ duyệt cùng ADR-003 Q8.)*<br>Kiểm theo kiểu **vi sai**:<br>• với (a), trạng thái cuối khi có giao trùng phải bằng trạng thái cuối khi mỗi object chỉ được giao một lần;<br>• với (b), nội dung hiện tại (hay trạng thái đã xóa) phải giống nhau với mọi thứ tự đến, và mọi nội dung từng được ghi nhận phải có mặt ở file hiện tại, bản conflict hoặc thùng rác | sim-harness; unit của `drive-channel` |
+| **I4** Idempotent | (a) Một object trên depot bị giao lại hay giao trùng không làm đổi trạng thái.<br>(b) Thứ tự đến của **các** đề xuất khác nhau không đổi **bản thắng**, và không đổi việc file còn hay đã bị xóa (D3, ADR-003 §5.1). Mọi nội dung của bên thua đều còn, ở bản conflict hoặc trong thùng rác. Thứ tự đến chỉ có thể đổi ba chi tiết:<br>• timestamp và nhãn trong tên bản conflict;<br>• số bản conflict, khi một chuỗi sửa nối tiếp của bên thua bị cắt ngang (ADR-003 §6);<br>• entry nào bị đổi tên khi trùng tên cục bộ;<br>• khi một lần tạo đồng thời được gộp/nối vào một entry đã thua tên, entry nào giữ tên đã yêu cầu (tập entry, loại và nội dung thì không đổi; E4c sẽ tính ưu tiên của cả nhóm gộp);<br>• cách viết hoa/thường của entry còn lại khi gộp hai thư mục hay nối hai file trùng nội dung tạo đồng thời (giữ cách viết của lần đến trước, để tránh đổi tên chỉ khác hoa/thường trên máy khác, 04 e1; D22, 2026-10-15).<br>*(Phần (b) đang chờ duyệt cùng ADR-003 Q8.)*<br>Kiểm theo kiểu **vi sai**:<br>• với (a), trạng thái cuối khi có giao trùng phải bằng trạng thái cuối khi mỗi object chỉ được giao một lần;<br>• với (b), nội dung hiện tại (hay trạng thái đã xóa) phải giống nhau với mọi thứ tự đến, và mọi nội dung từng được ghi nhận phải có mặt ở file hiện tại, bản conflict hoặc thùng rác | sim-harness; unit của `channel` |
 | **I5** Xóa hẳn | Chỉ thao tác "xóa hẳn" có xác nhận mới xóa vĩnh viễn. Xóa hẳn chỉ hủy **đúng phiên bản** đã được xác nhận: không hủy một bản sửa đồng thời mới hơn, và không hủy blob mà một file khác có cùng nội dung cũng đang dùng | Unit, sim-harness, V7 |
 | **I6** Giới hạn path (CLAUDE.md) | Mọi thao tác ghi, xóa, di chuyển chỉ chạm path nằm trong root của sync item, kiểm sau `realpath` và sâu ≥1 cấp dưới root. Path từ Drive hay từ máy khác mà trỏ ra ngoài root thì bị từ chối và ghi log, không có đường dự phòng. Path đọc từ siêu dữ liệu thùng rác (`.trashinfo` `Path=`, file `$I` của Recycle Bin, siêu dữ liệu thùng rác của app trên Android) cũng là dữ liệu không tin cậy | sim-harness chỉ kiểm được phần logic, vì FS giả không có symlink. Phần thật kiểm ở `platform-adapters` (mục 6.5); V11 |
 | **I7** Không hồi sinh (HANDOFF 3.2, D4) | File đã xóa (có tombstone) không xuất hiện lại, trừ khi luật xung đột ở ADR-003 chọn một bản sửa đồng thời hoặc một bản sửa sau lần xóa. Áp dụng cả khi một máy quay lại sau thời gian offline dài hơn thời gian giữ tombstone, khi mất index, hay khi cài lại app | sim-harness, kiểm ở **mọi bước**: một file hồi sinh rồi lại biến mất thì nhìn ở cuối kịch bản sẽ không thấy |
@@ -309,7 +310,7 @@ Version vector hay index của engine không bao giờ được dùng để ch�
 Đây là nơi chứng minh các bất biến trước khi chạm vào máy thật. Mọi thứ đều tất định: cùng một seed thì ra cùng một trace.
 
 **Phạm vi.**
-- Theo CAPABILITY-MAP, `sim-harness` chạy `sync-engine` và `index`, với bản giả của `drive-channel` và `platform-adapters`. Crash ở mức này chỉ xảy ra **giữa** các thao tác. Crash ở giữa các bước của một thao tác FS thật thuộc tầng failpoint (mục 6.1).
+- Theo CAPABILITY-MAP, `sim-harness` chạy `sync-engine` và `index`, với bản giả của `channel` và `platform-adapters`. Crash ở mức này chỉ xảy ra **giữa** các thao tác. Crash ở giữa các bước của một thao tác FS thật thuộc tầng failpoint (mục 6.1).
 - Đề xuất mở rộng (S-OQ7): cho sim chạy cả `scanner`, `transfer` và `core-runtime` thật, trên một FS giả ở mức syscall.
 
 **FS giả cho từng nền tảng.**
@@ -394,7 +395,7 @@ http_access allow all
 http_port 3128
 ```
 
-**Các ca ở mức hệ thống** (chi tiết nằm ở SPEC-drive-channel):
+**Các ca ở mức hệ thống** (chi tiết nằm ở SPEC-channel):
 1. Có proxy trong config: mọi request đi qua CONNECT.
 2. CONNECT tới một cổng không được phép: lỗi 403 được báo lên đúng mã lỗi, không retry dồn dập.
 3. Proxy chết hoặc restart giữa lúc upload: backoff, rồi resume.
@@ -441,7 +442,7 @@ Squid trong container là bản mới, khác bản 3.5.20 của công ty, nhưng
 
 - Walking skeleton S0 và thẩm định Phase 4 (V1–V20) chạy trên Drive thật, proxy thật và 3 máy thật, chỉ với dữ liệu giả trong thư mục test.
 - Test tự động chỉ được gọi Google API thật khi chủ dự án đã cho phép (S-OQ1, theo quy tắc trong CLAUDE.md). Mỗi lần chạy dùng một thư mục riêng trên Drive, có giới hạn dung lượng và tự dọn khi xong.
-- `drive-channel` có một **bộ test hợp đồng** (contract suite), chạy được trên cả Drive giả lẫn Drive thật. Nhờ vậy Drive giả không trôi xa khỏi hành vi thật.
+- `channel` có một **bộ test hợp đồng** (contract suite), chạy được trên cả depot trong bộ nhớ lẫn depot thật. Nhờ vậy bản giả không trôi xa khỏi hành vi thật.
 
 ### 6.7 Dữ liệu test
 
@@ -550,7 +551,7 @@ Rút từ Phụ lục A của HANDOFF, chỉnh theo D13 và D17. Tất cả ch�
 | N3 | Giới hạn băng thông cấu hình được cho từng máy. Đo trên cửa sổ trượt 60 s, bỏ 10 s đầu: tốc độ không vượt giới hạn quá 10% *(đề xuất)* | Integration với fake Drive | D8 |
 | N4 | Log từ mức info trở lên không chứa tên file, đường dẫn hay nội dung | Test quét marker (mục 6.7, V14) | CLAUDE.md |
 | N5 | Build được cho `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-gnu` và `aarch64-linux-android` | Các lệnh ở mục 3 | D10 |
-| N6 | Thông điệp, định dạng index và bố cục trên Drive đều có version. Hai máy chạy bản N và N+1 vẫn sync được với nhau: chỉ thêm field, không sửa field. Hạ từ N+1 về N không làm mất dữ liệu | Test tương thích ngược ở `drive-channel` và `index`; kịch bản rollback trong sim | HANDOFF 2.6, 7.1 |
+| N6 | Thông điệp, định dạng index và bố cục trên depot đều có version. Hai máy chạy bản N và N+1 vẫn sync được với nhau: chỉ thêm field, không sửa field. Hạ từ N+1 về N không làm mất dữ liệu | Test tương thích ngược ở `channel`, `depot` và `index`; kịch bản rollback trong sim | HANDOFF 2.6, 7.1 |
 | N7 | Tài nguyên (CPU và RAM của agent, pin Android sau 24 h) được đo ở Phase 4; ngưỡng chốt sau khi có số đo | Phase 4 | HANDOFF 6.1 |
 
 ### 8.3 Definition of Done

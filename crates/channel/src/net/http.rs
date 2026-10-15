@@ -1,7 +1,7 @@
 //! HTTP/1.1 with keep-alive over [`Connector`] tunnels (D27, ADR-004 §1). No automatic retry:
 //! a request that may have reached the server is reported, and idempotency is the caller's.
 use super::{Connector, Host};
-use crate::DriveError;
+use crate::ChannelError;
 use cpfs_core_types::{Clock, MonoTime};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -88,17 +88,17 @@ impl HttpResponse {
     }
 }
 
-/// One HTTPS exchange. `HttpClient` is the real implementation; Google client logic is also
+/// One HTTPS exchange. `HttpClient` is the real implementation; depot client logic is also
 /// tested against scripted transports.
 pub trait HttpTransport: Send + Sync {
     fn send(
         &self,
         request: HttpRequest,
-    ) -> impl std::future::Future<Output = Result<HttpResponse, DriveError>> + Send;
+    ) -> impl std::future::Future<Output = Result<HttpResponse, ChannelError>> + Send;
 }
 
 impl HttpTransport for HttpClient {
-    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, DriveError> {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ChannelError> {
         HttpClient::send(self, request).await
     }
 }
@@ -163,11 +163,11 @@ impl HttpClient {
         }
     }
 
-    async fn open(&self, host: &Host) -> Result<Idle, DriveError> {
+    async fn open(&self, host: &Host) -> Result<Idle, ChannelError> {
         let tunnel = self.connector.connect(host, HTTPS_PORT).await?;
         let (sender, connection) = http1::handshake(TokioIo::new(tunnel))
             .await
-            .map_err(|_| DriveError::Network)?;
+            .map_err(|_| ChannelError::Network)?;
         // The connection task ends when the sender is dropped or the peer closes; its
         // error, if any, surfaces on the request that was using it.
         tokio::spawn(async move { drop(connection.await) });
@@ -180,28 +180,31 @@ impl HttpClient {
     }
 
     /// A pooled connection that is not ready has sent nothing, so it is safe to open a new one.
-    async fn ready(&self, host: &Host) -> Result<Idle, DriveError> {
+    async fn ready(&self, host: &Host) -> Result<Idle, ChannelError> {
         while let Some(mut conn) = self.take_idle(host) {
             if conn.sender.ready().await.is_ok() {
                 return Ok(conn);
             }
         }
         let mut conn = self.open(host).await?;
-        conn.sender.ready().await.map_err(|_| DriveError::Network)?;
+        conn.sender
+            .ready()
+            .await
+            .map_err(|_| ChannelError::Network)?;
         Ok(conn)
     }
 
-    pub async fn send(&self, request: HttpRequest) -> Result<HttpResponse, DriveError> {
+    pub async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ChannelError> {
         if !valid_path(&request.path) {
-            return Err(DriveError::Limit);
+            return Err(ChannelError::Limit);
         }
         let limit = request.timeout;
         timeout(limit, self.exchange(request))
             .await
-            .map_err(|_| DriveError::Network)?
+            .map_err(|_| ChannelError::Network)?
     }
 
-    async fn exchange(&self, request: HttpRequest) -> Result<HttpResponse, DriveError> {
+    async fn exchange(&self, request: HttpRequest) -> Result<HttpResponse, ChannelError> {
         let mut conn = self.ready(&request.host).await?;
         let mut builder = Request::builder()
             .method(request.method.as_hyper())
@@ -212,21 +215,21 @@ impl HttpClient {
         }
         let outgoing = builder
             .body(Full::new(Bytes::from(request.body)))
-            .map_err(|_| DriveError::Limit)?;
+            .map_err(|_| ChannelError::Limit)?;
         let response = conn
             .sender
             .send_request(outgoing)
             .await
-            .map_err(|_| DriveError::Network)?;
+            .map_err(|_| ChannelError::Network)?;
         let (parts, body) = response.into_parts();
         let body = Limited::new(body, request.max_body)
             .collect()
             .await
             .map_err(|e| {
                 if e.is::<http_body_util::LengthLimitError>() {
-                    DriveError::Malformed
+                    ChannelError::Malformed
                 } else {
-                    DriveError::Network
+                    ChannelError::Network
                 }
             })?
             .to_bytes()
@@ -250,8 +253,8 @@ mod tests {
 
     #[test]
     fn paths_are_origin_form_ascii_without_spaces() {
-        assert!(valid_path("/drive/v3/files?fields=id%2Cname"));
-        for bad in ["", "drive/v3", "/a b", "/ạ", "/\r\nX: y"] {
+        assert!(valid_path("/v1/objects?prefix=it%2Fa"));
+        for bad in ["", "v1/objects", "/a b", "/ạ", "/\r\nX: y"] {
             assert!(!valid_path(bad), "{bad:?}");
         }
         assert!(!valid_path(&format!("/{}", "a".repeat(8192))));

@@ -1,0 +1,66 @@
+# SPEC-channel (kênh tới depot, D42, ADR-009)
+
+D22/D25: triển khai theo ADR-009, ADR-004 (phần còn áp dụng, ADR-009 §7), D17, D27. `channel` chỉ thấy byte đã mã hóa và tên object mờ; không phụ thuộc `path-model` hay `index` (CAPABILITY-MAP §3). `depot` là server chạy trên máy Windows ở nhà. Kiểm tự động không ra Internet: server, proxy và TLS đều chạy trong process của test.
+
+Lịch sử: crate trước là `drive-channel` (client Google Drive, D13). D42 bỏ phần Google; lớp `net` và `pace` giữ nguyên (CH1).
+
+## CH1. Mạng và nhịp truyền (đã có)
+
+- Cấu hình tường minh `NetConfig { proxy: Option<ProxyAddr>, profile }`. Hồ sơ Ubuntu bắt buộc có proxy; thiếu → lỗi cấu hình, không thử kết nối thẳng. Biến môi trường không được đọc.
+- `src/net/` là nơi duy nhất gọi `TcpStream::connect`, chỉ tới proxy (khi có). `CONNECT host:443`; proxy trả khác 2xx → `ProxyDenied`. TLS rustls với root `webpki-roots`, SNI là host depot; lỗi chứng chỉ → `Tls` (`NeedsUser`), không bao giờ bỏ qua.
+- HTTP/1.1 keep-alive qua `hyper` client `conn`; thay kết nối ở 270 s. Timeout request điều khiển 60 s; request mang dữ liệu `30 s + len / 256 KiB/s`, tối thiểu 60 s.
+- `pace`: chunk 1–16 MiB theo EWMA throughput, bội số 256 KiB (dưới giới hạn 100 MB/request của Cloudflare); backoff `2^n s + jitter`, trần 64 s.
+- Agent Windows nói chuyện với depot qua `127.0.0.1` (HTTP thường, không proxy): thêm một connector loopback chỉ nhận địa chỉ loopback (H5).
+- `ChannelError` có mã ổn định `channel.<tên>` và lớp: `RateLimited`, `Unavailable` (502/503/504/530: máy nhà hay tunnel không sẵn), `Server`, `Network`, `ProxyDenied`, `LocalIo` → Retryable; `Unauthorized`, `Forbidden`, `StorageFull`, `Tls`, `Config` → NeedsUser; `NotFound`, `AlreadyExists`, `RangeNotSatisfiable`, `TooLarge`, `Limit` → Rejected; `BadRequest`, `Malformed` → Invariant.
+
+## CH2. Kiểu giao thức (`channel::proto`, dùng chung với depot)
+
+- `ObjectName`: ASCII `[a-z0-9._-]` theo từng đoạn ngăn bằng `/`, 1–8 đoạn, mỗi đoạn 1–64 byte, tổng ≤ 255 byte; không đoạn rỗng, `.`, `..` hay bắt đầu bằng `.`. Tên do bố cục ADR-004 §4 sinh, đã mờ (ID, số thứ tự), không chứa tên file.
+- `Digest` = SHA-256 của byte đúng như lưu (ciphertext).
+- **Chữ ký request:** header `Cpfs-Auth: v1 device=<DeviceId>, ts=<ms Unix>, nonce=<32 hex>, sig=<base64url Ed25519>`. Chuỗi ký: `cpfs-depot-v1\n<host>\n<METHOD>\n<path và query đúng như gửi>\n<hex SHA-256 body>\n<ts>\n<nonce>`. Body rỗng dùng SHA-256 của chuỗi rỗng.
+- Danh sách và feed trả **TSV có giới hạn** (mỗi dòng ≤ 512 byte, ≤ 1000 dòng một trang), không cần dependency JSON; parse lỗi → `Malformed`.
+
+## CH3. Giao thức HTTP của depot
+
+Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, request thiếu hay sai chữ ký → `401`, thiết bị không phải thành viên → `403`.
+
+| Request | Kết quả |
+|---|---|
+| `PUT /v1/o/{name}` + `Cpfs-Sha256`, body ≤ 4 MiB | `201 Cpfs-Seq`; tên đã có cùng digest → `200` (idempotent); khác digest → `409` kèm `Cpfs-Sha256` của bản đang có |
+| `POST /v1/u?name=&size=&sha256=` | Mở phiên upload: `201 Cpfs-Session`; tên đã có cùng digest → `200` không mở phiên |
+| `PUT /v1/u/{id}?offset=N` + body | Nhận chunk tại đúng offset → `200 Cpfs-Offset`; sai offset → `409 Cpfs-Offset` hiện tại |
+| `GET /v1/u/{id}` | `200 Cpfs-Offset`; phiên hết hạn (7 ngày không dùng) hay lạ → `404` |
+| `POST /v1/u/{id}/commit` | Đủ byte, đúng digest → đăng nguyên tử như `PUT /o` |
+| `GET /v1/o/{name}` (+ `Range: bytes=a-b`) | `200`/`206`, `Cpfs-Sha256`, `Content-Length`; ngoài phạm vi → `416` |
+| `GET /v1/list?prefix=&after=` | TSV `name size sha256 seq creator`, theo tên |
+| `GET /v1/changes?after=S&limit=L` | TSV `seq op(+/-) name size sha256 creator`; header `Cpfs-Head` = seq mới nhất. Mỗi lần tạo/xóa là một mục, không gộp |
+| `DELETE /v1/o/{name}` + `Cpfs-Sha256` | `204`; digest khác → `409`; không phải người tạo hay gốc tin cậy → `403` |
+| `POST /v1/join/{invite}` + `Cpfs-Join-Token` | Ghi đúng một `join_request` ≤ 64 KiB vào `join/{invite}/…` khi SHA-256 của token khớp lời mời còn hạn mà một thành viên đã đăng; lần thứ hai → `409` |
+| `GET /v1/health` | `200`, không lộ gì ngoài phiên bản giao thức |
+
+## CH4. Depot
+
+- Nghe **chỉ** `127.0.0.1:<port>`; `cloudflared` nối vào. Cấu hình: thư mục gốc, cổng, khóa gốc tin cậy được ghim, giới hạn.
+- **Thành viên:** đọc `trust/tl-<n>` mới nhất, kiểm chuỗi bằng `identity-crypto` (`TrustState::restore` với khóa ghim); chỉ thành viên trong danh sách hiện hành mới đọc/ghi. Thu hồi có hiệu lực ngay khi có danh sách mới.
+- **Chống phát lại:** `|ts − giờ depot| ≤ 10 phút`; nonce đã thấy trong cửa sổ bị từ chối (bảng nonce có hạn).
+- **Giới hạn:** object nhỏ 4 MiB, object lớn ≤ 64 GiB, ≤ 16 phiên mở mỗi thiết bị, ≤ 50 request/s mỗi thiết bị (burst 100); từ chối ghi (`507`) khi ổ còn dưới max(5 %, 10 GiB) trống.
+- **Lưu trữ:** root có marker `.cpfs-depot`; object ở `o/<2 hex>/<hex SHA-256 của tên>`; phiên ở `tmp/`; commit bằng đổi tên không ghi đè. Mọi ghi/xóa qua lớp path có giới hạn của `platform-adapters`. Metadata, feed, phiên và nonce ở `depot.db` (SQLite, WAL, `synchronous=FULL`, một writer; như ADR-008).
+- Log `info`: phương thức, mã trạng thái, kích thước, thời gian, 8 ký tự đầu của DeviceId; không có tên object đầy đủ, token hay nội dung.
+
+## Kiểm
+
+- Contract suite generic trên trait kênh: chạy trên depot trong bộ nhớ, trên depot thật qua HTTP loopback, và trên depot qua proxy CONNECT + TLS cục bộ (CA test sinh lúc chạy).
+- Bảo mật: chữ ký sai/thiếu/hết hạn/phát lại → 401; thiết bị bị thu hồi → 403; path traversal trong tên → từ chối trước khi chạm đĩa; dung lượng sàn → 507; mất phản hồi sau commit → gửi lại nhận `200` idempotent.
+- Đường thật (quick tunnel → depot, qua proxy công ty): chỉ đọc, khi chủ dự án đã dựng tunnel.
+
+## Task
+
+| Task | Acceptance (tối đa 3) | Files |
+|---|---|---|
+| H0 — Dọn Drive/Oracle (xong) | Còn `net` + `pace` + `ChannelError`; 20 test qua; chính sách và selftest theo tên mới | crates/channel/** |
+| H1 — Kiểu giao thức | `ObjectName` từ chối mọi tên ngoài CH2 (property, không panic); chuỗi ký tất định; TSV khứ hồi | src/proto.rs, tests/proto.rs |
+| H2 — Trait + depot trong bộ nhớ | Contract suite CH3 qua trên bản trong bộ nhớ, kể cả mất phản hồi sau commit | src/lib.rs, src/memory.rs, tests/contract.rs |
+| H3 — Lưu trữ depot | Ghi qua lớp path có giới hạn; crash giữa commit không để object dở; feed bền | crates/depot/src/store.rs |
+| H4 — Server depot + xác thực | Mọi ca bảo mật ở "Kiểm"; chỉ nghe loopback | crates/depot/src/{server,auth}.rs |
+| H5 — Client HTTP | Contract suite qua trên depot thật, qua loopback và qua proxy + TLS cục bộ | src/client.rs, tests/client.rs |
+| H6 — Review và thử thật | `security-auditor` không còn Critical/High; quick tunnel đọc được từ máy công ty | — |

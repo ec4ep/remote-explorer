@@ -1,11 +1,11 @@
 #![cfg(test)]
 //! Tunnel tests with an in-process CONNECT proxy and TLS server. The proxy hands the accepted
 //! socket straight to the TLS server, so the test itself never opens an outbound connection.
-use cpfs_core_types::{Clock, FakeClock, MonoTime, WallTime};
-use cpfs_drive_channel::{
-    Connector, DriveError, Host, HttpClient, HttpRequest, MAX_CONNECTION_AGE, Method, NetConfig,
+use cpfs_channel::{
+    ChannelError, Connector, Host, HttpClient, HttpRequest, MAX_CONNECTION_AGE, Method, NetConfig,
     NetProfile, ProxyAddr, TlsRoots,
 };
+use cpfs_core_types::{Clock, FakeClock, MonoTime, WallTime};
 use hyper::header::{HeaderName, HeaderValue};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use rustls::{
@@ -182,18 +182,15 @@ fn via(proxy: ProxyAddr, roots: &TlsRoots) -> Connector {
     )
 }
 
-fn google() -> Host {
-    Host::parse("www.googleapis.com").unwrap()
+fn depot() -> Host {
+    Host::parse("depot.example.org").unwrap()
 }
 
 #[tokio::test]
 async fn traffic_goes_through_connect_to_the_named_host_and_tls_is_verified() {
     let ca = Ca::new();
-    let (addr, seen) = proxy(Mode::Allow, ca.server("www.googleapis.com")).await;
-    let mut tunnel = via(addr, &ca.roots())
-        .connect(&google(), 443)
-        .await
-        .unwrap();
+    let (addr, seen) = proxy(Mode::Allow, ca.server("depot.example.org")).await;
+    let mut tunnel = via(addr, &ca.roots()).connect(&depot(), 443).await.unwrap();
     tunnel.write_all(b"ping").await.unwrap();
     let mut reply = [0; 4];
     tunnel.read_exact(&mut reply).await.unwrap();
@@ -202,16 +199,16 @@ async fn traffic_goes_through_connect_to_the_named_host_and_tls_is_verified() {
     let requests = seen.requests.lock().unwrap().clone();
     assert_eq!(
         requests,
-        ["CONNECT www.googleapis.com:443 HTTP/1.1\r\nHost: www.googleapis.com:443\r\n\r\n"]
+        ["CONNECT depot.example.org:443 HTTP/1.1\r\nHost: depot.example.org:443\r\n\r\n"]
     );
 }
 
 #[tokio::test]
 async fn proxy_refusal_is_reported_and_never_bypassed() {
     let ca = Ca::new();
-    let (addr, seen) = proxy(Mode::Deny, ca.server("www.googleapis.com")).await;
-    let result = via(addr, &ca.roots()).connect(&google(), 443).await;
-    assert_eq!(result.err(), Some(DriveError::ProxyDenied));
+    let (addr, seen) = proxy(Mode::Deny, ca.server("depot.example.org")).await;
+    let result = via(addr, &ca.roots()).connect(&depot(), 443).await;
+    assert_eq!(result.err(), Some(ChannelError::ProxyDenied));
     assert_eq!(seen.connections.load(Ordering::SeqCst), 1);
 }
 
@@ -219,29 +216,29 @@ async fn proxy_refusal_is_reported_and_never_bypassed() {
 async fn untrusted_or_mismatched_certificates_need_the_owner() {
     let trusted = Ca::new();
     let rogue = Ca::new();
-    let (addr, _) = proxy(Mode::Allow, rogue.server("www.googleapis.com")).await;
-    let result = via(addr, &trusted.roots()).connect(&google(), 443).await;
-    assert_eq!(result.err(), Some(DriveError::Tls));
-    let (addr, _) = proxy(Mode::Allow, trusted.server("www.googleapis.com")).await;
-    let other = Host::parse("oauth2.googleapis.com").unwrap();
+    let (addr, _) = proxy(Mode::Allow, rogue.server("depot.example.org")).await;
+    let result = via(addr, &trusted.roots()).connect(&depot(), 443).await;
+    assert_eq!(result.err(), Some(ChannelError::Tls));
+    let (addr, _) = proxy(Mode::Allow, trusted.server("depot.example.org")).await;
+    let other = Host::parse("other.example.org").unwrap();
     let result = via(addr, &trusted.roots()).connect(&other, 443).await;
-    assert_eq!(result.err(), Some(DriveError::Tls));
+    assert_eq!(result.err(), Some(ChannelError::Tls));
 }
 
 #[tokio::test]
 async fn broken_proxies_are_transient_network_errors() {
     let ca = Ca::new();
     for mode in [Mode::HangUpAfterOk, Mode::EndlessHeader] {
-        let (addr, _) = proxy(mode, ca.server("www.googleapis.com")).await;
-        let result = via(addr, &ca.roots()).connect(&google(), 443).await;
-        assert_eq!(result.err(), Some(DriveError::Network));
+        let (addr, _) = proxy(mode, ca.server("depot.example.org")).await;
+        let result = via(addr, &ca.roots()).connect(&depot(), 443).await;
+        assert_eq!(result.err(), Some(ChannelError::Network));
     }
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = closed.local_addr().unwrap().port();
     drop(closed);
     let addr = ProxyAddr::parse(&format!("http://localhost:{port}")).unwrap();
-    let result = via(addr, &ca.roots()).connect(&google(), 443).await;
-    assert_eq!(result.err(), Some(DriveError::Network));
+    let result = via(addr, &ca.roots()).connect(&depot(), 443).await;
+    assert_eq!(result.err(), Some(ChannelError::Network));
 }
 
 #[tokio::test]
@@ -275,7 +272,7 @@ fn clock() -> Arc<FakeClock> {
 
 async fn http_client() -> (HttpClient, Arc<Seen>, Arc<FakeClock>) {
     let ca = Ca::new();
-    let (addr, seen) = proxy(Mode::Http, ca.server("www.googleapis.com")).await;
+    let (addr, seen) = proxy(Mode::Http, ca.server("depot.example.org")).await;
     let clock = clock();
     let shared: Arc<dyn Clock> = clock.clone();
     (HttpClient::new(via(addr, &ca.roots()), shared), seen, clock)
@@ -284,7 +281,7 @@ async fn http_client() -> (HttpClient, Arc<Seen>, Arc<FakeClock>) {
 fn request(method: Method, path: &str, body: &[u8]) -> HttpRequest {
     HttpRequest {
         method,
-        host: google(),
+        host: depot(),
         path: path.to_owned(),
         headers: vec![(
             HeaderName::from_static("authorization"),
@@ -309,7 +306,7 @@ async fn requests_reuse_one_tunnel_and_carry_host_and_body() {
         assert_eq!(response.header("Connection"), Some("keep-alive"));
         let text = String::from_utf8(response.body).unwrap();
         assert!(text.starts_with("POST /echo HTTP/1.1\r\n"), "{text}");
-        assert!(text.contains("host: www.googleapis.com\r\n"), "{text}");
+        assert!(text.contains("host: depot.example.org\r\n"), "{text}");
         assert!(
             text.contains("authorization: Bearer test-only\r\n"),
             "{text}"
@@ -364,13 +361,13 @@ async fn closed_connections_are_not_reused() {
 async fn oversized_bodies_slow_servers_and_bad_paths_fail_cleanly() {
     let (client, seen, _) = http_client().await;
     let big = client.send(request(Method::Get, "/big", b"")).await;
-    assert_eq!(big.err(), Some(DriveError::Malformed));
+    assert_eq!(big.err(), Some(ChannelError::Malformed));
     let mut slow = request(Method::Delete, "/slow", b"");
     slow.timeout = Duration::from_millis(200);
-    assert_eq!(client.send(slow).await.err(), Some(DriveError::Network));
+    assert_eq!(client.send(slow).await.err(), Some(ChannelError::Network));
     for path in ["no-slash", "/with space", "/x\r\nInjected: 1"] {
         let bad = client.send(request(Method::Put, path, b"")).await;
-        assert_eq!(bad.err(), Some(DriveError::Limit), "{path:?}");
+        assert_eq!(bad.err(), Some(ChannelError::Limit), "{path:?}");
     }
     let opened = seen.connections.load(Ordering::SeqCst);
     let ok = client
@@ -388,10 +385,10 @@ async fn oversized_bodies_slow_servers_and_bad_paths_fail_cleanly() {
 #[tokio::test]
 async fn http_errors_from_the_tunnel_are_preserved() {
     let ca = Ca::new();
-    let (addr, _) = proxy(Mode::Deny, ca.server("www.googleapis.com")).await;
+    let (addr, _) = proxy(Mode::Deny, ca.server("depot.example.org")).await;
     let client = HttpClient::new(via(addr, &ca.roots()), clock());
     let denied = client.send(request(Method::Get, "/echo", b"")).await;
-    assert_eq!(denied.err(), Some(DriveError::ProxyDenied));
+    assert_eq!(denied.err(), Some(ChannelError::ProxyDenied));
     assert_eq!(client.connections_opened(), 0);
 }
 
