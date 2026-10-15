@@ -8,7 +8,7 @@ use cpfs_index::{
     Batch, BatchId, BlobId, Canonical, Content, EntryId, EntryKind, Event, Op, Proposal,
     ProposalId, RejectCode, Sha256, Status,
 };
-use cpfs_path_model::Name;
+use cpfs_path_model::{Name, NameKey};
 use cpfs_sync_engine::{Members, arbitrate};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -245,5 +245,182 @@ proptest! {
             prop_assert!(accepted, "{:?}", events);
         }
         prop_assert_eq!(state.entries().count(), FILES as usize);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct NewEntry {
+    in_dir: bool,
+    name: usize,
+    dir: bool,
+    /// 0 is shared by every device (joins as a duplicate); otherwise unique per device.
+    content: u8,
+}
+
+/// Base plus a directory `d` (entry 9) holding nothing yet.
+fn base_with_dir() -> Canonical {
+    let mut state = base();
+    let proposal = Proposal {
+        id: ProposalId::from_bytes([250; 32]),
+        entry: EntryId::from_bytes([9; 16]),
+        op: Op::Create {
+            parent: None,
+            name: Name::parse("d").unwrap(),
+            kind: EntryKind::Dir,
+            content: None,
+            unseen: vec![],
+        },
+        base_content: 0,
+        base_exist: 0,
+        base_name: 0,
+    };
+    let batch = Batch {
+        id: BatchId::from_bytes([9; 16]),
+        device: device(1),
+        applied_seq: state.head(),
+        proposals: vec![proposal],
+    };
+    arbitrate(&mut state, &batch, &members(), time()).unwrap();
+    state
+}
+
+fn create_batches(plan: &[Vec<NewEntry>; 3], head: u64) -> Vec<Batch> {
+    plan.iter()
+        .zip(DEVICES)
+        .map(|(entries, (dev, _))| {
+            let proposals = entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    let byte = if e.content == 0 {
+                        0
+                    } else {
+                        30 + 3 * dev + e.content
+                    };
+                    Proposal {
+                        id: ProposalId::from_bytes([dev * 32 + i as u8; 32]),
+                        entry: EntryId::from_bytes([dev * 32 + i as u8; 16]),
+                        op: Op::Create {
+                            parent: e.in_dir.then(|| EntryId::from_bytes([9; 16])),
+                            name: Name::parse(NAMES[e.name]).unwrap(),
+                            kind: if e.dir {
+                                EntryKind::Dir
+                            } else {
+                                EntryKind::File
+                            },
+                            content: (!e.dir).then(|| content(byte)),
+                            unseen: vec![],
+                        },
+                        base_content: 0,
+                        base_exist: 0,
+                        base_name: 0,
+                    }
+                })
+                .collect();
+            Batch {
+                id: BatchId::from_bytes([dev; 16]),
+                device: device(dev),
+                applied_seq: head,
+                proposals,
+            }
+        })
+        .collect()
+}
+
+type Tree = Vec<(String, String, bool, Option<u8>)>;
+
+/// I4b also lets the device label inside a conflict name vary with order.
+fn normalized(name: &Name) -> String {
+    let key = NameKey::of(name).as_str().to_owned();
+    ["ubuntu", "windows", "android"]
+        .iter()
+        .fold(key, |k, label| {
+            k.replace(&format!("conflict-{label}-"), "conflict-*-")
+        })
+}
+
+/// Live tree as sorted (parent, name, kind, content). With `original`, names are the ones
+/// asked for at creation, so the comparison ignores which entry ended up renamed.
+fn tree(state: &Canonical, original: bool) -> Tree {
+    let shown = |id: &EntryId, s: &cpfs_index::EntryState| {
+        let history = state.history(id);
+        let asked = history.and_then(|h| {
+            h.created_as
+                .clone()
+                .or_else(|| h.name.first().map(|n| n.name.clone()))
+        });
+        match (original, asked) {
+            (true, Some(asked)) => normalized(&asked),
+            _ => normalized(&s.name),
+        }
+    };
+    let mut out: Vec<_> = state
+        .entries()
+        .filter(|(_, s)| s.status == Status::Live)
+        .map(|(id, s)| {
+            let parent = s
+                .parent
+                .and_then(|p| state.entry(&p).map(|ps| shown(&p, ps)))
+                .unwrap_or_default();
+            (
+                parent,
+                shown(id, s),
+                s.kind == EntryKind::Dir,
+                s.content.map(|c| c.sha256.as_bytes()[0]),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn arb_creates() -> impl Strategy<Value = [Vec<NewEntry>; 3]> {
+    let entry = (any::<bool>(), 0..NAMES.len(), any::<bool>(), 0u8..3).prop_map(
+        |(in_dir, name, dir, content)| NewEntry {
+            in_dir,
+            name,
+            dir,
+            content,
+        },
+    );
+    // One disk never holds two entries with the same comparison key in one directory
+    // (only Ubuntu can hold different spellings of one key, a case I4b exempts).
+    let device_plan = prop::collection::vec(entry, 0..4).prop_map(|entries| {
+        let mut seen = std::collections::BTreeSet::new();
+        entries
+            .into_iter()
+            .filter(|e| seen.insert((e.in_dir, NAMES[e.name].to_lowercase())))
+            .collect::<Vec<_>>()
+    });
+    [device_plan.clone(), device_plan.clone(), device_plan]
+}
+
+proptest! {
+    /// Concurrent creates: names are decided by `wins`, never by arrival order (§5.2).
+    #[test]
+    fn concurrent_creates_agree_on_the_tree(plan in arb_creates()) {
+        let mut trees = Vec::new();
+        let mut joined = false;
+        for order in ORDERS {
+            let mut state = base_with_dir();
+            let all = create_batches(&plan, state.head());
+            for i in order {
+                let events = arbitrate(&mut state, &all[i], &members(), time()).unwrap();
+                prop_assert_eq!(state.verify(), Ok(()));
+                joined |= events.iter().any(|e| matches!(
+                    e,
+                    Event::Reject { code: RejectCode::CreateDuplicate | RejectCode::CreateMergedDir, .. }
+                ));
+            }
+            trees.push((tree(&state, false), tree(&state, true)));
+        }
+        for (exact, original) in &trees {
+            // Every order holds the same entries. Without joins the names agree too; with a
+            // join, which entry kept the asked-for name may depend on order (E4c).
+            prop_assert_eq!(original, &trees[0].1, "plan {:?}", plan);
+            if !joined {
+                prop_assert_eq!(exact, &trees[0].0, "plan {:?}", plan);
+            }
+        }
     }
 }

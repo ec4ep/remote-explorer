@@ -6,3 +6,7 @@
 # everyone who runs the test benefits from these saved cases.
 cc eac0c468c565a57f78d3a02383af621a14d4b334d30d3772b86d93da99d05364 # shrinks to plan = [[(0, Delete)], [(0, Edit)], []]
 cc 261afacfdcea0937aa45e37c68c739610e458328921f62cbfeb421aecefefb35 # shrinks to plan = [[(2, Delete)], [(2, Edit)], [(2, Delete)]]
+cc a58becc3a00ba1eb8d997c49d7aa78a1dca34e4cc2a03381a706d0672a9ea5a9 # shrinks to plan = [[], [NewEntry { in_dir: true, name: 1, dir: true, content: 0 }], [NewEntry { in_dir: true, name: 0, dir: true, content: 0 }]]
+cc 7684b8a2fdb9ed96ede2b659fa24e2114eff531f85a290d6fdef39d2a31c4dec # shrinks to plan = [[NewEntry { in_dir: false, name: 0, dir: false, content: 0 }], [], [NewEntry { in_dir: false, name: 1, dir: false, content: 0 }]]
+cc 2f7fa451f4ffda2889c5cbe64b8ed0415aa14fc7af77c9af12b61102a184423a # shrinks to plan = [[NewEntry { in_dir: false, name: 0, dir: false, content: 1 }], [NewEntry { in_dir: false, name: 0, dir: false, content: 0 }], [NewEntry { in_dir: false, name: 0, dir: false, content: 0 }]]
+cc df8f1e9f2a9610fbc306dde047ed28005eb45b582de2b05a36c09142b07e0eca # shrinks to plan = [[NewEntry { in_dir: false, name: 0, dir: true, content: 0 }], [NewEntry { in_dir: false, name: 0, dir: false, content: 0 }], [NewEntry { in_dir: false, name: 0, dir: true, content: 0 }]]

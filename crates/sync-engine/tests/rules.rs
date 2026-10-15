@@ -635,3 +635,44 @@ fn a_concurrent_second_delete_still_outranks_a_later_edit() {
     assert_eq!(reject_code(&edit), Some(RejectCode::ConflictLost));
     assert_eq!(hub.state.entry(&id(1)).unwrap().status, Status::Deleted);
 }
+
+/// Found by E4b: W and A create the same file concurrently with U's different `a.txt`. If
+/// W's copy was already given a conflict name, A's identical copy still joins it.
+#[test]
+fn a_concurrent_twin_joins_even_after_a_collision_renamed_it() {
+    let mut hub = Hub::new();
+    let create = |n: &str, c| Op::Create {
+        parent: None,
+        name: name(n),
+        kind: EntryKind::File,
+        content: Some(content(c)),
+        unseen: vec![],
+    };
+    let p = hub.proposal(id(1), create("a.txt", 34), 0);
+    hub.send(U, 0, vec![p]);
+    let p = hub.proposal(id(2), create("a.txt", 7), 0);
+    let w = hub.send(W, 0, vec![p]);
+    assert!(matches!(
+        w[..],
+        [Event::Accept {
+            renamed_for_collision: true,
+            requested_name: Some(_),
+            ..
+        }]
+    ));
+    assert_eq!(
+        hub.state
+            .history(&id(2))
+            .unwrap()
+            .created_as
+            .as_ref()
+            .map(Name::as_str),
+        Some("a.txt")
+    );
+    let p = hub.proposal(id(3), create("A.TXT", 7), 0);
+    let a = hub.send(A, 0, vec![p]);
+    assert!(
+        matches!(a[..], [Event::Reject { code: RejectCode::CreateDuplicate, existing: Some(e), .. }] if e == id(2))
+    );
+    assert_eq!(hub.live().len(), 2);
+}

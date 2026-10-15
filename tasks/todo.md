@@ -30,7 +30,8 @@
 - [x] E2 — `sync-engine::arbitrate` (§5.1 sửa/xóa/purge, verdict, stale, batch_reject, bản conflict id tất định), V5 cả 6 thứ tự; đối chứng 3/3.
 - [x] E3 — Move/name.lost/vòng/parent, create (gộp thư mục + alias, trùng hash, xếp hạng tên, `unseen`), khôi phục cha bị xóa (đổi tên nếu trùng), create dưới thư mục purged bị từ chối. 11 test luật.
 - [x] E4 — Property 6 thứ tự đến (I3/I4b/I2 phía hub/I4a/I8), 10000 ca. **Mô hình tìm ra lỗi ADR-003 §5.1**: xóa đồng thời lên entry đã xóa bị bỏ qua → bản sửa thấp hơn làm file sống lại; đã sửa (ghi lại lệnh xóa đồng thời), sửa ADR-003, ghim test hồi quy. `task` qua.
-- [ ] E4b — Mở rộng mô hình: tạo mới trùng tên, thư mục lồng, nhiều vòng đề xuất nối tiếp, Members có thiết bị cùng loại.
+- [x] E4b — Property tạo đồng thời (file/thư mục, gốc và trong thư mục, tên trùng khóa, nội dung trùng): tìm ra và sửa (1) bản sinh đôi đã bị đổi tên không được nối → thêm `concurrent_twin` theo tên gốc; (2) tên yêu cầu bị mất khi hub cấp tên conflict lúc tạo → `Accept.requested_name`, `History.created_as`. Hai ngoại lệ I4b được ghi (cách viết của entry gộp; entry giữ tên khi có gộp). 10000 ca qua.
+- [ ] E4c — Ưu tiên của cả nhóm gộp (ghi máy đã nối vào, đổi tên dây chuyền) để entry giữ tên không phụ thuộc thứ tự; mở rộng mô hình nhiều vòng và thư mục lồng.
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 

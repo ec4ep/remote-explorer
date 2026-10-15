@@ -248,6 +248,10 @@ impl Hub<'_> {
         renamed: bool,
         build: impl FnOnce(Mark) -> EntryState,
     ) -> Result<(), EngineError> {
+        let requested = match (&p.op, renamed) {
+            (Op::Create { name, .. }, true) => Some(name.clone()),
+            _ => None,
+        };
         let (proposal, entry) = (p.id, p.entry);
         self.emit(|seq| Event::Accept {
             seq,
@@ -256,6 +260,7 @@ impl Hub<'_> {
             by,
             state: build(Mark { seq, by }),
             renamed_for_collision: renamed,
+            requested_name: requested,
         })
         .map(drop)
     }
@@ -453,6 +458,41 @@ impl Hub<'_> {
         })
     }
 
+    /// Live entry in `parent`, created after `applied_seq` (or listed in `unseen`), whose name
+    /// at creation had the same key, with the same kind and, for files, the same hash.
+    fn concurrent_twin(
+        &self,
+        parent: Option<EntryId>,
+        name: &Name,
+        kind: EntryKind,
+        content: Option<Content>,
+        applied_seq: u64,
+        unseen: &[EntryId],
+    ) -> Option<EntryId> {
+        let key = NameKey::of(name);
+        self.state.live_in(parent).into_iter().find(|id| {
+            let (Some(state), Some(history)) = (self.state.entry(id), self.state.history(id))
+            else {
+                return false;
+            };
+            let created = history.exist.first().map_or(0, |c| c.seq.get());
+            let original = history
+                .created_as
+                .as_ref()
+                .or(history.name.first().map(|n| &n.name))
+                .map(NameKey::of);
+            let same_content = match (state.content, content) {
+                (Some(a), Some(b)) => a.sha256 == b.sha256,
+                (None, None) => true,
+                _ => false,
+            };
+            (created > applied_seq || unseen.contains(id))
+                && original.as_ref() == Some(&key)
+                && state.kind == kind
+                && same_content
+        })
+    }
+
     /// §5.2 `create`, with the concurrent-create rules for an existing same-key entry.
     fn create(&mut self, by: DeviceId, applied_seq: u64, p: &Proposal) -> Result<(), EngineError> {
         let Op::Create {
@@ -474,6 +514,17 @@ impl Hub<'_> {
         }
         if let Err(code) = self.revive_parents(parent, by)? {
             return self.reject(p, code, None);
+        }
+        // A concurrent twin created under the same original name (same kind, and same hash
+        // for files) is the same thing, even if a collision has renamed it meanwhile;
+        // otherwise the number of copies would depend on arrival order (E4b, 2026-10-15).
+        if let Some(twin) = self.concurrent_twin(parent, name, kind, content, applied_seq, unseen) {
+            let code = if kind == EntryKind::Dir {
+                RejectCode::CreateMergedDir
+            } else {
+                RejectCode::CreateDuplicate
+            };
+            return self.reject(p, code, Some(twin));
         }
         let mut final_name = name.clone();
         let mut renamed = false;

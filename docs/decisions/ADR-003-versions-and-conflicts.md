@@ -147,6 +147,7 @@ Nếu thay vào đó Android xóa và Windows sửa, thì W thắng: file vẫn 
 **Trùng tên giữa hai entry khác nhau.** Không gian tên chuẩn không có hai entry `live` trùng `NameKey` trong cùng một thư mục. Hub xét theo thứ tự:
 1. **Tạo đồng thời.** Entry kia được tạo sau `applied_seq` của batch, hoặc nằm trong danh sách `unseen` của đề xuất:
    - **hai thư mục:** gộp (`create.merged_dir`, kèm bảng alias);
+   - *(ghi chú 2026-10-15)* entry còn lại sau khi gộp thư mục hay nối file trùng hash giữ cách viết của lần tạo đến trước. Không đổi tên chỉ khác hoa/thường theo `wins`, vì kiểu đổi tên đó không tin cậy trên Android/Windows (04 e1). Đây là ngoại lệ được ghi của I4b;
    - **hai file cùng hash:** nối vào entry đã có (`create.duplicate`);
    - **còn lại:** xung đột thật theo D3. Bên thắng theo `wins` giữ tên. Entry của bên thua nhận tên dạng conflict, kèm nhãn của bên thua. Nếu bên thua là entry đã có, hub ghi event `rename_for_collision` cho nó, và **không** đổi `by_name`: tác giả của tên vẫn là người đã đặt tên đó.
 2. **Máy gửi đã thấy entry kia trên đĩa của nó.** Trường hợp này chỉ có trên Ubuntu, khi người dùng cố ý tạo `A.txt` cạnh `a.txt`. Entry đến sau nhận tên dạng conflict. Thư mục cũng vậy: **không gộp** (sửa #9).

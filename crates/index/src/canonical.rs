@@ -65,9 +65,14 @@ impl Canonical {
 
     /// Live direct children of a directory, in a deterministic order.
     pub fn live_children(&self, dir: EntryId) -> Vec<EntryId> {
+        self.live_in(Some(dir))
+    }
+
+    /// Live entries directly in `parent` (`None`: the item root), in a deterministic order.
+    pub fn live_in(&self, parent: Option<EntryId>) -> Vec<EntryId> {
         self.names
             .iter()
-            .filter(|((parent, _), _)| *parent == Some(dir))
+            .filter(|((p, _), _)| *p == parent)
             .map(|(_, id)| *id)
             .collect()
     }
@@ -143,9 +148,17 @@ impl Canonical {
                 entry,
                 by,
                 state,
+                requested_name,
                 ..
             } => {
+                let created = !self.entries.contains_key(entry);
+                if requested_name.is_some() && !created {
+                    return Err(ModelError::Invariant);
+                }
                 self.put(*entry, state, seq, false)?;
+                if let (Some(name), Some(history)) = (requested_name, self.history.get_mut(entry)) {
+                    history.created_as = Some(name.clone());
+                }
                 self.processed.insert(*proposal, seq);
                 let device = *by.as_bytes();
                 if state.ver_content.seq == seq || state.ver_exist.seq == seq {

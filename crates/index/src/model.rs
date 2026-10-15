@@ -181,6 +181,8 @@ pub struct ExistChange {
 /// Per-attribute history, kept forever (ADR-003 §1, §9, §11).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct History {
+    /// The name the creator asked for, when the hub had to give a conflict name instead.
+    pub created_as: Option<Name>,
     pub content: Vec<ContentChange>,
     pub name: Vec<NameChange>,
     pub exist: Vec<ExistChange>,
@@ -285,6 +287,8 @@ pub enum Event {
         by: DeviceId,
         state: EntryState,
         renamed_for_collision: bool,
+        /// For a create renamed for a collision: the name the sender asked for.
+        requested_name: Option<Name>,
     },
     Reject {
         seq: Seq,

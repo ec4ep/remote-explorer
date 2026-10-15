@@ -58,6 +58,7 @@ fn accept(s: u64, entry: EntryId, by: u8, state: EntryState) -> Event {
         by: dev(by),
         state,
         renamed_for_collision: false,
+        requested_name: None,
     }
 }
 
