@@ -350,3 +350,87 @@ async fn a_restarted_member_resumes_without_repeating() {
     w.same();
     assert_eq!(w.tree(0).len(), 2);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_directory_delete_and_a_name_swap() {
+    let mut w = world();
+    let root0 = w.devices[0].root.clone();
+    fs::create_dir(root0.join("Old")).unwrap();
+    put(&root0.join("Old/x.txt"), "x");
+    put(&root0.join("a.txt"), "A");
+    put(&root0.join("b.txt"), "B");
+    w.settle().await;
+    w.same();
+    // A chain of renames in one scan (b→c, then a→b) arrives as made.
+    let p = |n: &str| root0.join(n).to_str().unwrap().to_owned();
+    sh(&["mv", &p("b.txt"), &p("c.txt")]);
+    sh(&["mv", &p("a.txt"), &p("b.txt")]);
+    // And a whole directory goes on the other side.
+    sh(&["rm", "-r", w.devices[1].root.join("Old").to_str().unwrap()]);
+    w.settle().await;
+    w.same();
+    let tree = w.tree(1);
+    assert_eq!(tree.get("b.txt"), Some(&Some("A".to_owned())), "{tree:?}");
+    assert_eq!(tree.get("c.txt"), Some(&Some("B".to_owned())), "{tree:?}");
+    assert!(!tree.contains_key("Old"), "{tree:?}");
+    // A swap (a cycle) keeps both versions; one of them under a conflict name.
+    sh(&["mv", &p("b.txt"), &p("t.txt")]);
+    sh(&["mv", &p("c.txt"), &p("b.txt")]);
+    sh(&["mv", &p("t.txt"), &p("c.txt")]);
+    w.settle().await;
+    w.same();
+    let mut versions: Vec<String> = w.tree(1).into_values().flatten().collect();
+    versions.sort();
+    assert_eq!(versions, ["A", "B"]);
+    assert_eq!(
+        trashed(&w.devices[0].trash),
+        ["Old"],
+        "the directory goes whole"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_same_new_name_on_both_sides_and_an_edit_against_a_delete() {
+    let mut w = world();
+    put(&w.devices[0].root.join("keep.txt"), "v1");
+    w.settle().await;
+    put(&w.devices[0].root.join("note.txt"), "from ubuntu");
+    put(&w.devices[1].root.join("note.txt"), "from windows");
+    edit(&w.devices[0].root.join("keep.txt"), "v2");
+    sh(&["rm", w.devices[1].root.join("keep.txt").to_str().unwrap()]);
+    w.settle().await;
+    w.same();
+    let tree = w.tree(0);
+    let notes: Vec<&String> = tree
+        .iter()
+        .filter(|(k, _)| k.starts_with("note"))
+        .filter_map(|(_, v)| v.as_ref())
+        .collect();
+    assert_eq!(notes.len(), 2, "{tree:?}");
+    // The edit wins over the delete: no version is lost.
+    assert_eq!(
+        tree.get("keep.txt"),
+        Some(&Some("v2".to_owned())),
+        "{tree:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_edit_inside_a_directory_deleted_elsewhere_survives() {
+    let mut w = world();
+    let root0 = w.devices[0].root.clone();
+    fs::create_dir(root0.join("Old")).unwrap();
+    put(&root0.join("Old/x.txt"), "x");
+    put(&root0.join("Old/y.txt"), "y");
+    w.settle().await;
+    edit(&root0.join("Old/x.txt"), "x edited");
+    sh(&["rm", "-r", w.devices[1].root.join("Old").to_str().unwrap()]);
+    w.settle().await;
+    w.same();
+    let tree = w.tree(1);
+    assert_eq!(
+        tree.get("Old/x.txt"),
+        Some(&Some("x edited".to_owned())),
+        "{tree:?}"
+    );
+}

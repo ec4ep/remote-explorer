@@ -28,6 +28,8 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 - **Cùng chỗ mà file-id mới là sửa** (ADR-003 §10 fix #10b, trình soạn thảo lưu qua file tạm rồi rename): chỗ lấy từ lớp (b) nên đúng cả sau restart.
 - Nội dung rời máy là blob tải lên **trước** khi đề xuất mang nó vào outbox; blob tải về theo `ver_content.by`, chỉ nhận đúng nội dung đã ký, rồi `replace`/`create_file`.
 - Thao tác đĩa trả lỗi thì bỏ qua bước đó (vòng sau thử lại hay `reconcile` tự xử lý); lỗi cần người dùng vào `findings`. Lỗi mạng dừng cả vòng.
+- Đề xuất move vào tên mà một đề xuất khác cùng batch giải phóng (move đi hay xóa) được xếp sau nó: chuỗi đổi tên (b→c rồi a→b) tới đúng như người dùng làm. Vòng tròn (a↔b) giữ thứ tự: hub cho một bên tên conflict, không mất bản nào (giới hạn đã biết; xử lý trọn cần hub phân xử move theo nhóm).
+- Áp lệnh xóa thư mục: nếu mọi thứ bên trong cũng bị xóa và còn đúng bản mong đợi thì cả thư mục vào thùng rác một lần (khôi phục nguyên khối, ADR-007 §3); có con bị sửa cục bộ thì xóa từng con đúng bản, con bị sửa ở lại và được đề xuất (sửa thắng xóa).
 - Giới hạn: entry dời tạm (`~cpfs-aside-*`) chỉ nhớ trong RAM; crash giữa chừng để lại một item thấy được (không mất gì). Batch bị hub từ chối cả batch chỉ được báo (`findings`), đề xuất trong đó còn treo. Luật 10 phút của trình soạn thảo (ADR-003 §7) chưa làm.
 - Windows chờ kết quả `windows-probe` (D30).
 
@@ -43,4 +45,4 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 
 `tests/linux_disk.rs`: scan theo định danh, bỏ tên `.cpfs`/ignore; tạo không ghi đè; dời thư mục giữ con; thay chỉ khi đúng bản mong đợi, bản cũ vào thùng rác dưới tên thật; không có thùng rác thì giữ cạnh dưới tên conflict; file quá lớn, file biến mất.
 
-`tests/end_to_end.rs`: hai máy trên thư mục tạm thật + hub + `MemoryDepot`: tạo (cả tên tiếng Việt), sửa kiểu trình soạn thảo (file mới rename đè), đổi tên thư mục, xóa (vào thùng rác của máy kia), sửa đồng thời (giữ cả hai bản, một bản tên conflict), khởi động lại cả hai máy (một vòng là yên, không làm lại gì). Test này đã bắt hai lỗi của `index` (vị trí outbox dùng lại, đổi chéo file-id).
+`tests/end_to_end.rs`: hai máy trên thư mục tạm thật + hub + `MemoryDepot`: tạo (cả tên tiếng Việt), sửa kiểu trình soạn thảo (file mới rename đè), đổi tên thư mục, xóa (vào thùng rác của máy kia), xóa thư mục (vào thùng rác nguyên khối), sửa file trong thư mục bị xóa ở máy kia (bản sửa còn), chuỗi đổi tên, đổi chéo (giữ cả hai bản), cùng tạo một tên ở hai máy, sửa đồng thời với xóa (sửa thắng), sửa đồng thời (giữ cả hai bản, một bản tên conflict), khởi động lại cả hai máy (một vòng là yên, không làm lại gì). Test này đã bắt hai lỗi của `index` (vị trí outbox dùng lại, đổi chéo file-id).

@@ -589,15 +589,65 @@ impl<C: Channel, D: Disk> Member<C, D> {
             }
             self.name_step(entry, canonical.as_ref(), plan.name, &mut proposals)?;
         }
+        // A directory whose whole content goes with it is trashed whole (ADR-007 §3: restored
+        // as one); its children are not trashed one by one.
+        let planned: BTreeMap<EntryId, Option<Sha256>> = removes.iter().copied().collect();
         for (entry, expect) in removes.into_iter().rev() {
-            self.remove(entry, expect, round.now);
+            let inside_whole = self
+                .replica
+                .entry(&entry)
+                .and_then(|s| s.parent)
+                .is_some_and(|parent| self.goes_whole(parent, &planned));
+            if !inside_whole {
+                self.remove(entry, expect, round.now);
+            }
         }
         self.unstage();
         // A directory delete goes after its children's (ADR-003 §5.1).
         proposals.sort_by_key(|p| {
             std::cmp::Reverse(matches!(p.op, Op::Delete).then(|| self.depth(p.entry)))
         });
-        Ok(proposals)
+        Ok(self.order_moves(proposals))
+    }
+
+    /// A move into a name that another proposal of the same batch frees (a move away or a
+    /// delete) goes after it, so a chain of renames (b→c, then a→b) arrives as the user made it.
+    /// A cycle (a↔b) keeps its order: the hub gives one side a conflict name and nothing is lost.
+    fn order_moves(&self, proposals: Vec<Proposal>) -> Vec<Proposal> {
+        let freeing: BTreeSet<EntryId> = proposals
+            .iter()
+            .filter(|p| matches!(p.op, Op::Move { .. } | Op::Delete))
+            .map(|p| p.entry)
+            .collect();
+        let mut placed: Vec<Proposal> = Vec::new();
+        let mut waiting = proposals;
+        loop {
+            let before = waiting.len();
+            let mut rest = Vec::new();
+            for p in waiting {
+                let blocked = match &p.op {
+                    Op::Move { parent, name } => self
+                        .replica
+                        .live_named(*parent, name)
+                        .is_some_and(|occupant| {
+                            occupant != p.entry
+                                && freeing.contains(&occupant)
+                                && !placed.iter().any(|q| q.entry == occupant)
+                        }),
+                    _ => false,
+                };
+                if blocked {
+                    rest.push(p);
+                } else {
+                    placed.push(p);
+                }
+            }
+            if rest.is_empty() || rest.len() == before {
+                placed.extend(rest);
+                return placed;
+            }
+            waiting = rest;
+        }
     }
 
     fn proposal(
@@ -839,6 +889,29 @@ impl<C: Channel, D: Disk> Member<C, D> {
         if self.rename(occupant, parent, aside) {
             self.staged.insert(occupant, (node.parent, node.name));
         }
+    }
+
+    /// Whether directory `dir` and everything under it on this disk are planned removals that
+    /// still hold what they are expected to (so trashing `dir` trashes only expected versions).
+    fn goes_whole(&self, dir: EntryId, planned: &BTreeMap<EntryId, Option<Sha256>>) -> bool {
+        let (Some(expect), Some(id)) = (planned.get(&dir), self.file_of.get(&dir)) else {
+            return false;
+        };
+        if expect.is_some() {
+            return false;
+        }
+        self.subtree(*id).iter().skip(1).all(|i| {
+            let Some(entry) = self.entry_of.get(i) else {
+                return false;
+            };
+            let on_disk = match self.view.get(i) {
+                Some(n) if n.dir => None,
+                Some(_) => self.hashes.get(i).map(|(_, _, s)| *s),
+                None => return false,
+            };
+            planned.get(entry) == Some(&on_disk)
+                && (on_disk.is_some() || self.view.get(i).is_some_and(|n| n.dir))
+        })
     }
 
     fn remove(&mut self, entry: EntryId, expect: Option<Sha256>, now: CivilDateTime) {
