@@ -47,6 +47,16 @@ ADR-003 §2–§3. Hàm thuần cho **một entry**; thứ tự giữa các entr
 - `unseen(a, parent, name, on_disk)`: entry sống cùng khóa tên mà máy biết nhưng chưa có trên đĩa.
 - Luật 10 phút (ADR-003 §7): `Synced::replaced` giữ base trước lần thay vào `held_base`; runtime xóa sau 10 phút; `take_content` cũng xóa. Trong thời gian đó, lần lưu từ trình soạn thảo giữ bản cũ mang base cũ, nên thành xung đột thay vì ghi đè âm thầm.
 - Kiểm R1b: kịch bản qua `arbitrate` thật cho từng mã chính; đối chứng 4/4.
+- Sửa sau R2 (`sim-harness` tìm ra): `on_accept` lấy `parent` từ trạng thái hub trả về (alias của thư mục gộp); tên do hub đổi được ghi ở `seq` của `accept` (không phải base cũ, nếu không lần đổi tên tiếp theo bị `proposal.stale`); `accept` của sửa/xóa mà hub đổi tên lúc khôi phục cũng nhận `seq` đó cho nhóm tên; `unseen` nhận lớp (b) và chỉ tính entry không có trên đĩa.
+
+## SE5. `sim-harness` (R2)
+
+SPEC.md §6.3, phạm vi Ubuntu ↔ Windows (D36). Hub chạy `arbitrate` thật; mỗi máy có driver (thay cho scanner/transfer/runtime, chỉ dùng trong test) gọi `reconcile`, `on_accept`, `on_reject`, `unseen` thật trên FS giả.
+- FS giả độc lập với `path-model`: Ubuntu so từng code point; Windows chuyển hoa từng ký tự bằng bảng của std, không chuẩn hóa. Đổi tên không bao giờ ghi đè; sync thay hay xóa thì bản cũ vào thùng rác; chỉ người dùng ghi đè được nội dung.
+- Driver: cha trước con, xóa thư mục sau cùng và chỉ khi mọi thứ bên trong đã bị xóa theo trạng thái chuẩn; dời tạm sang `.cpfs-tmp-*` để gỡ bế tắc chỗ (scanner vẫn báo chỗ cũ); bước bị hoãn tính là còn việc.
+- Bất biến: I1 (cùng cây, đúng cách viết, sau khi lặng), I2 (mọi phiên bản từng có trên đĩa còn ở file hay thùng rác, trừ khi người dùng ghi đè) kiểm sau **mọi bước**, không còn tên tạm, không có `hold`/`rebuild`/`batch reject`.
+- 8 kịch bản cố định (tạo, sửa nối tiếp I8, sửa đồng thời I3, xóa đối đầu sửa, đổi tên và đổi tên chỉ khác hoa/thường, trùng tên trên Windows, gộp thư mục và nối file, tạo vào thư mục đang bị xóa) và property chuỗi ngẫu nhiên tới 48 bước thiên về va chạm tên: 4 × 100 000 ca qua. Đối chứng 9/9 (6 qua sim, 3 qua test luật).
+- Chưa có: Android (NFD + casefold), máy offline lâu/mất index/cài lại, Drive giả có trễ và giao trùng, crash giữa các bước, I3/I7/I8 trên chuỗi ngẫu nhiên (cần "sự thật" của kịch bản).
 
 ## Task
 
@@ -58,4 +68,5 @@ ADR-003 §2–§3. Hàm thuần cho **một entry**; thứ tự giữa các entr
 | E4 — Property thứ tự đến | I3/I4/I8/chỉ mục qua 10000 ca ở checkpoint | tests/order.rs |
 | R1 — Đối chiếu một entry | SE4 đúng từng luật; I8 qua `arbitrate` thật; đối chứng bị bắt | index: src/local.rs, src/lib.rs; sync-engine: src/member.rs, src/lib.rs, tests/member.rs |
 | R1b — Kết quả của đề xuất | Mọi `reject` của chính máy có bước tiếp theo, không mất bản nào (I2); `unseen`; luật 10 phút | src/member.rs, tests/member.rs |
-| R2 — sim-harness 2 máy | Ubuntu ↔ Windows qua hub giả, FS giả độc lập với path-model; I1/I2/I3/I7/I8 với kịch bản ngẫu nhiên | crates/sim-harness/** |
+| R2 — sim-harness 2 máy | Ubuntu ↔ Windows qua hub giả, FS giả độc lập với path-model; I1/I2 với kịch bản ngẫu nhiên, I3/I8 trong kịch bản cố định | crates/sim-harness/** |
+| R3 — sim-harness mở rộng | Drive giả (trễ, giao trùng, gộp), crash giữa bước, máy offline/mất index; I3/I7/I8 trên chuỗi ngẫu nhiên theo sự thật của kịch bản | crates/sim-harness/** |

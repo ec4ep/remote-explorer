@@ -246,6 +246,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpfs-sim-harness"
+version = "0.1.0"
+dependencies = [
+ "cpfs-core-types",
+ "cpfs-index",
+ "cpfs-path-model",
+ "cpfs-sync-engine",
+ "proptest",
+]
+
+[[package]]
 name = "cpfs-sync-engine"
 version = "0.1.0"
 dependencies = [

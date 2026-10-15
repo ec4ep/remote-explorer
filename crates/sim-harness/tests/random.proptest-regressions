@@ -1,0 +1,18 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 112850ad698b07f4eb663409cfc564e60179ae3100457fd9af77ba6ccdd9b651 # shrinks to steps = [Create(1, 3, true), Edit(1, 3)]
+cc d7f53d233fdd353c90b2b85e9a822a8745a956b4b3651535f5843abec855cdfc # shrinks to steps = [Create(1, 3, true), Create(0, 3, true), Create(0, 4, true), Sync(1)]
+cc a394ea08674b335d54cca887727e1916af2e2aecf27622eacbfc3be2d1ad4bf3 # shrinks to steps = [Create(1, 3, false), Create(0, 3, false), Sync(0), Sync(1), Rename(1, 3, 0), Create(0, 0, false)]
+cc 583f66c98b886f64740cd142b47debb8f13bb9cbda976794da2e27f21e3f21ef # shrinks to steps = [Create(1, 1, false), Sync(1), Create(1, 2, false), Sync(0), Create(0, 0, false), Rename(0, 1, 2), Create(0, 0, false)]
+cc 4e5fac252e8b52019fa9dfcf02ce6966a4f353a7781831c3b57973907f16a48c # shrinks to steps = [Create(0, 0, true), Sync(0), Sync(1), Rename(0, 0, 3), Create(1, 3, true)]
+cc 8629dd620ac04c06035902b56938fecf25d389df452e5be44604fb50bdb6f4c6 # shrinks to steps = [Create(1, 3, false), Sync(1), Sync(0), Edit(0, 3), Sync(0), Edit(1, 3), Sync(1), Delete(1, 3)]
+cc 8f1f825a2d4db0406582325f7955c56e4e4c410b8101ea7fb133c5b4966d8c2e # shrinks to steps = [Create(0, 4, true), Create(1, 3, false), Rename(1, 3, 1), Create(1, 3, false), Sync(0), Sync(1), Sync(1), Rename(1, 0, 3), Sync(0), Rename(0, 1, 6)]
+cc 7170f6ab7c60a95624123fb3429a77460829eb596935cea0230829c39ac3ba67 # shrinks to steps = [Create(1, 2, false), Create(0, 0, false), Sync(1), Rename(1, 2, 0), Sync(0), Edit(1, 0), Edit(0, 2)]
+cc 4dc201de775335f6230803ebc9e31905c8182466a9d2134c945f9f8cb36d8969 # shrinks to steps = [Create(0, 3, true), Create(1, 3, true), Create(0, 5, false), Create(1, 5, false), Sync(1), Edit(1, 5), Sync(0), Rename(1, 5, 6), Sync(1), Delete(0, 5)]
+cc 274a795712f56aabd1aad873d440ab7f1256a423b551c7491cddcc0b0e82ca30 # shrinks to steps = [Create(0, 0, false), Sync(0), Sync(1), Delete(1, 0), Create(1, 0, false), Rename(0, 0, 2), Sync(1), Edit(0, 2)]
+cc a7758e26650e8b2f09325ebbb9780f24b37e6f5bd3647d51aa30541550cb943c # shrinks to steps = [Create(1, 0, true), Sync(1), Sync(0), Create(1, 3, true), Create(0, 0, false), Sync(1), Create(0, 3, true), Create(0, 5, true), Rename(1, 0, 5), Sync(1)]
+cc f10cda5ba9c98fb3514329da8ad0d060f27458e4bf942e512c098f02f109fb98 # shrinks to steps = [Create(0, 4, true), Create(0, 0, false), Sync(0), Sync(1), Rename(0, 0, 3), Rename(1, 0, 5), Delete(0, 4)]
