@@ -65,6 +65,7 @@ fn member_state_round_trips_across_a_reopen() {
                     file_ids: &[(id(2), Some(vec![1, 2, 3]))],
                     queued: &queued,
                     cursors: &[("depot_feed", 42), ("applied", 7)],
+                    marks: &[("seg_prev", &[1, 2]), ("seg_name", b"hub/x")],
                     ..MemberWrite::default()
                 },
             )
@@ -79,6 +80,7 @@ fn member_state_round_trips_across_a_reopen() {
                     queued: &[proposal(4, 1)],
                     done: &[ProposalId::from_bytes([3; 32])],
                     cursors: &[("depot_feed", 43)],
+                    marks: &[("seg_prev", &[3])],
                     ..MemberWrite::default()
                 },
             )
@@ -90,8 +92,11 @@ fn member_state_round_trips_across_a_reopen() {
     assert_eq!(state.synced[&id(2)], synced("a.txt", 4));
     assert_eq!(state.file_ids[&id(2)], vec![4]);
     assert_eq!(state.file_ids[&id(5)], vec![5]);
-    assert_eq!(state.outbox, vec![proposal(2, 1), proposal(4, 1)]);
+    // Positions keep counting after a removal.
+    assert_eq!(state.outbox, vec![(2, proposal(2, 1)), (3, proposal(4, 1))]);
     assert_eq!(state.cursors["depot_feed"], 43);
+    assert_eq!(state.marks["seg_prev"], vec![3]);
+    assert_eq!(state.marks["seg_name"], b"hub/x".to_vec());
     assert_eq!(state.cursors["applied"], 7);
     // Other items see nothing.
     assert_eq!(
@@ -124,7 +129,7 @@ fn a_frozen_proposal_keeps_its_first_bytes() {
         .unwrap();
     assert_eq!(
         store.load_member(item()).unwrap().outbox,
-        vec![proposal(1, 1)]
+        vec![(1, proposal(1, 1))]
     );
 }
 

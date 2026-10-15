@@ -3,7 +3,8 @@
 use crate::{
     BlobId, Canonical, CanonicalParts, Content, ContentChange, EntryId, EntryKind, EntryState,
     Event, ExistChange, Group, History, Mark, ModelError, NameChange, Proposal, ProposalId,
-    RejectCode, Seq, Sha256, Status, Synced, decode_proposal, encode_proposal,
+    RejectCode, Seq, Sha256, Status, Synced, decode_proposal, decode_segment, encode_proposal,
+    encode_segment,
 };
 use cpfs_core_types::{Classify, DeviceId, ErrorClass, SyncItemId};
 use cpfs_path_model::Name;
@@ -60,6 +61,12 @@ CREATE TABLE cursors (item BLOB NOT NULL, name TEXT NOT NULL, value INTEGER NOT 
     PRIMARY KEY (item, name));
 CREATE TABLE intents (item BLOB NOT NULL, id INTEGER NOT NULL, kind TEXT NOT NULL,
     body BLOB NOT NULL, step INTEGER NOT NULL, PRIMARY KEY (item, id));
+",
+    "
+CREATE TABLE log (item BLOB NOT NULL, seq INTEGER NOT NULL, bytes BLOB NOT NULL,
+    PRIMARY KEY (item, seq));
+CREATE TABLE marks (item BLOB NOT NULL, name TEXT NOT NULL, value BLOB NOT NULL,
+    PRIMARY KEY (item, name));
 ",
 ];
 
@@ -636,6 +643,11 @@ pub struct MemberWrite<'a> {
     /// Proposals whose result arrived.
     pub done: &'a [ProposalId],
     pub cursors: &'a [(&'a str, u64)],
+    /// Small byte values kept with the cursors (a segment hash, the name of the last object
+    /// read).
+    pub marks: &'a [(&'a str, &'a [u8])],
+    /// The hub keeps `events` in its log until they are published and checkpointed.
+    pub log: bool,
 }
 
 /// A member's persisted layer (b) and send state.
@@ -643,9 +655,10 @@ pub struct MemberWrite<'a> {
 pub struct MemberState {
     pub synced: BTreeMap<EntryId, Synced>,
     pub file_ids: BTreeMap<EntryId, Vec<u8>>,
-    /// Outbox in send order, decoded from the frozen bytes.
-    pub outbox: Vec<Proposal>,
+    /// Outbox in send order with each proposal's position, decoded from the frozen bytes.
+    pub outbox: Vec<(u64, Proposal)>,
     pub cursors: BTreeMap<String, u64>,
+    pub marks: BTreeMap<String, Vec<u8>>,
 }
 
 /// A multi-step disk operation in flight (ADR-008 §3): the runtime finishes or undoes it at
@@ -682,6 +695,18 @@ impl Store {
             return Err(StoreError::Corrupt);
         }
         let it = item.as_bytes().as_slice();
+        if write.log {
+            for event in write.events {
+                tx.execute(
+                    "INSERT INTO log VALUES (?1, ?2, ?3)",
+                    params![
+                        it,
+                        int(event.seq().get())?,
+                        encode_segment(std::slice::from_ref(event))?
+                    ],
+                )?;
+            }
+        }
         for (entry, synced) in write.synced {
             match synced {
                 None => {
@@ -748,8 +773,40 @@ impl Store {
                 params![it, name, int(*value)?],
             )?;
         }
+        for (name, value) in write.marks {
+            tx.execute(
+                "INSERT OR REPLACE INTO marks VALUES (?1, ?2, ?3)",
+                params![it, name, value],
+            )?;
+        }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Logged events with `seq > after`, oldest first, at most `limit`.
+    pub fn log_after(
+        &self,
+        item: SyncItemId,
+        after: u64,
+        limit: usize,
+    ) -> Result<Vec<Event>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, bytes FROM log WHERE item = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![item.as_bytes().as_slice(), int(after)?, position(limit)?],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (n, bytes) = row?;
+            let mut one = decode_segment(&bytes)?;
+            match (one.pop(), one.is_empty()) {
+                (Some(event), true) if event.seq().get() == uint(n)? => events.push(event),
+                _ => return Err(StoreError::Corrupt),
+            }
+        }
+        Ok(events)
     }
 
     pub fn load_member(&self, item: SyncItemId) -> Result<MemberState, StoreError> {
@@ -807,9 +864,12 @@ impl Store {
         }
         let mut stmt = self
             .conn
-            .prepare("SELECT bytes FROM outbox WHERE item = ?1 ORDER BY pos")?;
-        for row in stmt.query_map(params![it], |r| r.get::<_, Vec<u8>>(0))? {
-            state.outbox.push(decode_proposal(&row?)?);
+            .prepare("SELECT pos, bytes FROM outbox WHERE item = ?1 ORDER BY pos")?;
+        for row in stmt.query_map(params![it], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })? {
+            let (pos, bytes) = row?;
+            state.outbox.push((uint(pos)?, decode_proposal(&bytes)?));
         }
         let mut stmt = self
             .conn
@@ -819,6 +879,15 @@ impl Store {
         })? {
             let (key, value) = row?;
             state.cursors.insert(key, uint(value)?);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, value FROM marks WHERE item = ?1")?;
+        for row in stmt.query_map(params![it], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })? {
+            let (key, value) = row?;
+            state.marks.insert(key, value);
         }
         Ok(state)
     }

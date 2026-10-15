@@ -1,8 +1,8 @@
 #![cfg(test)]
 use cpfs_core_types::{DeviceId, SyncItemId};
 use cpfs_index::{
-    BlobId, Canonical, Content, DB_FILE, EntryId, EntryKind, EntryState, Event, Mark, ProposalId,
-    RejectCode, Seq, Sha256, Status, Store, StoreError,
+    BlobId, Canonical, Content, DB_FILE, EntryId, EntryKind, EntryState, Event, Mark, MemberWrite,
+    ProposalId, RejectCode, Seq, Sha256, Status, Store, StoreError,
 };
 use cpfs_path_model::Name;
 use proptest::prelude::*;
@@ -129,7 +129,7 @@ fn sample() -> (Canonical, Vec<Vec<Event>>) {
 fn saved_state_reloads_identically_across_items_and_reopens() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     let (mut c, batches) = sample();
     store.save(item(1), &c, &batches[0]).unwrap();
     commit(&mut store, item(1), &mut c, &batches[1]);
@@ -154,6 +154,53 @@ fn saved_state_reloads_identically_across_items_and_reopens() {
     assert!(reopened.load(item(1)).unwrap() == c);
 }
 
+/// The hub's log keeps the events it has not published yet, in seq order, across a reopen.
+#[test]
+fn logged_events_read_back_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, batches) = sample();
+    let mut c = Canonical::new();
+    {
+        let mut store = Store::open(dir.path()).unwrap();
+        for (n, events) in batches.iter().enumerate() {
+            for event in events {
+                c.apply(event).unwrap();
+            }
+            store
+                .commit_member(
+                    item(1),
+                    &MemberWrite {
+                        events,
+                        state: Some(&c),
+                        // Only the first batch is logged.
+                        log: n == 0,
+                        ..MemberWrite::default()
+                    },
+                )
+                .unwrap();
+        }
+    }
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.log_after(item(1), 0, 100).unwrap(), batches[0]);
+    assert_eq!(
+        store.log_after(item(1), 1, 1).unwrap(),
+        batches[0][1..2].to_vec()
+    );
+    assert!(store.log_after(item(2), 0, 100).unwrap().is_empty());
+    assert!(store.load(item(1)).unwrap() == c);
+    // A row whose bytes name another seq is corrupt.
+    drop(store);
+    let raw = rusqlite::Connection::open(dir.path().join(DB_FILE)).unwrap();
+    raw.execute("UPDATE log SET seq = seq + 100 WHERE seq = 1", [])
+        .unwrap();
+    drop(raw);
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        store.log_after(item(1), 0, 100).err(),
+        Some(StoreError::Corrupt)
+    );
+}
+
 #[test]
 fn one_writer_per_database() {
     let dir = tempfile::tempdir().unwrap();
@@ -176,12 +223,12 @@ fn a_version_one_index_is_upgraded_after_a_backup() {
     let raw = rusqlite::Connection::open(dir.path().join(DB_FILE)).unwrap();
     raw.execute_batch(
         "DROP TABLE synced; DROP TABLE file_ids; DROP TABLE outbox; DROP TABLE cursors;
-         DROP TABLE intents; PRAGMA user_version = 1;",
+         DROP TABLE intents; DROP TABLE log; DROP TABLE marks; PRAGMA user_version = 1;",
     )
     .unwrap();
     drop(raw);
     let store = Store::open(dir.path()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     assert!(store.load(item(1)).unwrap() == c);
     assert!(dir.path().join(format!("{DB_FILE}.bak-1")).exists());
 }
