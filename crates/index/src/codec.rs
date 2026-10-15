@@ -2,13 +2,16 @@
 //! send (ADR-008 §2) and what travels, encrypted, to the hub. Big-endian, length-prefixed,
 //! bounded; decoding consumes every byte or fails, and never panics on any input.
 use crate::{
-    Batch, BatchId, BlobId, Content, EntryId, EntryKind, MAX_SEQ, ModelError, Op, Proposal,
-    ProposalId, Sha256,
+    Batch, BatchId, BlobId, Content, EntryId, EntryKind, EntryState, Event, MAX_SEQ, Mark,
+    ModelError, Op, Proposal, ProposalId, RejectCode, Seq, Sha256, Status,
 };
 use cpfs_core_types::DeviceId;
 use cpfs_path_model::Name;
 
 const MAGIC: &[u8; 4] = b"CPP1";
+const SEGMENT_MAGIC: &[u8; 4] = b"CPS1";
+/// Events in one log segment.
+pub const MAX_SEGMENT_EVENTS: usize = 4096;
 /// Proposals in one batch.
 pub const MAX_PROPOSALS: usize = 4096;
 /// Entries named in one create's `unseen` list.
@@ -278,4 +281,330 @@ pub fn decode_batch(bytes: &[u8]) -> Result<Batch, ModelError> {
         applied_seq,
         proposals,
     })
+}
+
+/// Every reject code, for decoding; wire numbers come from `reject_number`.
+const REJECT_CODES: [RejectCode; 17] = [
+    RejectCode::EntryUnknown,
+    RejectCode::EntryPurged,
+    RejectCode::EntryExists,
+    RejectCode::ConflictLost,
+    RejectCode::DeleteEditedConcurrently,
+    RejectCode::DeleteNotEmpty,
+    RejectCode::NameLost,
+    RejectCode::MoveDeleted,
+    RejectCode::MoveCycle,
+    RejectCode::MoveParent,
+    RejectCode::CreateParent,
+    RejectCode::CreateDuplicate,
+    RejectCode::CreateMergedDir,
+    RejectCode::PurgeNewerVersion,
+    RejectCode::ProposalStale,
+    RejectCode::BatchUnknownDevice,
+    RejectCode::BatchInvalid,
+];
+
+/// Exhaustive, so a new code cannot be added without a wire number.
+fn reject_number(code: RejectCode) -> u8 {
+    match code {
+        RejectCode::EntryUnknown => 1,
+        RejectCode::EntryPurged => 2,
+        RejectCode::EntryExists => 3,
+        RejectCode::ConflictLost => 4,
+        RejectCode::DeleteEditedConcurrently => 5,
+        RejectCode::DeleteNotEmpty => 6,
+        RejectCode::NameLost => 7,
+        RejectCode::MoveDeleted => 8,
+        RejectCode::MoveCycle => 9,
+        RejectCode::MoveParent => 10,
+        RejectCode::CreateParent => 11,
+        RejectCode::CreateDuplicate => 12,
+        RejectCode::CreateMergedDir => 13,
+        RejectCode::PurgeNewerVersion => 14,
+        RejectCode::ProposalStale => 15,
+        RejectCode::BatchUnknownDevice => 16,
+        RejectCode::BatchInvalid => 17,
+    }
+}
+
+impl Writer {
+    fn mark(&mut self, m: &Mark) {
+        self.u64(m.seq.get());
+        self.bytes(m.by.as_bytes());
+    }
+    fn state(&mut self, s: &EntryState) -> Result<(), ModelError> {
+        self.parent(s.parent);
+        self.name(&s.name)?;
+        self.u8(match s.kind {
+            EntryKind::File => 1,
+            EntryKind::Dir => 2,
+        });
+        self.u8(match s.status {
+            Status::Live => 1,
+            Status::Deleted => 2,
+            Status::Purged => 3,
+        });
+        match &s.content {
+            None => self.u8(0),
+            Some(c) => {
+                self.u8(1);
+                self.content(c);
+            }
+        }
+        self.mark(&s.ver_content);
+        self.mark(&s.ver_name);
+        self.mark(&s.ver_exist);
+        Ok(())
+    }
+}
+
+impl Reader<'_> {
+    fn mark(&mut self) -> Result<Mark, ModelError> {
+        Ok(Mark {
+            seq: Seq::new(self.u64()?)?,
+            by: DeviceId::from_bytes(self.array()?),
+        })
+    }
+    fn state(&mut self) -> Result<EntryState, ModelError> {
+        let parent = self.parent()?;
+        let name = self.name()?;
+        let kind = match self.u8()? {
+            1 => EntryKind::File,
+            2 => EntryKind::Dir,
+            _ => return Err(ModelError::Invariant),
+        };
+        let status = match self.u8()? {
+            1 => Status::Live,
+            2 => Status::Deleted,
+            3 => Status::Purged,
+            _ => return Err(ModelError::Invariant),
+        };
+        let content = match self.u8()? {
+            0 => None,
+            1 => Some(self.content()?),
+            _ => return Err(ModelError::Invariant),
+        };
+        if kind == EntryKind::Dir && content.is_some() {
+            return Err(ModelError::Invariant);
+        }
+        Ok(EntryState {
+            parent,
+            name,
+            kind,
+            status,
+            content,
+            ver_content: self.mark()?,
+            ver_name: self.mark()?,
+            ver_exist: self.mark()?,
+        })
+    }
+    fn reject(&mut self) -> Result<RejectCode, ModelError> {
+        let n = self.u8()?;
+        REJECT_CODES
+            .iter()
+            .copied()
+            .find(|c| reject_number(*c) == n)
+            .ok_or(ModelError::Invariant)
+    }
+    fn opt_entry(&mut self) -> Result<Option<EntryId>, ModelError> {
+        self.parent()
+    }
+}
+
+fn write_event(w: &mut Writer, e: &Event) -> Result<(), ModelError> {
+    match e {
+        Event::Accept {
+            proposal,
+            entry,
+            by,
+            state,
+            renamed_for_collision,
+            requested_name,
+            ..
+        } => {
+            w.u8(1);
+            w.bytes(proposal.as_bytes());
+            w.bytes(entry.as_bytes());
+            w.bytes(by.as_bytes());
+            w.state(state)?;
+            w.u8(u8::from(*renamed_for_collision));
+            match requested_name {
+                None => w.u8(0),
+                Some(n) => {
+                    w.u8(1);
+                    w.name(n)?;
+                }
+            }
+        }
+        Event::Reject {
+            proposal,
+            entry,
+            code,
+            existing,
+            ..
+        } => {
+            w.u8(2);
+            w.bytes(proposal.as_bytes());
+            w.bytes(entry.as_bytes());
+            w.u8(reject_number(*code));
+            w.parent(*existing);
+        }
+        Event::BatchReject {
+            batch,
+            device,
+            code,
+            ..
+        } => {
+            w.u8(3);
+            w.bytes(batch.as_bytes());
+            w.bytes(device.as_bytes());
+            w.u8(reject_number(*code));
+        }
+        Event::ConflictCopy {
+            entry,
+            from_entry,
+            loser,
+            state,
+            ..
+        } => {
+            w.u8(4);
+            w.bytes(entry.as_bytes());
+            w.bytes(from_entry.as_bytes());
+            w.bytes(loser.as_bytes());
+            w.state(state)?;
+        }
+        Event::RenameForCollision { entry, state, .. } => {
+            w.u8(5);
+            w.bytes(entry.as_bytes());
+            w.state(state)?;
+        }
+        Event::Undelete { entry, state, .. } => {
+            w.u8(6);
+            w.bytes(entry.as_bytes());
+            w.state(state)?;
+        }
+        Event::Purge { entry, state, .. } => {
+            w.u8(7);
+            w.bytes(entry.as_bytes());
+            w.state(state)?;
+        }
+        Event::Verdict {
+            proposal, of_seq, ..
+        } => {
+            w.u8(8);
+            w.bytes(proposal.as_bytes());
+            w.u64(of_seq.get());
+        }
+    }
+    Ok(())
+}
+
+fn read_event(r: &mut Reader<'_>, seq: Seq) -> Result<Event, ModelError> {
+    Ok(match r.u8()? {
+        1 => {
+            let proposal = ProposalId::from_bytes(r.array()?);
+            let entry = EntryId::from_bytes(r.array()?);
+            let by = DeviceId::from_bytes(r.array()?);
+            let state = r.state()?;
+            let renamed_for_collision = match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(ModelError::Invariant),
+            };
+            let requested_name = match r.u8()? {
+                0 => None,
+                1 => Some(r.name()?),
+                _ => return Err(ModelError::Invariant),
+            };
+            Event::Accept {
+                seq,
+                proposal,
+                entry,
+                by,
+                state,
+                renamed_for_collision,
+                requested_name,
+            }
+        }
+        2 => Event::Reject {
+            seq,
+            proposal: ProposalId::from_bytes(r.array()?),
+            entry: EntryId::from_bytes(r.array()?),
+            code: r.reject()?,
+            existing: r.opt_entry()?,
+        },
+        3 => Event::BatchReject {
+            seq,
+            batch: BatchId::from_bytes(r.array()?),
+            device: DeviceId::from_bytes(r.array()?),
+            code: r.reject()?,
+        },
+        4 => Event::ConflictCopy {
+            seq,
+            entry: EntryId::from_bytes(r.array()?),
+            from_entry: EntryId::from_bytes(r.array()?),
+            loser: DeviceId::from_bytes(r.array()?),
+            state: r.state()?,
+        },
+        5 => Event::RenameForCollision {
+            seq,
+            entry: EntryId::from_bytes(r.array()?),
+            state: r.state()?,
+        },
+        6 => Event::Undelete {
+            seq,
+            entry: EntryId::from_bytes(r.array()?),
+            state: r.state()?,
+        },
+        7 => Event::Purge {
+            seq,
+            entry: EntryId::from_bytes(r.array()?),
+            state: r.state()?,
+        },
+        8 => Event::Verdict {
+            seq,
+            proposal: ProposalId::from_bytes(r.array()?),
+            of_seq: Seq::new(r.u64()?)?,
+        },
+        _ => return Err(ModelError::Invariant),
+    })
+}
+
+/// A log segment: consecutive events starting at `first`. Each event's `seq` is implied by its
+/// position, so a segment can never skip or repeat one.
+pub fn encode_segment(events: &[Event]) -> Result<Vec<u8>, ModelError> {
+    let first = events.first().ok_or(ModelError::Invariant)?.seq();
+    if events.len() > MAX_SEGMENT_EVENTS {
+        return Err(ModelError::Invariant);
+    }
+    let mut w = Writer(Vec::new());
+    w.bytes(SEGMENT_MAGIC);
+    w.u64(first.get());
+    w.u16(u16::try_from(events.len()).map_err(|_| ModelError::Invariant)?);
+    for (expected, e) in (first.get()..).zip(events) {
+        if e.seq().get() != expected {
+            return Err(ModelError::Sequence);
+        }
+        write_event(&mut w, e)?;
+    }
+    Ok(w.0)
+}
+
+pub fn decode_segment(bytes: &[u8]) -> Result<Vec<Event>, ModelError> {
+    let mut r = Reader { bytes, at: 0 };
+    if r.take(4)? != SEGMENT_MAGIC {
+        return Err(ModelError::Invariant);
+    }
+    let first = r.u64()?;
+    let count = usize::from(r.u16()?);
+    if count == 0 || count > MAX_SEGMENT_EVENTS {
+        return Err(ModelError::Invariant);
+    }
+    let mut events = Vec::with_capacity(count);
+    for i in 0..count {
+        let seq = Seq::new(first.checked_add(i as u64).ok_or(ModelError::Sequence)?)?;
+        events.push(read_event(&mut r, seq)?);
+    }
+    r.done()?;
+    Ok(events)
 }

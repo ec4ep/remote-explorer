@@ -10,7 +10,8 @@ mod store;
 
 pub use canonical::{Canonical, CanonicalParts};
 pub use codec::{
-    MAX_PROPOSALS, MAX_UNSEEN, decode_batch, decode_proposal, encode_batch, encode_proposal,
+    MAX_PROPOSALS, MAX_SEGMENT_EVENTS, MAX_UNSEEN, decode_batch, decode_proposal, decode_segment,
+    encode_batch, encode_proposal, encode_segment,
 };
 pub use local::Synced;
 pub use model::{
