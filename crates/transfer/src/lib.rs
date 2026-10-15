@@ -14,7 +14,7 @@ pub use blob::{
 };
 pub use error::TransferError;
 pub use layout::{
-    SegmentPlace, batch_name, batch_prefix, blob_name, parse_batch_name, parse_segment_name,
-    segment_name, segment_prefix,
+    SegmentPlace, batch_name, batch_prefix, blob_name, keywrap_name, parse_batch_name,
+    parse_segment_name, segment_name, segment_prefix,
 };
 pub use seal::{Context, Keyring, Segment, open_batch, open_segment, seal_batch, seal_segment};

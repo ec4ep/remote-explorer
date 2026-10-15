@@ -1,6 +1,7 @@
 use crate::DiskError;
 use cpfs_channel::ChannelError;
 use cpfs_core_types::{Classify, ErrorClass};
+use cpfs_identity_crypto::CryptoError;
 use cpfs_index::{ModelError, StoreError};
 use cpfs_sync_engine::EngineError;
 use cpfs_transfer::TransferError;
@@ -33,6 +34,12 @@ impl From<TransferError> for RuntimeError {
 impl From<ChannelError> for RuntimeError {
     fn from(e: ChannelError) -> Self {
         Self::Transfer(TransferError::Channel(e))
+    }
+}
+
+impl From<CryptoError> for RuntimeError {
+    fn from(e: CryptoError) -> Self {
+        Self::Transfer(TransferError::Crypto(e))
     }
 }
 

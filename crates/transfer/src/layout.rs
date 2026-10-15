@@ -3,7 +3,8 @@
 //! - `dev/<device>/i/<item>/b/<pos>-<batch>`: a member's batches, `pos` counting up per item;
 //! - `dev/<device>/i/<item>/blob/<blob>`: blobs, under the device whose proposal brought them
 //!   (`ver_content.by` of the state that names the blob);
-//! - `hub/i/<item>/s/<term>-<from>-<to>`: log segments of the hub.
+//! - `hub/i/<item>/s/<term>-<from>-<to>`: log segments of the hub;
+//! - `hub/i/<item>/kw/<epoch>/<recipient>`: the item key of an epoch, wrapped to one member.
 use cpfs_channel::{
     ChannelError,
     proto::{ObjectName, Prefix, hex, hex_array},
@@ -83,4 +84,13 @@ pub fn parse_segment_name(name: &ObjectName, item: SyncItemId) -> Option<Segment
         to: number(parts.next()?)?,
     };
     (parts.next().is_none() && place.from <= place.to).then_some(place)
+}
+
+/// The item key of `epoch` wrapped to `recipient`, written by the hub.
+pub fn keywrap_name(
+    item: SyncItemId,
+    epoch: u64,
+    recipient: DeviceId,
+) -> Result<ObjectName, ChannelError> {
+    ObjectName::parse(&format!("hub/i/{item}/kw/{epoch:016x}/{recipient}"))
 }

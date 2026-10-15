@@ -5,8 +5,8 @@ use cpfs_channel::proto::ObjectName;
 use cpfs_core_types::{DeviceId, SyncItemId};
 use cpfs_index::{BatchId, BlobId};
 use cpfs_transfer::{
-    SegmentPlace, batch_name, batch_prefix, blob_name, parse_batch_name, parse_segment_name,
-    segment_name, segment_prefix,
+    SegmentPlace, batch_name, batch_prefix, blob_name, keywrap_name, parse_batch_name,
+    parse_segment_name, segment_name, segment_prefix,
 };
 use proptest::prelude::*;
 
@@ -46,9 +46,12 @@ proptest! {
     }
 
     #[test]
-    fn blob_names_are_valid(d in any::<[u8; 32]>(), i in any::<[u8; 16]>(), b in any::<[u8; 32]>()) {
-        let name = blob_name(DeviceId::from_bytes(d), SyncItemId::from_bytes(i), BlobId::from_bytes(b)).unwrap();
+    fn blob_and_keywrap_names_are_valid(d in any::<[u8; 32]>(), i in any::<[u8; 16]>(), b in any::<[u8; 32]>(), epoch in any::<u64>()) {
+        let (device, item) = (DeviceId::from_bytes(d), SyncItemId::from_bytes(i));
+        let name = blob_name(device, item, BlobId::from_bytes(b)).unwrap();
         prop_assert!(name.as_str().len() <= 255);
+        let wrap = keywrap_name(item, epoch, device).unwrap();
+        prop_assert!(wrap.as_str().starts_with("hub/"));
     }
 }
 

@@ -4,6 +4,7 @@
 //! crash at any point resumes without losing or repeating an effect.
 #![forbid(unsafe_code)]
 
+mod bootstrap;
 mod disk;
 mod error;
 mod fleet;
@@ -11,6 +12,7 @@ mod hub;
 mod link;
 mod member;
 
+pub use bootstrap::{fetch_item_key, follow_trust, publish_item_key, publish_trust_list};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use disk::LinuxDisk;
 pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_FILE, Node, Scan, sha256};
