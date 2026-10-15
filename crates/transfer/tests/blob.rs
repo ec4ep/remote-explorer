@@ -2,18 +2,22 @@
 //! Blobs: encrypted once, sent in resumable chunks through lost responses and restarts, fetched
 //! by ranges into a partial file, and decrypted only when they are exactly the signed content.
 use cpfs_channel::{
-    ChannelError, Created,
-    memory::{Fault, MemoryDepot, Op},
-    proto::{Digest, ObjectName},
+    ChangePage, Channel, ChannelError, Created, Fetched, Opened, SessionId,
+    memory::{Fault, MemoryChannel, MemoryDepot, Op},
+    proto::{ByteRange, Digest, Entry, ObjectName, Prefix},
 };
 use cpfs_core_types::{DeviceId, FakeClock, MonoTime, SyncItemId, WallTime};
-use cpfs_identity_crypto::{EpochKey, PublicIdentity, Scope};
+use cpfs_identity_crypto::{EpochKey, MAX_PLAINTEXT, PublicIdentity, Scope};
 use cpfs_index::{BlobId, Content, Sha256};
 use cpfs_transfer::{
     Context, Keyring, Progress, TransferError, Upload, blob_name, ciphertext_size, digest_of,
     fetch_blob, open_blob, seal_blob, send_blob,
 };
-use std::{io::Cursor, time::Duration};
+use std::{
+    io::Cursor,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 const ITEM: SyncItemId = SyncItemId::from_bytes([7; 16]);
 const ROOT: DeviceId = DeviceId::from_bytes([1; 32]);
@@ -309,5 +313,127 @@ async fn downloads_continue_a_partial_file_and_check_the_whole() {
     assert_eq!(
         fetch_blob(&channel, &clock, &name, &mut fresh, size, &mut sizer).await,
         Ok(digest)
+    );
+}
+
+/// A depot that answers every other chunk with a fixed offset (the others honestly), and offset
+/// queries with a fixed offset when one is set. More than 100 chunks means the upload would never
+/// stop.
+struct Rewind {
+    inner: MemoryChannel,
+    chunk: u64,
+    offset: Option<u64>,
+    calls: AtomicU64,
+}
+
+impl Channel for Rewind {
+    async fn create(&self, name: &ObjectName, bytes: &[u8]) -> Result<Created, ChannelError> {
+        self.inner.create(name, bytes).await
+    }
+    async fn open_upload(
+        &self,
+        name: &ObjectName,
+        size: u64,
+        digest: Digest,
+    ) -> Result<Opened, ChannelError> {
+        self.inner.open_upload(name, size, digest).await
+    }
+    async fn put_chunk(
+        &self,
+        session: SessionId,
+        offset: u64,
+        chunk: &[u8],
+    ) -> Result<u64, ChannelError> {
+        let honest = self.inner.put_chunk(session, offset, chunk).await?;
+        let n = self.calls.fetch_add(1, Ordering::Relaxed);
+        assert!(n < 100, "the upload does not stop");
+        Ok(if n.is_multiple_of(2) {
+            honest
+        } else {
+            self.chunk
+        })
+    }
+    async fn upload_offset(&self, session: SessionId) -> Result<u64, ChannelError> {
+        match self.offset {
+            Some(offset) => Ok(offset),
+            None => self.inner.upload_offset(session).await,
+        }
+    }
+    async fn commit_upload(&self, session: SessionId) -> Result<Created, ChannelError> {
+        self.inner.commit_upload(session).await
+    }
+    async fn get(
+        &self,
+        name: &ObjectName,
+        range: Option<ByteRange>,
+    ) -> Result<Fetched, ChannelError> {
+        self.inner.get(name, range).await
+    }
+    async fn list(
+        &self,
+        prefix: &Prefix,
+        after: Option<&ObjectName>,
+    ) -> Result<Vec<Entry>, ChannelError> {
+        self.inner.list(prefix, after).await
+    }
+    async fn changes(&self, after: u64, limit: usize) -> Result<ChangePage, ChannelError> {
+        self.inner.changes(after, limit).await
+    }
+    async fn delete(&self, name: &ObjectName, digest: Digest) -> Result<(), ChannelError> {
+        self.inner.delete(name, digest).await
+    }
+}
+
+/// A depot that rewinds or runs ahead cannot keep an upload sending (transfer review, M1), and
+/// no download larger than the largest blob starts.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lying_depot_cannot_keep_a_transfer_going() {
+    let depot = MemoryDepot::new(ROOT);
+    let clock = clock();
+    let (cipher, _) = sealed(&plaintext(3 * 1024 * 1024));
+    let digest = digest_of(&mut &cipher[..]).unwrap();
+    let size = cipher.len() as u64;
+    let name = blob_name(DEVICE, ITEM, BLOB).unwrap();
+    // Back to the start after progress, stuck, past the end, an offset query past the end.
+    let first = 1024 * 1024;
+    for (chunk, offset) in [
+        (0, None),
+        (first, None),
+        (size + 1, None),
+        (0, Some(size + 1)),
+    ] {
+        let channel = Rewind {
+            inner: depot.handle(DEVICE),
+            chunk,
+            offset,
+            calls: AtomicU64::new(0),
+        };
+        let mut source = Cursor::new(cipher.clone());
+        let mut progress = Progress::default();
+        assert_eq!(
+            send_blob(
+                &channel,
+                &clock,
+                make_upload(&name, &mut source, size, digest),
+                &mut progress
+            )
+            .await,
+            Err(TransferError::Mismatch),
+            "{chunk} {offset:?}"
+        );
+    }
+    let channel = depot.handle(DEVICE);
+    let huge = ciphertext_size(MAX_PLAINTEXT) + 1;
+    assert_eq!(
+        fetch_blob(
+            &channel,
+            &clock,
+            &name,
+            &mut Cursor::new(vec![]),
+            huge,
+            &mut Default::default()
+        )
+        .await,
+        Err(TransferError::Mismatch)
     );
 }

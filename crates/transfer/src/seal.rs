@@ -106,6 +106,8 @@ pub fn seal_batch(
 }
 
 /// A batch found under `dev/<device>/…/b/<pos>-<id>`: sealed by that device, an active member.
+/// `pos` is not signed: the depot can reorder a device's batches, as it could delay them; the hub
+/// does not rely on it beyond listing order (batches are independent, PROTOCOL §6).
 pub fn open_batch(
     bytes: &[u8],
     keyring: &impl Keyring,
@@ -161,7 +163,8 @@ pub fn seal_segment(
 }
 
 /// A segment found at `place`: sealed by the hub of its term, holding exactly the events the name
-/// promises. Returns it with its hash.
+/// promises. Returns it with its hash. The caller checks `prev` against the hash of the segment
+/// it applied before (a dropped or forked segment, PROTOCOL §6); this function cannot.
 pub fn open_segment(
     bytes: &[u8],
     keyring: &impl Keyring,

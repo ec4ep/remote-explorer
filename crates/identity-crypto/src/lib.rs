@@ -19,7 +19,8 @@ pub use pairing::{
 };
 mod wrap;
 pub use stream::{
-    BLOB_CLAIM_LEN, BlobDigest, CHUNK_SIZE, claimed_blob_domain, decrypt_blob, encrypt_blob,
+    BLOB_CLAIM_LEN, BlobDigest, CHUNK_SIZE, MAX_PLAINTEXT, claimed_blob_domain, decrypt_blob,
+    encrypt_blob,
 };
 pub use wrap::{unwrap_key, wrap_key};
 mod wire;

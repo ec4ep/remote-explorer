@@ -12,8 +12,8 @@ use cpfs_channel::{
 };
 use cpfs_core_types::{Clock, DeviceId, MonoTime, SyncItemId};
 use cpfs_identity_crypto::{
-    BLOB_CLAIM_LEN, BlobDigest, CHUNK_SIZE, Domain, EpochKey, Scope, claimed_blob_domain,
-    decrypt_blob, encrypt_blob,
+    BLOB_CLAIM_LEN, BlobDigest, CHUNK_SIZE, Domain, EpochKey, MAX_PLAINTEXT, Scope,
+    claimed_blob_domain, decrypt_blob, encrypt_blob,
 };
 use cpfs_index::{BlobId, Content};
 use std::{
@@ -167,6 +167,9 @@ async fn send<C: Channel, R: Read + Seek>(
         },
     };
     let mut offset = channel.upload_offset(session).await?;
+    if offset > size {
+        return Err(TransferError::Mismatch);
+    }
     let mut buffer = Vec::new();
     while offset < size {
         let len = progress.sizer.size().min(size - offset);
@@ -179,8 +182,9 @@ async fn send<C: Channel, R: Read + Seek>(
         let next = channel.put_chunk(session, offset, &buffer).await?;
         if next == offset + len {
             progress.sizer.observe(len, elapsed(clock, start));
-        } else if next == offset || next > size {
-            // No progress, or past the end: the depot and this file disagree.
+        } else if next <= offset || next > size {
+            // No progress, a rewind or past the end: the depot and this file disagree. Every
+            // step moves forward, so a depot cannot keep this loop sending (transfer review, M1).
             return Err(TransferError::Mismatch);
         }
         offset = next;
@@ -192,7 +196,9 @@ async fn send<C: Channel, R: Read + Seek>(
 
 /// Downloads `name` into `dest`, continuing after the bytes it already holds. `size` is the
 /// ciphertext size the signed content implies (`ciphertext_size`): a depot cannot make this
-/// fetch more. Returns the digest of the whole file once it matches the depot's.
+/// fetch more, and no size above the largest blob is fetched at all. Returns the digest of the
+/// whole file once it matches the depot's. On `Mismatch` the bytes in `dest` cannot be trusted:
+/// the caller discards the partial file before the next attempt, or it would fail again.
 pub async fn fetch_blob<C: Channel, F: Read + Write + Seek>(
     channel: &C,
     clock: &dyn Clock,
@@ -203,7 +209,7 @@ pub async fn fetch_blob<C: Channel, F: Read + Write + Seek>(
 ) -> Result<Digest, TransferError> {
     let local = |_: std::io::Error| TransferError::LocalIo;
     let mut at = dest.seek(SeekFrom::End(0)).map_err(local)?;
-    if size == 0 || at > size {
+    if size == 0 || size > ciphertext_size(MAX_PLAINTEXT) || at > size {
         return Err(TransferError::Mismatch);
     }
     let mut whole: Option<Digest> = None;

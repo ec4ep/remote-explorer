@@ -11,7 +11,8 @@ use std::io::{Read, Write};
 use zeroize::Zeroizing;
 pub const CHUNK_SIZE: usize = 65536;
 const HEADER: usize = 153;
-const MAX_PLAINTEXT: u64 = 16 * 1024 * 1024 * 1024 * 1024;
+/// Largest blob plaintext; keeps the STREAM counter far from its limit.
+pub const MAX_PLAINTEXT: u64 = 16 * 1024 * 1024 * 1024 * 1024;
 #[derive(Clone, Eq, PartialEq)]
 pub struct BlobDigest {
     pub hash: [u8; 32],
