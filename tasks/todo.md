@@ -36,11 +36,24 @@
 - [x] G1–G2 — `platform-adapters::guarded_fs` (Linux/Android, rustix `*at`): root allowlist + realpath + marker + kiểm danh tính trước mỗi ghi; đi path theo fd không theo symlink, chặn mount (st_dev + mount ID) và root lồng; ghi hai bước `stage`/`commit_*`, chỉ xóa inode của chính mình. Review đối kháng `security-auditor`: 1 High (rollback xóa bản lưu mới của người dùng) + 5 Medium + 4 Low — đã sửa hết trừ 4 đánh đổi ghi ở SPEC; 14 test gồm tái hiện từng phát hiện và bind mount qua `unshare`; đối chứng 5/5 + 4/4; lint siết `rustix::fs::{unlinkat, renameat, renameat_with}`.
 - [x] G3a — Thùng rác freedesktop (home + `$topdir`, tên dài, trùng tên, untrash). Review đối kháng: 0 xóa/ghi đè; 1 Medium (thư mục chứa mount/root khác vào thùng rác → "Empty Trash" xóa file system lạ) + 6 Low đã sửa (không trả lỗi sau khi đã dời, errno không tự hết, siết quyền 0700, kiểm lại thùng rác, tên từ bản ghi, tên `..`), `$topdir` theo `statx`, `.Trash` kiểm trên fd + lùi về `.Trash-$uid`, birth time chống tái dùng inode. 10 test + 3 unit, probe namespace cho `$topdir` và mount trong thư mục; đối chứng 5/5; `task` qua.
 - [ ] G3b — Thùng rác app (Android, dự phòng Windows) + journal ý định (ADR-008 §3) dùng `stage`/`reattach`.
+- [x] F1 — `tools/fs-oracle` + gói thử Windows (D41): review `code-reviewer` 1 Critical (ghi ra ngoài `--dir` trên Windows qua `Path::join("x:y.txt")`) + 7 Required đã sửa; 8 test gồm đối chứng chấm điểm; tmpfs casefold 179 854 tên 0 vi phạm, casefold vẫn bỏ default-ignorable, đổi tên chỉ khác hoa/thường bằng `rename(2)` không có tác dụng. Gói chờ chủ dự án chạy.
+- [x] R1/R1b — Phía thành viên thuần (`reconcile`, `on_accept`, `on_reject`, `unseen`, luật 10 phút), `index::Synced`; đối chứng 4/4 + 4/4.
+- [x] R2 — `sim-harness` Ubuntu ↔ Windows: 8 kịch bản + property ngẫu nhiên 4×100 000 ca; tìm và sửa 4 lỗi engine (alias, đồng thời của chính máy, gộp trong batch, `unseen`) và 3 lỗi phía thành viên; đối chứng 9/9.
+- [ ] R3 — sim-harness mở rộng: Drive giả (trễ, giao trùng, gộp), crash giữa bước, offline/mất index; I3/I7/I8 trên chuỗi ngẫu nhiên.
 - [ ] S2 — Phía thành viên trong index: lớp (b) `local_files`, outbox (byte đóng băng, ID sinh sẵn, `UploadState`), `drive_state` (page token cùng transaction), journal ý định.
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
 ## Ghi chú phiên
+
+### Session note — 2026-10-15 (tiếp, Claude Code) — fs-oracle, phía thành viên, sim-harness
+
+- **Xong:** F1 fs-oracle + gói Windows (D41, `faf7910`); R1 `2fe7103`, R1b `eed2011`; sửa engine do sim tìm ra `40541d6`; R2 sim-harness `9420755`. Đã push GitHub (`9420755`).
+- **Verify:** `tools/check.sh checkpoint` qua (gồm C13 property 10000, C14 Windows, C15 49/49; C14 Android SKIP); `task` 35–60 s; coverage dòng thay đổi 94%; property sim 4×100 000 ca; đối chứng: member 8/8, sim+engine 9/9, oracle 2 control thành test.
+- **File chính:** `tools/fs-oracle/**`, `tools/windows-bundle/**`, `tools/build-windows-bundle.sh`, `tools/platform-env.sh` (shim libgcc_eh), `tools/check.sh` (bước fs-oracle), `crates/path-model/tests/fixtures/{names.txt,fs-equivalence/}`, `crates/index/src/local.rs`, `crates/sync-engine/src/{member.rs,arbitrate.rs}`, `crates/sim-harness/**`, SPEC-path-model, SPEC-sync-engine (SE4, SE5), ADR-003 §5.2, DECISIONS D41.
+- **Tiếp theo:** R3 (Drive giả + crash + offline trong sim, I3/I7/I8 ngẫu nhiên), rồi S2 lưu lớp (b)/outbox/journal vào SQLite, G3b journal ý định (gồm dời tạm `.cpfs-tmp-*` mà sim cần), rồi lát Windows của platform-adapters và scanner/transfer/runtime cho demo Ubuntu ↔ Windows (D36).
+- **Rủi ro mở:** kết quả NTFS chưa có (chờ gói thử); Android chưa mô hình hóa trong sim; oracle chưa đo rename không ghi đè trên Windows (`MoveFileExW`).
+- **Chờ chủ dự án:** chạy gói Windows; chọn chỗ chứa Drive (tài khoản hết bộ nhớ); OAuth client (D32).
 
 ### Session note — 2026-10-15 (tiếp) — Sprint 2 đóng, Sprint 3 mở bằng lõi phân xử (D28, D29)
 
