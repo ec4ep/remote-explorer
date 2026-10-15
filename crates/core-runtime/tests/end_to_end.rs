@@ -585,3 +585,59 @@ async fn an_editor_saving_old_text_soon_after_a_replace_conflicts() {
     assert_eq!(w.tree(0).len(), before, "{:?}", w.tree(0));
     assert_eq!(w.tree(1).get("a.txt"), Some(&Some("v4".to_owned())));
 }
+
+/// Bytes of a file, for files too large to compare as text.
+fn sha_file(path: &Path) -> Vec<u8> {
+    let out = Command::new("sha256sum").arg(path).output().unwrap();
+    assert!(out.status.success());
+    out.stdout[..64].to_vec()
+}
+
+fn leftovers(root: &Path) -> Vec<String> {
+    fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with(".cpfs-tmp-"))
+        .collect()
+}
+
+/// Files above the in-memory limit (lowered to 1 MiB here) go through working files both ways
+/// (upload, fetch, replace) and arrive byte for byte; no working file is left behind.
+#[tokio::test(flavor = "current_thread")]
+async fn large_files_stream_both_ways() {
+    let mut w = world();
+    let devices = std::mem::take(&mut w.devices);
+    w.devices = devices
+        .into_iter()
+        .map(|d| Device {
+            member: d.member.with_inline_limit(1 << 20),
+            ..d
+        })
+        .collect();
+    let big = w.devices[0].root.join("big.bin");
+    sh(&[
+        "sh",
+        "-c",
+        &format!("head -c 3000000 /dev/urandom > '{}'", big.display()),
+    ]);
+    w.settle().await;
+    let other = w.devices[1].root.join("big.bin");
+    assert_eq!(sha_file(&other), sha_file(&big));
+    // Rewritten on the other side (an editor saves a new file over it): the first side takes it
+    // through a working file and trashes its old version.
+    let fresh = w.devices[1].root.join("big.new");
+    sh(&[
+        "sh",
+        "-c",
+        &format!("head -c 2500000 /dev/urandom > '{}'", fresh.display()),
+    ]);
+    sh(&["mv", "-f", fresh.to_str().unwrap(), other.to_str().unwrap()]);
+    w.settle().await;
+    assert_eq!(sha_file(&big), sha_file(&other));
+    assert_eq!(fs::metadata(&big).unwrap().len(), 2_500_000);
+    assert_eq!(trashed(&w.devices[0].trash), ["big.bin"]);
+    for d in &w.devices {
+        assert!(leftovers(&d.root).is_empty(), "{:?}", leftovers(&d.root));
+        assert!(d.member.findings.is_empty(), "{:?}", d.member.findings);
+    }
+}

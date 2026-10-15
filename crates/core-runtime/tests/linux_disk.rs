@@ -108,11 +108,12 @@ fn sync_creates_renames_and_never_replaces() {
     let dir = s.disk.create_dir(None, &name("Docs")).unwrap();
     let file = s
         .disk
-        .create_file(Some(dir), &name("a.txt"), b"one")
+        .create_file(Some(dir), &name("a.txt"), &mut &b"one"[..])
         .unwrap();
     assert_eq!(s.disk.read(file).unwrap(), b"one");
     assert_eq!(
-        s.disk.create_file(Some(dir), &name("a.txt"), b"two"),
+        s.disk
+            .create_file(Some(dir), &name("a.txt"), &mut &b"two"[..]),
         Err(DiskError::Exists)
     );
     // A directory moved aside keeps its children reachable.
@@ -140,7 +141,7 @@ fn a_replace_trashes_only_the_version_sync_expected() {
     let a = s.find(None, "a.txt").unwrap();
     let new = s
         .disk
-        .replace(a, sha256(b"one"), b"two", now())
+        .replace(a, sha256(b"one"), &mut &b"two"[..], now())
         .unwrap()
         .unwrap();
     assert_ne!(new, a);
@@ -153,7 +154,8 @@ fn a_replace_trashes_only_the_version_sync_expected() {
     );
     // The user saved something else meanwhile: it stays, sync's content does not go in.
     assert_eq!(
-        s.disk.replace(new, sha256(b"one"), b"three", now()),
+        s.disk
+            .replace(new, sha256(b"one"), &mut &b"three"[..], now()),
         Ok(None)
     );
     assert_eq!(fs::read_to_string(s.root.join("a.txt")).unwrap(), "two");
@@ -162,7 +164,8 @@ fn a_replace_trashes_only_the_version_sync_expected() {
     mv(&s.root.join("a.txt"), &s.root.join("old.txt"));
     put(&s.root.join("a.txt"), "user");
     assert_eq!(
-        s.disk.replace(new, sha256(b"two"), b"four", now()),
+        s.disk
+            .replace(new, sha256(b"two"), &mut &b"four"[..], now()),
         Ok(None)
     );
     assert_eq!(fs::read_to_string(s.root.join("a.txt")).unwrap(), "user");
@@ -208,13 +211,13 @@ fn without_a_trash_old_versions_are_kept_beside() {
     mv(&s.trash, &s.trash.with_file_name("Trash-gone"));
     assert!(
         s.disk
-            .replace(a, sha256(b"one"), b"two", now())
+            .replace(a, sha256(b"one"), &mut &b"two"[..], now())
             .unwrap()
             .is_some()
     );
     assert!(
         s.disk
-            .replace(b, sha256(b"bee"), b"bee2", now())
+            .replace(b, sha256(b"bee"), &mut &b"bee2"[..], now())
             .unwrap()
             .is_some()
     );
@@ -264,7 +267,10 @@ fn vanished_and_oversized_entries_are_reported() {
         &s.root.join("a.txt"),
         &s.trash.with_file_name("elsewhere.txt"),
     );
-    assert_eq!(s.disk.replace(a, sha256(b"one"), b"two", now()), Ok(None));
+    assert_eq!(
+        s.disk.replace(a, sha256(b"one"), &mut &b"two"[..], now()),
+        Ok(None)
+    );
     assert!(!s.root.join("a.txt").exists());
     assert!(matches!(s.disk.read(a), Err(DiskError::Fs(..))));
     let gone = FileId { dev: 0, ino: 0 };

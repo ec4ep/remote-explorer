@@ -8,6 +8,7 @@ use cpfs_path_model::Name;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    io::{Read, Seek, Write},
 };
 
 /// Prefix of names the engine gives entries it moves aside for a moment to free a place
@@ -15,8 +16,9 @@ use std::{
 /// the entry by identity and keeps its real place meanwhile.
 pub const ASIDE_PREFIX: &str = "~cpfs-aside-";
 
-/// Largest file sync reads into memory for now (SPEC-core-runtime R3, streaming is later).
-pub const MAX_FILE: u64 = 256 * 1024 * 1024;
+/// Largest file sync reads into memory; larger ones stream through scratch files (SPEC
+/// core-runtime R6).
+pub const MAX_INLINE: u64 = 16 * 1024 * 1024;
 
 /// Identity of a file or directory on this disk: kept across renames, new when content is
 /// replaced.
@@ -128,17 +130,27 @@ impl std::error::Error for DiskError {}
 /// What sync does to a disk. Every change names what it expects to find and does nothing
 /// otherwise; nothing is ever deleted, only moved to the trash.
 pub trait Disk {
+    /// A private working file for transfers (GF9): read, write, seek.
+    type Scratch: Read + Write + Seek;
+    /// The content of a file, read as a stream.
+    type Reader: Read;
     /// Reads the tree again; ids from earlier scans stay valid while their entries live.
     fn scan(&mut self) -> Result<&Scan, DiskError>;
-    /// Content of a file of the last scan (at most `MAX_FILE`).
+    /// Content of a file of the last scan (at most `MAX_INLINE`).
     fn read(&self, id: FileId) -> Result<Vec<u8>, DiskError>;
+    /// Content of a file of the last scan, any size.
+    fn reader(&self, id: FileId) -> Result<Self::Reader, DiskError>;
+    fn scratch(&mut self) -> Result<Self::Scratch, DiskError>;
+    /// Removes a working file; if its name no longer holds it, it stays (a leftover the user is
+    /// told about), never anything else.
+    fn drop_scratch(&mut self, scratch: Self::Scratch) -> Result<(), DiskError>;
     fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError>;
     /// Never replaces an entry already there (`Exists`).
     fn create_file(
         &mut self,
         parent: Option<FileId>,
         name: &Name,
-        data: &[u8],
+        data: &mut dyn Read,
     ) -> Result<FileId, DiskError>;
     /// Puts `data` in place of file `id` if it still holds `expect`; the previous version goes
     /// to the trash. `Ok(None)`: the file had changed, the user's version stays where it was or
@@ -147,7 +159,7 @@ pub trait Disk {
         &mut self,
         id: FileId,
         expect: Sha256,
-        data: &[u8],
+        data: &mut dyn Read,
         now: CivilDateTime,
     ) -> Result<Option<FileId>, DiskError>;
     /// Moves `id` under `parent` as `name`, never replacing an entry there.
@@ -166,8 +178,21 @@ pub fn sha256(data: &[u8]) -> Sha256 {
     Sha256::from_bytes(cpfs_identity_crypto::digest(data))
 }
 
+/// SHA-256 of a stream, in fixed-size pieces: memory does not grow with the file.
+pub fn sha256_of(input: &mut impl Read) -> std::io::Result<Sha256> {
+    let mut hasher = cpfs_channel::proto::Hasher::default();
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            return Ok(Sha256::from_bytes(*hasher.finish().as_bytes()));
+        }
+        hasher.update(&buffer[..n]);
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub use linux::LinuxDisk;
+pub use linux::{LinuxDisk, LinuxScratch};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux {
@@ -177,9 +202,9 @@ mod linux {
         Linux, NameKey, Problem, RelPath, RootLength, ValidPath, conflict_name, validate,
     };
     use cpfs_platform_adapters::guarded_fs::{
-        Displaced, Failure, GuardError, GuardedRoot, Kind, Meta, Rollback, TrashBin,
+        Displaced, Failure, GuardError, GuardedRoot, Kind, Meta, Rollback, Scratch, TrashBin,
     };
-    use std::{collections::BTreeSet, io::Read};
+    use std::{collections::BTreeSet, fs::File};
 
     fn fs(e: GuardError) -> DiskError {
         match e {
@@ -193,6 +218,28 @@ mod linux {
         FileId {
             dev: meta.ident.dev,
             ino: meta.ident.ino,
+        }
+    }
+
+    /// A working file of the bounded path layer, used through its own handle.
+    pub struct LinuxScratch(Scratch);
+
+    impl Read for LinuxScratch {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.file().read(buf)
+        }
+    }
+    impl Write for LinuxScratch {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.file().write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.file().flush()
+        }
+    }
+    impl Seek for LinuxScratch {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.file().seek(pos)
         }
     }
 
@@ -299,6 +346,9 @@ mod linux {
     }
 
     impl Disk for LinuxDisk {
+        type Scratch = LinuxScratch;
+        type Reader = File;
+
         fn scan(&mut self) -> Result<&Scan, DiskError> {
             let mut scan = Scan::default();
             let mut paths = BTreeMap::new();
@@ -370,18 +420,32 @@ mod linux {
 
         fn read(&self, id: FileId) -> Result<Vec<u8>, DiskError> {
             let meta = self.metas.get(&id).ok_or(DiskError::Unknown)?;
-            if meta.size > MAX_FILE {
+            if meta.size > MAX_INLINE {
                 return Err(DiskError::TooLarge);
             }
             let file = self.root.open_read(&self.path(id)?).map_err(fs)?;
             let mut data = Vec::new();
-            file.take(MAX_FILE + 1)
+            file.take(MAX_INLINE + 1)
                 .read_to_end(&mut data)
                 .map_err(|_| DiskError::Fs("fs.io", ErrorClass::Retryable))?;
-            if data.len() as u64 > MAX_FILE {
+            if data.len() as u64 > MAX_INLINE {
                 return Err(DiskError::TooLarge);
             }
             Ok(data)
+        }
+
+        fn reader(&self, id: FileId) -> Result<File, DiskError> {
+            self.root.open_read(&self.path(id)?).map_err(fs)
+        }
+
+        fn scratch(&mut self) -> Result<LinuxScratch, DiskError> {
+            self.root.scratch().map(LinuxScratch).map_err(fs)
+        }
+
+        fn drop_scratch(&mut self, scratch: LinuxScratch) -> Result<(), DiskError> {
+            self.root
+                .drop_scratch(scratch.0)
+                .map_err(|(e, _left)| fs(e))
         }
 
         fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError> {
@@ -397,10 +461,10 @@ mod linux {
             &mut self,
             parent: Option<FileId>,
             name: &Name,
-            mut data: &[u8],
+            data: &mut dyn Read,
         ) -> Result<FileId, DiskError> {
             let path = self.child(parent, name)?;
-            let placed = self.root.write_new(&path, &mut data).map_err(fs)?;
+            let placed = self.root.write_new(&path, data).map_err(fs)?;
             let id = id_of(&placed.meta);
             self.paths.insert(id, path.relative().clone());
             self.metas.insert(id, placed.meta);
@@ -411,12 +475,12 @@ mod linux {
             &mut self,
             id: FileId,
             expect: Sha256,
-            mut data: &[u8],
+            data: &mut dyn Read,
             now: CivilDateTime,
         ) -> Result<Option<FileId>, DiskError> {
             let path = self.path(id)?;
             let ident = self.metas.get(&id).ok_or(DiskError::Unknown)?.ident;
-            let staged = self.root.stage(&path, &mut data).map_err(fs)?;
+            let staged = self.root.stage(&path, data).map_err(fs)?;
             let displaced = match self.root.commit_replace(staged, ident) {
                 Ok(d) => d,
                 Err(Failure::NotDone(e, staged)) => {
@@ -444,12 +508,11 @@ mod linux {
                 }
             };
             // ADR-003 §7 step 3: the version moved aside must be the one sync expected.
-            let mut old = Vec::new();
             let matches = displaced
                 .old()
-                .map(|f| f.take(MAX_FILE + 1).read_to_end(&mut old).is_ok())
-                .unwrap_or(false)
-                && sha256(&old) == expect;
+                .ok()
+                .and_then(|mut f| sha256_of(&mut f).ok())
+                == Some(expect);
             if matches {
                 if let Err(held) = self.root.trash_displaced(&self.bin, displaced, &path, now) {
                     // Not trashed: kept next to the new version instead, never dropped.
@@ -503,9 +566,11 @@ mod linux {
             let path = self.path(id)?;
             let meta = *self.metas.get(&id).ok_or(DiskError::Unknown)?;
             if meta.kind == Kind::File {
-                let data = self.read(id)?;
+                let mut file = self.reader(id)?;
+                let hash = sha256_of(&mut file)
+                    .map_err(|_| DiskError::Fs("fs.io", ErrorClass::Retryable))?;
                 let current = self.root.stat(&path).map_err(fs)?;
-                if Some(sha256(&data)) != expect
+                if Some(hash) != expect
                     || current.map(|m| (m.size, m.mtime_ns)) != Some((meta.size, meta.mtime_ns))
                 {
                     return Err(DiskError::Changed);

@@ -19,11 +19,11 @@ mod member;
 pub use agent::{Agent, DEVICE_KEY, init_root, load_or_create_identity, public_hex};
 pub use bootstrap::{fetch_item_key, follow_trust, publish_item_key, publish_trust_list};
 pub use config::{AgentConfig, parse_agent_config};
+pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_INLINE, Node, Scan, sha256, sha256_of};
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub use disk::LinuxDisk;
-pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_FILE, Node, Scan, sha256};
+pub use disk::{LinuxDisk, LinuxScratch};
 pub use error::RuntimeError;
 pub use fleet::Fleet;
 pub use hub::{Hub, HubRound, SEGMENT_EVENTS};
-pub use link::{BATCH_POS, BATCH_PROPOSALS, Link, Pulled, SEG_NAME, SEG_PREV, SENT};
+pub use link::{BATCH_POS, BATCH_PROPOSALS, Link, Outgoing, Pulled, SEG_NAME, SEG_PREV, SENT};
 pub use member::Member;

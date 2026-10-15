@@ -22,7 +22,12 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 - `create_dir`, `create_file` không bao giờ ghi đè (`Exists`); `rename` không bao giờ thay thế, và cập nhật đường dẫn của mọi thứ bên trong thư mục vừa dời.
 - `replace(id, expect, data)` theo ADR-003 §7: stage → `commit_replace` (đúng inode đã quét) → kiểm hash bản bị dời. Khớp: bản cũ vào thùng rác dưới tên thật (GF8); không vào được thùng rác thì giữ cạnh bản mới dưới tên conflict. Không khớp: đổi ngược lại; bản của người dùng ở lại hoặc được giữ dưới tên conflict. Không bao giờ mất một phiên bản.
 - `trash(id, expect)`: file phải còn đúng hash và cùng size/mtime với lúc quét.
-- Giới hạn hiện tại: nội dung đọc/ghi qua bộ nhớ, tối đa `MAX_FILE` = 256 MiB (đọc theo luồng là việc sau). Tên dời tạm `~cpfs-aside-*` nhìn thấy được, vì lớp path từ chối mọi tên `.cpfs*`.
+- Tên dời tạm `~cpfs-aside-*` nhìn thấy được, vì lớp path từ chối mọi tên `.cpfs*`.
+
+**R6 (đã có): file mọi cỡ.** File tới `MAX_INLINE` = 16 MiB đi qua bộ nhớ; lớn hơn đi qua file nháp của lớp path (GF9) ở thư mục gốc của root (tên `.cpfs-tmp-*`, 0600, scan bỏ qua):
+- gửi: đọc file theo luồng → mã hóa vào file nháp (kiểm hash bản rõ vừa đọc đúng bằng lúc quét, không thì bỏ, vòng sau quét lại) → băm ciphertext → upload resume từ file nháp → xóa file nháp;
+- nhận: tải theo Range vào file nháp ciphertext → giải mã và kiểm (AEAD từng đoạn, SHA-256 và size đã ký) vào file nháp bản rõ → xóa ciphertext → `create_file`/`replace` đọc từ bản rõ đã kiểm → xóa bản rõ. Không byte nào chưa kiểm được đặt vào chỗ;
+- hash khi quét và kiểm trước khi đưa vào thùng rác đều đọc theo luồng (`sha256_of`). `Member::with_inline_limit` hạ ngưỡng (test dùng 1 MiB). Giới hạn trên là của định dạng blob (16 TiB). Resume qua restart của một lần tải lớn chưa có (tải lại từ đầu).
 
 **R3c (đã có): máy thành viên `Member` trên `Disk`.** Mỗi vòng: quét (hash file đổi size/mtime) → gắn lại định danh → đọc segment, áp event, xử lý kết quả đề xuất của mình → `reconcile` từng entry (cha trước con; xóa con trước cha) → đề xuất item mới → commit một transaction (event, state, lớp b, `file_ids` của entry đã đổi, outbox, mark segment) → gửi outbox.
 - **Cùng chỗ mà file-id mới là sửa** (ADR-003 §10 fix #10b, trình soạn thảo lưu qua file tạm rồi rename): chỗ lấy từ lớp (b) nên đúng cả sau restart.
@@ -71,6 +76,8 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 `tests/http_stack.rs` (toàn tuyến trên một máy): server `cpfs-depot` thật trên loopback (request và reply có ký, luật vùng tên của depot), gốc tin cậy đăng trust list và khóa item, máy kia vào fleet qua depot, hai máy đồng bộ thư mục tạm thật (tên tiếng Việt). Depot không từ chối request nào (0 lần 401/403): bố cục object của `transfer` khớp vùng tên của depot. `cpfs-depot` chỉ là dev-dependency của test này.
 
 `tests/agent.rs`: hai agent từ file cấu hình với depot thật trên loopback: máy chưa được kết nạp bị từ chối, máy gốc `admit` bằng khóa công khai, máy mới vào được, hai bên đồng bộ (tên tiếng Việt), không còn đề xuất treo; máy không phải gốc không `admit` được; máy gốc cấu hình sai loại không khởi động; máy gốc khởi động lại lấy lại khóa item và không còn việc gì.
+
+`tests/end_to_end.rs` thêm: file trên ngưỡng (ngưỡng 1 MiB, file vài MiB ngẫu nhiên) gửi, nhận và thay theo đường file nháp, đến đúng từng byte, bản cũ vào thùng rác, không file nháp nào còn lại.
 
 `tests/agent_safety.rs`: một depot thứ hai chỉ có list cũ hơn (ký hợp lệ) không kéo được máy về list cũ; máy chạy sai `kind` bị từ chối; máy gốc mất bản bọc của chính mình thì không khởi động thay vì sinh khóa thứ hai; khóa 0644 và khóa bị cắt ngắn bị từ chối, thư mục 0700, khóa 0600. Ca đối chứng đột biến: bỏ áp list đã lưu, bỏ điều kiện "chỉ lần đầu" → test fail.
 

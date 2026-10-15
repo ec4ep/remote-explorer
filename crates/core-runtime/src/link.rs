@@ -15,7 +15,7 @@ use cpfs_transfer::{
     digest_of, fetch_blob, open_blob, open_segment, parse_segment_name, seal_batch, seal_blob,
     segment_prefix, send_blob,
 };
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 /// Proposals per batch at most; fewer when they do not fit one envelope.
 pub const BATCH_PROPOSALS: usize = 256;
@@ -28,6 +28,14 @@ pub const BATCH_POS: &str = "batch_pos";
 pub const SEG_NAME: &str = "seg_name";
 /// Mark: hash of the last segment applied.
 pub const SEG_PREV: &str = "seg_prev";
+
+/// Content about to leave this device: its new blob, its size and the hash it was scanned with.
+#[derive(Clone, Copy, Debug)]
+pub struct Outgoing {
+    pub blob: BlobId,
+    pub size: u64,
+    pub expect: Sha256,
+}
 
 /// A segment read from the depot, verified to continue the log.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -235,5 +243,78 @@ impl<C: Channel> Link<C> {
         let mut plain = Vec::new();
         open_blob(&mut sealed, &mut plain, fleet, self.item, content)?;
         Ok(plain)
+    }
+
+    /// Like `upload_blob` for content of any size: `source` (`size` bytes) is encrypted into the
+    /// working file `cipher`, uploaded from there in resumable chunks. `Ok(None)` when the content
+    /// read is not `expect` (the file changed meanwhile): nothing is sent.
+    pub async fn upload_stream<S: Read + Write + Seek>(
+        &self,
+        fleet: &Fleet,
+        clock: &dyn Clock,
+        outgoing: Outgoing,
+        source: &mut impl Read,
+        cipher: &mut S,
+    ) -> Result<Option<(Sha256, u64)>, RuntimeError> {
+        let key = fleet
+            .key(Scope::Item(self.item), self.epoch)
+            .ok_or(RuntimeError::MissingKey)?;
+        let at = Context {
+            root: fleet.root(),
+            item: self.item,
+            epoch: self.epoch,
+            trust_n: fleet.trust_n(),
+        };
+        let Outgoing { blob, size, expect } = outgoing;
+        let digest = match seal_blob(source, cipher, key, &at, blob, size) {
+            Ok(d) if d.hash == *expect.as_bytes() => d,
+            // Shorter, longer or other than scanned: the next round sees it again.
+            Ok(_) | Err(TransferError::Crypto(CryptoError::Io)) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let local = |_| RuntimeError::Transfer(TransferError::LocalIo);
+        let length = cipher.seek(SeekFrom::End(0)).map_err(local)?;
+        cipher.seek(SeekFrom::Start(0)).map_err(local)?;
+        let whole = digest_of(cipher)?;
+        let name = blob_name(self.device(), self.item, blob)?;
+        let upload = Upload {
+            name: &name,
+            size: length,
+            digest: whole,
+            source: cipher,
+        };
+        send_blob(&self.channel, clock, upload, &mut Progress::default()).await?;
+        Ok(Some((Sha256::from_bytes(digest.hash), digest.size)))
+    }
+
+    /// Like `fetch_blob` for content of any size: the ciphertext goes to `cipher` by ranges,
+    /// the verified plaintext to `plain`. Nothing in `plain` may be used unless this is `Ok`.
+    pub async fn fetch_stream<S: Read + Write + Seek>(
+        &self,
+        fleet: &Fleet,
+        clock: &dyn Clock,
+        owner: DeviceId,
+        content: &Content,
+        cipher: &mut S,
+        plain: &mut S,
+    ) -> Result<(), RuntimeError> {
+        let name = blob_name(owner, self.item, content.blob)?;
+        fetch_blob(
+            &self.channel,
+            clock,
+            &name,
+            cipher,
+            ciphertext_size(content.size),
+            &mut ChunkSizer::default(),
+        )
+        .await?;
+        cipher
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| RuntimeError::Transfer(TransferError::LocalIo))?;
+        open_blob(cipher, plain, fleet, self.item, content)?;
+        plain
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| RuntimeError::Transfer(TransferError::LocalIo))?;
+        Ok(())
     }
 }

@@ -8,8 +8,8 @@
 //! - Every disk change names what it expects (`Disk`); one that finds something else does
 //!   nothing and is retried or reconciled in a later round.
 use crate::{
-    ASIDE_PREFIX, Disk, DiskError, FileId, Fleet, Link, MAX_FILE, Node, RuntimeError, SEG_NAME,
-    SEG_PREV, sha256,
+    ASIDE_PREFIX, Disk, DiskError, FileId, Fleet, Link, MAX_INLINE, Node, Outgoing, RuntimeError,
+    SEG_NAME, SEG_PREV, sha256, sha256_of,
 };
 use cpfs_channel::{Channel, proto::ObjectName};
 use cpfs_core_types::{
@@ -28,6 +28,22 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
+
+/// Fetched content, ready to be placed.
+enum Fetched<S> {
+    Memory(Vec<u8>),
+    /// A working file holding the verified plaintext, read from its start.
+    Scratch(S),
+}
+
+impl<S: std::io::Read> Fetched<S> {
+    fn reader(&mut self) -> Box<dyn std::io::Read + '_> {
+        match self {
+            Self::Memory(data) => Box::new(&data[..]),
+            Self::Scratch(file) => Box::new(file),
+        }
+    }
+}
 
 fn random<const N: usize>() -> Result<[u8; N], RuntimeError> {
     let mut bytes = [0; N];
@@ -70,6 +86,8 @@ pub struct Member<C, D> {
     seg_prev: [u8; 32],
     dirty: BTreeSet<EntryId>,
     progress: bool,
+    /// Files up to this size go through memory, larger ones through working files.
+    inline: u64,
     /// When the hold of each replaced entry ends (ADR-003 §7). Kept in memory: after a restart a
     /// hold found in layer (b) runs again in full, which can only add a conflict copy.
     held_until: BTreeMap<EntryId, MonoTime>,
@@ -104,6 +122,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
             staged: BTreeMap::new(),
             unknown: BTreeSet::new(),
             held_until: BTreeMap::new(),
+            inline: MAX_INLINE,
             seg_name: None,
             seg_prev: [0; 32],
             dirty: BTreeSet::new(),
@@ -146,6 +165,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
         self.synced = saved.synced;
         self.flying = saved.outbox.into_iter().map(|(_, p)| (p.id, p)).collect();
         Ok(())
+    }
+
+    /// Lowers the size above which files stream through working files (never above
+    /// `MAX_INLINE`): less memory per file, at the cost of disk writes.
+    pub fn with_inline_limit(mut self, limit: u64) -> Self {
+        self.inline = limit.min(MAX_INLINE);
+        self
     }
 
     /// Proposals sent or queued whose result has not arrived.
@@ -280,9 +306,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
             {
                 continue;
             }
-            match self.disk.read(id) {
-                Ok(data) => {
-                    self.hashes.insert(id, (size, mtime, sha256(&data)));
+            // Hashed as a stream: memory does not grow with the file.
+            let hashed = self.disk.reader(id).and_then(|mut r| {
+                sha256_of(&mut r).map_err(|_| DiskError::Fs("fs.io", ErrorClass::Retryable))
+            });
+            match hashed {
+                Ok(sha) => {
+                    self.hashes.insert(id, (size, mtime, sha));
                 }
                 // Unreadable for now: the entry is unknown this round, never a delete (I9).
                 Err(e) => {
@@ -852,6 +882,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
         expect: Sha256,
         round: &Round<'_>,
     ) -> Result<Option<Content>, RuntimeError> {
+        let size = self.view.get(&id).map_or(0, |n| n.size);
+        if size > self.inline {
+            return self.upload_stream(id, size, expect, round).await;
+        }
         let data = match self.disk.read(id) {
             Ok(data) if sha256(&data) == expect => data,
             // Changed since the scan: the next round sees the new content.
@@ -879,6 +913,127 @@ impl<C: Channel, D: Disk> Member<C, D> {
             size,
             mtime_ms,
         }))
+    }
+
+    /// `upload` for a file above `MAX_INLINE`: through a working file, never whole in memory.
+    async fn upload_stream(
+        &mut self,
+        id: FileId,
+        size: u64,
+        expect: Sha256,
+        round: &Round<'_>,
+    ) -> Result<Option<Content>, RuntimeError> {
+        let (mut source, mut cipher) = match (self.disk.reader(id), self.disk.scratch()) {
+            (Ok(r), Ok(c)) => (r, c),
+            (Err(e), Ok(c)) => {
+                self.release(c);
+                self.note(e);
+                return Ok(None);
+            }
+            (_, Err(e)) => {
+                self.note(e);
+                return Ok(None);
+            }
+        };
+        let blob = BlobId::from_bytes(random()?);
+        let sent = self
+            .link
+            .upload_stream(
+                round.fleet,
+                round.clock,
+                Outgoing { blob, size, expect },
+                &mut source,
+                &mut cipher,
+            )
+            .await;
+        self.release(cipher);
+        let Some((sha256, size)) = sent? else {
+            self.progress = true;
+            return Ok(None);
+        };
+        let mtime_ms = self
+            .view
+            .get(&id)
+            .map_or(0, |n| i64::try_from(n.mtime_ns / 1_000_000).unwrap_or(0));
+        Ok(Some(Content {
+            blob,
+            sha256,
+            size,
+            mtime_ms,
+        }))
+    }
+
+    /// Removes a working file; one that cannot be removed stays as a leftover the user is told
+    /// about.
+    fn release(&mut self, scratch: D::Scratch) {
+        if let Err(e) = self.disk.drop_scratch(scratch) {
+            self.findings.insert(e.code().to_owned());
+        }
+    }
+
+    /// The content of `content`, uploaded by `owner`: in memory up to `MAX_INLINE`, else in a
+    /// verified working file (the ciphertext file is released at once). `Ok(None)`: not exactly
+    /// the signed content, never placed (A1).
+    async fn fetch_content(
+        &mut self,
+        round: &Round<'_>,
+        owner: DeviceId,
+        content: &Content,
+    ) -> Result<Option<Fetched<D::Scratch>>, RuntimeError> {
+        let rejected = |e: &RuntimeError| e.class() == ErrorClass::Rejected;
+        if content.size <= self.inline {
+            return match self
+                .link
+                .fetch_blob(round.fleet, round.clock, owner, content)
+                .await
+            {
+                Ok(data) => Ok(Some(Fetched::Memory(data))),
+                Err(e) if rejected(&e) => {
+                    self.findings.insert(e.code().to_owned());
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            };
+        }
+        let mut cipher = match self.disk.scratch() {
+            Ok(c) => c,
+            Err(e) => {
+                self.note(e);
+                return Ok(None);
+            }
+        };
+        let mut plain = match self.disk.scratch() {
+            Ok(p) => p,
+            Err(e) => {
+                self.release(cipher);
+                self.note(e);
+                return Ok(None);
+            }
+        };
+        let fetched = self
+            .link
+            .fetch_stream(
+                round.fleet,
+                round.clock,
+                owner,
+                content,
+                &mut cipher,
+                &mut plain,
+            )
+            .await;
+        self.release(cipher);
+        match fetched {
+            Ok(()) => Ok(Some(Fetched::Scratch(plain))),
+            Err(e) => {
+                self.release(plain);
+                if rejected(&e) {
+                    self.findings.insert(e.code().to_owned());
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 
     async fn content_step(
@@ -924,55 +1079,49 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 let Some(state) = canonical else {
                     return Ok(());
                 };
-                if content.size > MAX_FILE {
-                    self.findings.insert("too large to place".into());
+                let Some(mut fetched) = self
+                    .fetch_content(round, state.ver_content.by, &content)
+                    .await?
+                else {
                     return Ok(());
-                }
-                let data = match self
-                    .link
-                    .fetch_blob(round.fleet, round.clock, state.ver_content.by, &content)
-                    .await
-                {
-                    Ok(data) => data,
-                    // Not exactly the signed content: never placed (A1).
-                    Err(e) if e.class() == ErrorClass::Rejected => {
-                        self.findings.insert(e.code().to_owned());
-                        return Ok(());
-                    }
-                    Err(e) => return Err(e),
                 };
+                let size = content.size;
                 match self.file_of.get(&entry).copied() {
                     Some(id) => {
                         let on_disk = self.hashes.get(&id).map(|(_, _, sha)| *sha);
-                        let (Some(expect), true) = (expect, on_disk == expect) else {
-                            return Ok(());
-                        };
-                        match self.disk.replace(id, expect, &data, round.now) {
-                            Ok(Some(new)) => {
-                                let node = self.view_remove(id);
-                                self.hashes.remove(&id);
-                                if let Some(mut node) = node {
-                                    node.size = data.len() as u64;
-                                    node.mtime_ns = -1;
-                                    self.view_insert(new, node);
+                        if let (Some(expect), true) = (expect, on_disk == expect) {
+                            let replaced =
+                                self.disk
+                                    .replace(id, expect, &mut fetched.reader(), round.now);
+                            match replaced {
+                                Ok(Some(new)) => {
+                                    let node = self.view_remove(id);
+                                    self.hashes.remove(&id);
+                                    if let Some(mut node) = node {
+                                        node.size = size;
+                                        node.mtime_ns = -1;
+                                        self.view_insert(new, node);
+                                    }
+                                    self.hashes.insert(new, (size, -1, content.sha256));
+                                    self.map(new, entry);
+                                    // ADR-003 §7: an editor may still hold the old text; for 10
+                                    // minutes a save from it is based on the version before.
+                                    if let Some(s) = self.synced.get_mut(&entry) {
+                                        s.replaced(state);
+                                        self.dirty.insert(entry);
+                                    }
+                                    self.held_until.insert(entry, round.held_until);
                                 }
-                                self.hashes
-                                    .insert(new, (data.len() as u64, -1, content.sha256));
-                                self.map(new, entry);
-                                // ADR-003 §7: an editor may still hold the old text; for 10
-                                // minutes a save from it is based on the version before.
-                                if let Some(s) = self.synced.get_mut(&entry) {
-                                    s.replaced(state);
-                                    self.dirty.insert(entry);
-                                }
-                                self.held_until.insert(entry, round.held_until);
+                                // The user's version stays; reconcile proposes it next round.
+                                Ok(None) => self.progress = true,
+                                Err(e) => self.note(e),
                             }
-                            // The user's version stays; reconcile proposes it next round.
-                            Ok(None) => self.progress = true,
-                            Err(e) => self.note(e),
                         }
                     }
-                    None => self.place(entry, state, Some(&data)),
+                    None => self.place(entry, state, Some((&mut fetched.reader(), size))),
+                }
+                if let Fetched::Scratch(plain) = fetched {
+                    self.release(plain);
                 }
             }
             ContentStep::MakeDir => {
@@ -996,16 +1145,22 @@ impl<C: Channel, D: Disk> Member<C, D> {
 
     /// Creates the entry at its canonical place; waits while the parent is missing or the name
     /// is taken by something that is not moving away.
-    fn place(&mut self, entry: EntryId, state: &EntryState, data: Option<&[u8]>) {
+    fn place(
+        &mut self,
+        entry: EntryId,
+        state: &EntryState,
+        data: Option<(&mut dyn std::io::Read, u64)>,
+    ) {
         let Some(parent) = self.dir_file(state.parent) else {
             return;
         };
         if self.lookup(parent, state.name.as_str()).is_some() {
             self.evict(parent, state.name.as_str());
         }
+        let size = data.as_ref().map(|(_, size)| *size);
         let created = match data {
             None => self.disk.create_dir(parent, &state.name),
-            Some(d) => self.disk.create_file(parent, &state.name, d),
+            Some((d, _)) => self.disk.create_file(parent, &state.name, d),
         };
         match created {
             Ok(id) => {
@@ -1014,13 +1169,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     Node {
                         parent,
                         name: state.name.clone(),
-                        dir: data.is_none(),
-                        size: data.map_or(0, |d| d.len() as u64),
+                        dir: size.is_none(),
+                        size: size.unwrap_or(0),
                         mtime_ns: -1,
                     },
                 );
-                if let (Some(d), Some(content)) = (data, state.content) {
-                    self.hashes.insert(id, (d.len() as u64, -1, content.sha256));
+                if let (Some(size), Some(content)) = (size, state.content) {
+                    self.hashes.insert(id, (size, -1, content.sha256));
                 }
                 self.map(id, entry);
                 self.set_synced(entry, Some(Synced::of(state)));
