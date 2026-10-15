@@ -73,6 +73,14 @@ Mọi thao tác ghi idempotent khi gửi lại (cùng tên, cùng digest → tr�
 
 Object bất biến và mỗi object một người ghi (ADR-004 §3), bố cục theo item (§4), envelope và chuỗi hash (§5), hub và nhiệm kỳ (§6), polling (§7, nay dùng `changes` của depot), idempotency (§8), ưu tiên truyền theo item (§9), dọn object (§10), phân loại lỗi (§11, theo mã HTTP của depot), version (§12). Chu kỳ polling của ADR-002 §5 giữ nguyên.
 
+## Đã đo (2026-10-15)
+
+- **Máy nhà:** mạng gia đình chặn QUIC (UDP 7844), nên `cloudflared` phải chạy với `--protocol http2`. Khi đó tunnel đăng ký được (`location=sin14 protocol=http2`). Máy Windows có Cloudflare WARP; không ảnh hưởng tunnel HTTP/2.
+- **Máy công ty → máy nhà**, quick tunnel `*.trycloudflare.com` chạy `--hello-world`:
+  - `curl` qua proxy chính thức `proxy.hcm.fpt.vn:80`: 5/5 lần HTTP 200; TLS 0,10–0,16 s; lần đầu 1,8 s, các lần sau 0,26–0,50 s.
+  - Client Rust của dự án (`channel::net`, hồ sơ `CompanyProxy`, CONNECT + rustls/webpki): `200` cho 2 request trên 1 kết nối keep-alive.
+- Khi tunnel không nối, Cloudflare trả `530`, lỗi 1033 (`Unavailable` ở client). Khi quick tunnel đã đóng, proxy trả `503` ngay ở CONNECT, vì tên miền không còn.
+
 ## Alternatives Considered
 
 - **Google Drive (D13):** hết chỗ, trả phí để có thêm.

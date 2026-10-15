@@ -40,7 +40,9 @@
 - [x] R1/R1b — Phía thành viên thuần (`reconcile`, `on_accept`, `on_reject`, `unseen`, luật 10 phút), `index::Synced`; đối chứng 4/4 + 4/4.
 - [x] R2 — `sim-harness` Ubuntu ↔ Windows: 8 kịch bản + property ngẫu nhiên 4×100 000 ca; tìm và sửa 4 lỗi engine (alias, đồng thời của chính máy, gộp trong batch, `unseen`) và 3 lỗi phía thành viên; đối chứng 9/9.
 - [x] H0 — D42: depot trên Windows + Cloudflare Tunnel thay Google Drive; `drive-channel` → `channel` (giữ `net`, `pace`, thêm `ChannelError`), xóa client Google, FakeDrive, publish/upload kiểu Drive và spike Oracle/Drive (−6 488 dòng); floor guard theo được file đổi tên và crash → exit 2 (G31/G32); `cargo clean` giải phóng 10,6 GiB.
-- [ ] H1–H6 — Kênh depot (SPEC-channel): kiểu giao thức, trait + depot trong bộ nhớ, lưu trữ, server + xác thực, client HTTP, review và thử thật.
+- [x] H1–H6 — Kênh depot (SPEC-channel): kiểu giao thức (`2821960`), trait + depot trong bộ nhớ + contract (`3d688db`), kho SQLite (`fc73805` deny đã duyệt, `1f9e560`), server + xác thực + client (`bcffef2`), review `security-auditor` 2 High + 6 Medium + Low đã sửa (`e719119`, trừ M6 → H7). Đường thật: máy công ty → proxy → Cloudflare quick tunnel (HTTP/2) → máy Windows: 200, kể cả bằng client Rust.
+- [ ] H7 — Depot ký phản hồi (M6 của review).
+- [ ] H8 — Chạy depot thật trên Windows sau tunnel và chạy contract suite từ máy công ty (cần chủ dự án đồng ý gửi dữ liệu giả qua Internet).
 - [ ] R3 — sim-harness mở rộng: Drive giả (trễ, giao trùng, gộp), crash giữa bước, offline/mất index; I3/I7/I8 trên chuỗi ngẫu nhiên.
 - [ ] S2 — Phía thành viên trong index: lớp (b) `local_files`, outbox (byte đóng băng, ID sinh sẵn, `UploadState`), `drive_state` (page token cùng transaction), journal ý định.
 
