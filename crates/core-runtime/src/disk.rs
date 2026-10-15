@@ -5,7 +5,10 @@
 use cpfs_core_types::{CivilDateTime, Classify, ErrorClass};
 use cpfs_index::Sha256;
 use cpfs_path_model::Name;
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 /// Prefix of names the engine gives entries it moves aside for a moment to free a place
 /// (ADR-003 §5.2). The path layer refuses `.cpfs` names, so this one is visible; the engine knows
@@ -56,6 +59,12 @@ pub struct Scan {
     pub nodes: BTreeMap<FileId, Node>,
     /// Symlinks, special files and names no device can hold: never synced.
     pub skipped: usize,
+    /// Directories whose content could not be read this time (denied, or moved while the scan
+    /// ran): what was inside is unknown, never absent (I9).
+    pub unknown: BTreeSet<FileId>,
+    /// Versions the path layer left under a temp name (a failure it could not undo): the user
+    /// must be told, they are never synced or removed.
+    pub leftovers: usize,
 }
 
 impl Scan {
@@ -75,10 +84,13 @@ pub enum DiskError {
     Fs(&'static str, ErrorClass),
     /// Not in the last scan: scan again.
     Unknown,
-    /// The place is taken (nothing was replaced).
+    /// The place is taken (nothing was replaced); it frees itself once the hub has resolved the
+    /// collision.
     Exists,
     /// The entry changed since the scan: nothing was done.
     Changed,
+    /// A directory still holds something: only an empty one goes to the trash.
+    NotEmpty,
     TooLarge,
     Name,
 }
@@ -87,8 +99,9 @@ impl Classify for DiskError {
     fn class(&self) -> ErrorClass {
         match self {
             Self::Fs(_, class) => *class,
-            Self::Unknown | Self::Changed => ErrorClass::Retryable,
-            Self::Exists | Self::TooLarge | Self::Name => ErrorClass::Rejected,
+            // A taken place frees itself once the hub has resolved the collision.
+            Self::Unknown | Self::Changed | Self::Exists => ErrorClass::Retryable,
+            Self::TooLarge | Self::Name | Self::NotEmpty => ErrorClass::Rejected,
         }
     }
     fn code(&self) -> &'static str {
@@ -97,6 +110,7 @@ impl Classify for DiskError {
             Self::Unknown => "disk.unknown",
             Self::Exists => "disk.exists",
             Self::Changed => "disk.changed",
+            Self::NotEmpty => "disk.not_empty",
             Self::TooLarge => "disk.too_large",
             Self::Name => "disk.name",
         }
@@ -138,7 +152,8 @@ pub trait Disk {
     ) -> Result<Option<FileId>, DiskError>;
     /// Moves `id` under `parent` as `name`, never replacing an entry there.
     fn rename(&mut self, id: FileId, parent: Option<FileId>, name: &Name) -> Result<(), DiskError>;
-    /// Moves `id` (a file still holding `expect`, or a directory) to the trash.
+    /// Moves `id` (a file still holding `expect`, or an empty directory) to the trash. A directory
+    /// with anything left in it, even a name sync ignores, is `NotEmpty`: nothing unchecked goes.
     fn trash(
         &mut self,
         id: FileId,
@@ -291,16 +306,22 @@ mod linux {
             let mut queue: Vec<(Option<FileId>, Option<RelPath>)> = vec![(None, None)];
             while let Some((parent, dir)) = queue.pop() {
                 let valid = dir.clone().map(Self::valid).transpose()?;
-                let listing = match self.root.list(valid.as_ref()) {
-                    Ok(l) => l,
-                    // Gone or turned into something else since its parent was read.
-                    Err(GuardError::NotFound | GuardError::NotADirectory | GuardError::Symlink) => {
+                let listing = match (self.root.list(valid.as_ref()), parent) {
+                    (Ok(l), _) => l,
+                    // A subdirectory gone, moved, denied or turned into something else since its
+                    // parent was read: its content is unknown this time, never absent (I9).
+                    (Err(_), Some(dir)) => {
+                        scan.unknown.insert(dir);
                         continue;
                     }
-                    Err(e) => return Err(fs(e)),
+                    (Err(e), None) => return Err(fs(e)),
                 };
                 scan.skipped += listing.not_utf8;
                 for (text, meta) in listing.entries {
+                    if text.starts_with(".cpfs-tmp-") {
+                        scan.leftovers += 1;
+                        continue;
+                    }
                     let Ok(name) = Name::parse(&text) else {
                         scan.skipped += 1;
                         continue;
@@ -413,7 +434,13 @@ mod linux {
                 }
                 // Ours is in place; what it displaced was removed by someone else.
                 Err(Failure::Vanished(_)) => {
-                    return Ok(self.root.stat(&path).map_err(fs)?.map(|m| id_of(&m)));
+                    let placed = self.root.stat(&path).map_err(fs)?;
+                    return Ok(placed.map(|m| {
+                        let new = id_of(&m);
+                        self.paths.insert(new, path.relative().clone());
+                        self.metas.insert(new, m);
+                        new
+                    }));
                 }
             };
             // ADR-003 §7 step 3: the version moved aside must be the one sync expected.
@@ -483,6 +510,8 @@ mod linux {
                 {
                     return Err(DiskError::Changed);
                 }
+            } else if !self.root.list(Some(&path)).map_err(fs)?.entries.is_empty() {
+                return Err(DiskError::NotEmpty);
             }
             self.root
                 .trash(&self.bin, &path, meta.ident, now)
@@ -497,7 +526,6 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     #[test]
     fn errors_have_stable_codes_and_classes() {
@@ -508,12 +536,14 @@ mod tests {
             DiskError::Changed,
             DiskError::TooLarge,
             DiskError::Name,
+            DiskError::NotEmpty,
         ];
         let codes: BTreeSet<_> = all.iter().map(|e| e.to_string()).collect();
         assert_eq!(codes.len(), all.len());
         assert_eq!(all[0].class(), ErrorClass::Retryable);
         assert_eq!(DiskError::Changed.class(), ErrorClass::Retryable);
-        assert_eq!(DiskError::Exists.class(), ErrorClass::Rejected);
+        assert_eq!(DiskError::Exists.class(), ErrorClass::Retryable);
+        assert_eq!(DiskError::NotEmpty.class(), ErrorClass::Rejected);
     }
 
     #[test]
@@ -528,7 +558,7 @@ mod tests {
         let (d, f) = (FileId { dev: 1, ino: 2 }, FileId { dev: 1, ino: 3 });
         let scan = Scan {
             nodes: [(d, node(None, "d", true)), (f, node(Some(d), "f", false))].into(),
-            skipped: 0,
+            ..Scan::default()
         };
         assert_eq!(scan.lookup(None, "d"), Some(d));
         assert_eq!(scan.lookup(Some(d), "f"), Some(f));

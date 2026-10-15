@@ -3,7 +3,10 @@
 //! Two members on real temporary directories (Linux disks through the bounded path layer), the
 //! hub, and the in-memory depot: what one user does on one disk reaches the other, versions
 //! that lose are kept, nothing leaves a trash of its own, and a restart resumes.
-use cpfs_channel::memory::{MemoryChannel, MemoryDepot};
+use cpfs_channel::{
+    ChannelError,
+    memory::{Fault, MemoryChannel, MemoryDepot, Op},
+};
 use cpfs_core_runtime::{Fleet, Hub, Link, LinuxDisk, Member};
 use cpfs_core_types::{DeviceId, DeviceKind, FakeClock, MonoTime, SyncItemId, WallTime};
 use cpfs_identity_crypto::{
@@ -90,7 +93,6 @@ fn open_member(
         LinuxDisk::new(guarded, bin, KINDS[n]),
         device,
         KINDS[n],
-        ITEM,
         store,
     )
     .unwrap()
@@ -159,6 +161,20 @@ fn world() -> World {
         hub_store,
         devices,
     }
+}
+
+/// Opens a store just closed. Other tests of this binary spawn `mv` or `chmod`: a child between
+/// its fork and its exec briefly holds a copy of every descriptor, the writer lock included.
+fn reopen_store(dir: &Path) -> Store {
+    for _ in 0..200 {
+        match Store::open(dir) {
+            Err(cpfs_index::StoreError::Locked) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => return other.unwrap(),
+        }
+    }
+    panic!("the writer lock was never released");
 }
 
 /// User-side changes, outside the crate.
@@ -264,9 +280,15 @@ impl World {
     /// Drops the member and its store (releasing the writer lock), then opens both again.
     fn reopen(&mut self, n: usize) {
         let Device {
-            root, trash, state, ..
+            root,
+            trash,
+            state,
+            store,
+            member,
         } = self.devices.remove(n);
-        let store = Store::open(&state).unwrap();
+        drop(member);
+        drop(store);
+        let store = reopen_store(&state);
         let member = open_member(&self.depot, n, &root, &trash, &store);
         self.devices.insert(
             n,
@@ -382,11 +404,8 @@ async fn a_directory_delete_and_a_name_swap() {
     let mut versions: Vec<String> = w.tree(1).into_values().flatten().collect();
     versions.sort();
     assert_eq!(versions, ["A", "B"]);
-    assert_eq!(
-        trashed(&w.devices[0].trash),
-        ["Old"],
-        "the directory goes whole"
-    );
+    // Each file checked on its own, then the empty directory.
+    assert_eq!(trashed(&w.devices[0].trash), ["Old", "x.txt"]);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -433,4 +452,103 @@ async fn an_edit_inside_a_directory_deleted_elsewhere_survives() {
         Some(&Some("x edited".to_owned())),
         "{tree:?}"
     );
+}
+
+/// A round that fails half-way (an upload, a fetch) commits nothing and leaves nothing stuck:
+/// the next rounds redo it (review of R3c, C1).
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_round_is_redone_not_lost() {
+    let mut w = world();
+    let clock = clock();
+    let [a, b] = ids().map(|i| i.public().device_id());
+    put(&w.devices[0].root.join("one.txt"), "1");
+    put(&w.devices[0].root.join("two.txt"), "2");
+    w.depot
+        .inject(a, Op::OpenUpload, Fault::Before(ChannelError::Network));
+    let d = &mut w.devices[0];
+    assert!(d.member.sync(&mut d.store, &w.fleet, &clock).await.is_err());
+    assert_eq!(d.member.pending(), 0);
+    w.settle().await;
+    w.same();
+    // On the other side the round fails after the hub's segment was applied in memory (the
+    // upload of a new local file): none of it may count as done.
+    edit(&w.devices[0].root.join("one.txt"), "1b");
+    let d = &mut w.devices[0];
+    d.member.sync(&mut d.store, &w.fleet, &clock).await.unwrap();
+    w.hub
+        .round(&mut w.hub_store, &w.fleet, &clock)
+        .await
+        .unwrap();
+    put(&w.devices[1].root.join("three.txt"), "3");
+    w.depot
+        .inject(b, Op::OpenUpload, Fault::Before(ChannelError::Network));
+    let d = &mut w.devices[1];
+    let first = d.member.sync(&mut d.store, &w.fleet, &clock).await;
+    assert!(first.is_err(), "{first:?}");
+    w.settle().await;
+    w.same();
+    assert_eq!(w.tree(1).get("one.txt"), Some(&Some("1b".to_owned())));
+    assert!(w.devices.iter().all(|d| d.member.pending() == 0));
+    // What the failed round had read but not committed was read again and committed: after a
+    // restart the replica is the hub's.
+    w.reopen(1);
+    w.settle().await;
+    assert!(w.devices[1].member.replica() == w.hub.state());
+}
+
+/// A directory recreated with the same content (a checkout, a copy back) is the same entries,
+/// bound again by place, parents first: nothing is deleted anywhere (review of R3c, I2).
+#[tokio::test(flavor = "current_thread")]
+async fn a_recreated_directory_is_not_a_delete() {
+    let mut w = world();
+    let root0 = w.devices[0].root.clone();
+    fs::create_dir_all(root0.join("Docs/Sub")).unwrap();
+    put(&root0.join("Docs/Sub/a.txt"), "a");
+    put(&root0.join("Docs/b.txt"), "b");
+    w.settle().await;
+    let p = |n: &str| root0.join(n).to_str().unwrap().to_owned();
+    sh(&["mv", &p("Docs"), &p("Docs.old")]);
+    sh(&["cp", "-r", &p("Docs.old"), &p("Docs")]);
+    sh(&["rm", "-r", &p("Docs.old")]);
+    w.settle().await;
+    w.same();
+    assert_eq!(w.tree(1).len(), 4, "{:?}", w.tree(1));
+    assert!(trashed(&w.devices[1].trash).is_empty());
+}
+
+/// After a restart, an entry left at a temporary name keeps its real place and goes back there;
+/// the temporary name never reaches another device (review of R3c, I3).
+#[tokio::test(flavor = "current_thread")]
+async fn an_entry_left_aside_by_a_crash_goes_back() {
+    let mut w = world();
+    put(&w.devices[0].root.join("a.txt"), "a");
+    w.settle().await;
+    let root1 = w.devices[1].root.clone();
+    sh(&[
+        "mv",
+        root1.join("a.txt").to_str().unwrap(),
+        root1.join("~cpfs-aside-0a0b").to_str().unwrap(),
+    ]);
+    w.reopen(1);
+    w.settle().await;
+    w.same();
+    assert_eq!(w.tree(0).keys().collect::<Vec<_>>(), ["a.txt"]);
+}
+
+/// A directory that cannot be read hides its content for a while; that is never a delete
+/// (I9; review of R3c, I1).
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_directory_is_not_a_delete() {
+    let mut w = world();
+    fs::create_dir(w.devices[0].root.join("Docs")).unwrap();
+    put(&w.devices[0].root.join("Docs/a.txt"), "a");
+    w.settle().await;
+    let docs = w.devices[1].root.join("Docs");
+    sh(&["chmod", "000", docs.to_str().unwrap()]);
+    w.settle().await;
+    sh(&["chmod", "755", docs.to_str().unwrap()]);
+    assert_eq!(w.tree(0).get("Docs/a.txt"), Some(&Some("a".to_owned())));
+    w.settle().await;
+    w.same();
+    assert!(trashed(&w.devices[0].trash).is_empty());
 }

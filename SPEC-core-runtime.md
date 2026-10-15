@@ -29,9 +29,18 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 - Nội dung rời máy là blob tải lên **trước** khi đề xuất mang nó vào outbox; blob tải về theo `ver_content.by`, chỉ nhận đúng nội dung đã ký, rồi `replace`/`create_file`.
 - Thao tác đĩa trả lỗi thì bỏ qua bước đó (vòng sau thử lại hay `reconcile` tự xử lý); lỗi cần người dùng vào `findings`. Lỗi mạng dừng cả vòng.
 - Đề xuất move vào tên mà một đề xuất khác cùng batch giải phóng (move đi hay xóa) được xếp sau nó: chuỗi đổi tên (b→c rồi a→b) tới đúng như người dùng làm. Vòng tròn (a↔b) giữ thứ tự: hub cho một bên tên conflict, không mất bản nào (giới hạn đã biết; xử lý trọn cần hub phân xử move theo nhóm).
-- Áp lệnh xóa thư mục: nếu mọi thứ bên trong cũng bị xóa và còn đúng bản mong đợi thì cả thư mục vào thùng rác một lần (khôi phục nguyên khối, ADR-007 §3); có con bị sửa cục bộ thì xóa từng con đúng bản, con bị sửa ở lại và được đề xuất (sửa thắng xóa).
-- Giới hạn: entry dời tạm (`~cpfs-aside-*`) chỉ nhớ trong RAM; crash giữa chừng để lại một item thấy được (không mất gì). Batch bị hub từ chối cả batch chỉ được báo (`findings`), đề xuất trong đó còn treo. Luật 10 phút của trình soạn thảo (ADR-003 §7) chưa làm.
+- Áp lệnh xóa thư mục: từng file con được kiểm đúng bản rồi vào thùng rác; thư mục chỉ vào thùng rác khi **đã rỗng trên đĩa** (kể cả tên bị ignore), để không file nào chưa kiểm bị dời đi (review R3c, I4). Con bị sửa cục bộ ở lại và được đề xuất (sửa thắng xóa).
+- **Vòng thất bại không để lại gì nửa vời** (review R3c, C1): mọi lỗi trước commit làm member nạp lại trạng thái từ store (replica, lớp b, `file_ids`, outbox, mark segment); vòng sau đọc lại segment và làm lại.
+- **Không suy ra xóa từ lỗi đọc** (I9; review R3c, I1): thư mục con không liệt kê được (bị từ chối quyền, bị dời giữa lúc quét) làm nội dung của nó thành "không biết" (`Scan::unknown`), không bao giờ thành "vắng".
+- Gắn lại định danh chạy cha trước con và lặp tới khi yên (thư mục được tạo lại cả cây, review R3c, I2). Entry đang ở tên dời tạm sau một lần restart lấy lại chỗ thật từ lớp (b) (review R3c, I3); một tên dời tạm không ai biết chỉ được báo, không bao giờ thành item mới.
+- `findings` không trùng lặp; lỗi không tự hết (file quá lớn, quyền) không làm member "đang bận" mãi (review R3c, I5). Phiên bản còn dưới tên `.cpfs-tmp-*` được đếm và báo (review R3c, I6).
+- Giới hạn: batch bị hub từ chối cả batch chỉ được báo (`findings`), đề xuất trong đó còn treo. Luật 10 phút của trình soạn thảo (ADR-003 §7) chưa làm.
 - Windows chờ kết quả `windows-probe` (D30).
+
+## R4. Vào fleet qua depot (`bootstrap`)
+
+- Gốc tin cậy ký trust list kế tiếp và đăng `trust/tl-<n>` (`publish_trust_list`); gửi lại sau khi mất phản hồi vô hại (cùng list, cùng byte). Mọi máy theo các list theo thứ tự, dừng ở số thiếu (`follow_trust`); tên lạ dưới `trust/` bị bỏ qua.
+- Hub bọc khóa item của một epoch cho từng thành viên (`publish_item_key`, `hub/i/<item>/kw/<epoch>/<member>`, domain gắn root, item, epoch và người nhận). Thành viên chỉ mở được bản của mình, do hub của term phát hành (`fetch_item_key`); chưa có thì `Ok(false)`.
 
 ## Kiểm chứng
 
@@ -45,4 +54,6 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 
 `tests/linux_disk.rs`: scan theo định danh, bỏ tên `.cpfs`/ignore; tạo không ghi đè; dời thư mục giữ con; thay chỉ khi đúng bản mong đợi, bản cũ vào thùng rác dưới tên thật; không có thùng rác thì giữ cạnh dưới tên conflict; file quá lớn, file biến mất.
 
-`tests/end_to_end.rs`: hai máy trên thư mục tạm thật + hub + `MemoryDepot`: tạo (cả tên tiếng Việt), sửa kiểu trình soạn thảo (file mới rename đè), đổi tên thư mục, xóa (vào thùng rác của máy kia), xóa thư mục (vào thùng rác nguyên khối), sửa file trong thư mục bị xóa ở máy kia (bản sửa còn), chuỗi đổi tên, đổi chéo (giữ cả hai bản), cùng tạo một tên ở hai máy, sửa đồng thời với xóa (sửa thắng), sửa đồng thời (giữ cả hai bản, một bản tên conflict), khởi động lại cả hai máy (một vòng là yên, không làm lại gì). Test này đã bắt hai lỗi của `index` (vị trí outbox dùng lại, đổi chéo file-id).
+`tests/end_to_end.rs`: hai máy trên thư mục tạm thật + hub + `MemoryDepot`: tạo (cả tên tiếng Việt), sửa kiểu trình soạn thảo (file mới rename đè), đổi tên thư mục, xóa (vào thùng rác của máy kia), xóa thư mục (vào thùng rác nguyên khối), sửa file trong thư mục bị xóa ở máy kia (bản sửa còn), chuỗi đổi tên, đổi chéo (giữ cả hai bản), cùng tạo một tên ở hai máy, sửa đồng thời với xóa (sửa thắng), sửa đồng thời (giữ cả hai bản, một bản tên conflict), khởi động lại cả hai máy (một vòng là yên, không làm lại gì). Test này đã bắt hai lỗi của `index` (vị trí outbox dùng lại, đổi chéo file-id). Sau review R3c: vòng thất bại sau khi đã áp segment (rồi restart: replica bằng hub), thư mục tạo lại cả cây (không xóa gì), entry kẹt ở tên dời tạm sau restart, thư mục không đọc được (không xóa gì). Ca đối chứng đột biến: bỏ nạp lại sau lỗi, bỏ "không biết" cho cây con → test fail.
+
+`tests/bootstrap.rs`: hai trust list theo thứ tự, tên lạ dưới `trust/`; khóa item chưa có → có; khóa của thành viên mở được batch ở hub; máy khác không mở được bản bọc cho thành viên; thiếu hub hay thiếu khóa thì từ chối.

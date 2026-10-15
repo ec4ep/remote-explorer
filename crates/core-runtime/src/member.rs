@@ -59,8 +59,11 @@ pub struct Member<C, D> {
     seg_prev: [u8; 32],
     dirty: BTreeSet<EntryId>,
     progress: bool,
-    /// What needs the user: rejected batches, holds, files sync cannot read or place.
-    pub findings: Vec<String>,
+    /// Directories whose content the last scan could not read.
+    unknown: BTreeSet<FileId>,
+    /// What needs the user (each once): rejected batches, holds, files sync cannot read or
+    /// place, leftover temp versions.
+    pub findings: BTreeSet<String>,
 }
 
 impl<C: Channel, D: Disk> Member<C, D> {
@@ -69,19 +72,47 @@ impl<C: Channel, D: Disk> Member<C, D> {
         disk: D,
         device: DeviceId,
         kind: DeviceKind,
-        item: SyncItemId,
         store: &Store,
     ) -> Result<Self, RuntimeError> {
+        let mut member = Self {
+            link,
+            disk,
+            device,
+            kind,
+            replica: Canonical::new(),
+            synced: BTreeMap::new(),
+            file_of: BTreeMap::new(),
+            entry_of: BTreeMap::new(),
+            flying: BTreeMap::new(),
+            view: BTreeMap::new(),
+            hashes: BTreeMap::new(),
+            staged: BTreeMap::new(),
+            unknown: BTreeSet::new(),
+            seg_name: None,
+            seg_prev: [0; 32],
+            dirty: BTreeSet::new(),
+            progress: false,
+            findings: BTreeSet::new(),
+        };
+        member.restore(store)?;
+        Ok(member)
+    }
+
+    /// Everything that survives a restart, from the store. Also run after a failed round: the
+    /// round's changes in memory (applied events, settled proposals, new mappings) were not
+    /// committed and must not be taken as done (review of R3c, C1).
+    fn restore(&mut self, store: &Store) -> Result<(), RuntimeError> {
+        let item = self.item();
         let saved = store.load_member(item)?;
         let corrupt = RuntimeError::Store(StoreError::Corrupt);
-        let mut file_of = BTreeMap::new();
-        let mut entry_of = BTreeMap::new();
+        self.file_of.clear();
+        self.entry_of.clear();
         for (entry, bytes) in &saved.file_ids {
             let id = FileId::from_bytes(bytes).ok_or(corrupt)?;
-            file_of.insert(*entry, id);
-            entry_of.insert(id, *entry);
+            self.file_of.insert(*entry, id);
+            self.entry_of.insert(id, *entry);
         }
-        let seg_name = saved
+        self.seg_name = saved
             .marks
             .get(SEG_NAME)
             .map(|b| {
@@ -91,29 +122,14 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     .ok_or(corrupt)
             })
             .transpose()?;
-        let seg_prev = match saved.marks.get(SEG_PREV) {
+        self.seg_prev = match saved.marks.get(SEG_PREV) {
             None => [0; 32],
             Some(b) => b.as_slice().try_into().map_err(|_| corrupt)?,
         };
-        Ok(Self {
-            link,
-            disk,
-            device,
-            kind,
-            replica: store.load(item)?,
-            synced: saved.synced,
-            file_of,
-            entry_of,
-            flying: saved.outbox.into_iter().map(|(_, p)| (p.id, p)).collect(),
-            view: BTreeMap::new(),
-            hashes: BTreeMap::new(),
-            staged: BTreeMap::new(),
-            seg_name,
-            seg_prev,
-            dirty: BTreeSet::new(),
-            progress: false,
-            findings: Vec::new(),
-        })
+        self.replica = store.load(item)?;
+        self.synced = saved.synced;
+        self.flying = saved.outbox.into_iter().map(|(_, p)| (p.id, p)).collect();
+        Ok(())
     }
 
     /// Proposals sent or queued whose result has not arrived.
@@ -138,8 +154,23 @@ impl<C: Channel, D: Disk> Member<C, D> {
         &mut self.disk
     }
 
-    /// One round. Returns whether anything happened or is still waiting on the hub.
+    /// One round. Returns whether anything happened or is still waiting on the hub. After an
+    /// error the member's memory is restored from the store, so the next round redoes what was
+    /// not committed.
     pub async fn sync(
+        &mut self,
+        store: &mut Store,
+        fleet: &Fleet,
+        clock: &dyn Clock,
+    ) -> Result<bool, RuntimeError> {
+        let result = self.round(store, fleet, clock).await;
+        if result.is_err() {
+            self.restore(store)?;
+        }
+        result
+    }
+
+    async fn round(
         &mut self,
         store: &mut Store,
         fleet: &Fleet,
@@ -159,9 +190,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
         for p in &proposals {
             self.flying.insert(p.id, p.clone());
         }
-        // Removals first: a file id may pass from one entry to another (`file_ids` is unique).
-        let mut dirty: Vec<EntryId> = self.dirty.iter().copied().collect();
-        dirty.sort_by_key(|e| self.file_of.contains_key(e));
+        let dirty: Vec<EntryId> = self.dirty.iter().copied().collect();
         let synced: Vec<_> = dirty
             .iter()
             .map(|e| (*e, self.synced.get(e).cloned()))
@@ -196,7 +225,15 @@ impl<C: Channel, D: Disk> Member<C, D> {
 
     /// Reads the disk again and hashes files whose size or mtime changed.
     fn refresh(&mut self) -> Result<(), RuntimeError> {
-        self.view = self.disk.scan().map_err(disk_error)?.nodes.clone();
+        let scan = self.disk.scan().map_err(disk_error)?;
+        self.view = scan.nodes.clone();
+        self.unknown = scan.unknown.clone();
+        if scan.leftovers > 0 {
+            self.findings.insert(format!(
+                "{} version(s) left under a temp name",
+                scan.leftovers
+            ));
+        }
         self.hashes.retain(|id, _| self.view.contains_key(id));
         let files: Vec<(FileId, u64, i128)> = self
             .view
@@ -225,6 +262,22 @@ impl<C: Channel, D: Disk> Member<C, D> {
         }
         self.staged.retain(|id, _| self.view.contains_key(id));
         self.rebind();
+        // An entry still at a temporary name after a restart keeps the place layer (b) gives it.
+        let aside: Vec<(FileId, EntryId)> = self
+            .view
+            .iter()
+            .filter(|(id, n)| {
+                n.name.as_str().starts_with(ASIDE_PREFIX) && !self.staged.contains_key(id)
+            })
+            .filter_map(|(id, _)| self.entry_of.get(id).map(|e| (*id, *e)))
+            .collect();
+        for (id, entry) in aside {
+            if let Some(synced) = self.synced.get(&entry)
+                && let Some(parent) = self.dir_file(synced.parent)
+            {
+                self.staged.insert(id, (parent, synced.name.clone()));
+            }
+        }
         Ok(())
     }
 
@@ -232,13 +285,31 @@ impl<C: Channel, D: Disk> Member<C, D> {
     /// saving through a temp file and a rename) is an edit of that entry, not a delete and a
     /// create. The place comes from layer (b), so this holds across a restart too.
     fn rebind(&mut self) {
-        let lost: Vec<(EntryId, FileId)> = self
-            .file_of
-            .iter()
-            .filter(|(_, id)| !self.view.contains_key(id))
-            .map(|(e, id)| (*e, *id))
-            .collect();
-        for (entry, _) in lost {
+        // Parents first, and again while anything moved: a recreated directory must be bound
+        // before its children can be found in it (review of R3c, I2).
+        loop {
+            let mut lost: Vec<EntryId> = self
+                .file_of
+                .iter()
+                .filter(|(_, id)| !self.view.contains_key(id))
+                .map(|(e, _)| *e)
+                .collect();
+            lost.sort_by_key(|e| self.depth(*e));
+            let before = lost.len();
+            self.rebind_once(&lost);
+            let after = self
+                .file_of
+                .values()
+                .filter(|id| !self.view.contains_key(id))
+                .count();
+            if after == before {
+                return;
+            }
+        }
+    }
+
+    fn rebind_once(&mut self, lost: &[EntryId]) {
+        for entry in lost.iter().copied() {
             let Some(synced) = self.synced.get(&entry) else {
                 continue;
             };
@@ -258,11 +329,14 @@ impl<C: Channel, D: Disk> Member<C, D> {
         }
     }
 
+    /// A disk step that did not happen. Only a step that may succeed by itself later counts as
+    /// progress; anything else is told to the user once and does not keep the member busy.
     fn note(&mut self, e: DiskError) {
-        if matches!(e.class(), ErrorClass::NeedsUser | ErrorClass::Invariant) {
-            self.findings.push(e.code().to_owned());
+        if e.class() == ErrorClass::Retryable {
+            self.progress = true;
+        } else {
+            self.findings.insert(e.code().to_owned());
         }
-        self.progress = true;
     }
 
     fn map(&mut self, id: FileId, entry: EntryId) {
@@ -419,7 +493,8 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 Ok(Some(p.id))
             }
             Event::BatchReject { device, code, .. } if *device == self.device => {
-                self.findings.push(format!("batch reject {}", code.code()));
+                self.findings
+                    .insert(format!("batch reject {}", code.code()));
                 Ok(None)
             }
             _ => Ok(None),
@@ -455,8 +530,12 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     self.set_synced(entry, Some(synced));
                 }
             }
-            AfterReject::Rebuild => self.findings.push("rebuild".into()),
-            AfterReject::Hold(code) => self.findings.push(format!("hold {}", code.code())),
+            AfterReject::Rebuild => {
+                self.findings.insert("rebuild".into());
+            }
+            AfterReject::Hold(code) => {
+                self.findings.insert(format!("hold {}", code.code()));
+            }
         }
     }
 
@@ -467,7 +546,8 @@ impl<C: Channel, D: Disk> Member<C, D> {
         };
         let (parent, logical) = self
             .staged
-            .remove(&id)
+            .get(&id)
+            .cloned()
             .unwrap_or((node.parent, node.name.clone()));
         let taken: BTreeSet<String> = self
             .view
@@ -477,10 +557,12 @@ impl<C: Channel, D: Disk> Member<C, D> {
             .collect();
         let Ok(name) = conflict_name(&logical, self.kind, now, |k| taken.contains(k.as_str()))
         else {
-            self.findings.push("conflict name".into());
+            self.findings.insert("conflict name".into());
             return;
         };
-        self.rename(id, parent, name);
+        if self.rename(id, parent, name) {
+            self.staged.remove(&id);
+        }
     }
 
     /// Renames on disk and in the view; `false` when the disk refused.
@@ -506,6 +588,9 @@ impl<C: Channel, D: Disk> Member<C, D> {
             return Seen::Absent;
         };
         let Some(node) = self.view.get(&id).cloned() else {
+            if self.under_unknown(entry) {
+                return Seen::Unknown;
+            }
             self.unmap(entry);
             return Seen::Absent;
         };
@@ -536,6 +621,28 @@ impl<C: Channel, D: Disk> Member<C, D> {
             name,
             sha256,
         })
+    }
+
+    /// Whether a directory above `entry` (by layer b) could not be read in this scan: then the
+    /// entry is unknown, never absent (I9; review of R3c, I1).
+    fn under_unknown(&self, entry: EntryId) -> bool {
+        let mut at = self.synced.get(&entry).and_then(|s| s.parent);
+        let mut steps = 0;
+        while let Some(parent) = at {
+            if self
+                .file_of
+                .get(&parent)
+                .is_some_and(|id| self.unknown.contains(id))
+            {
+                return true;
+            }
+            at = self.synced.get(&parent).and_then(|s| s.parent);
+            steps += 1;
+            if steps > 255 {
+                break;
+            }
+        }
+        false
     }
 
     fn depth(&self, entry: EntryId) -> usize {
@@ -589,18 +696,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
             }
             self.name_step(entry, canonical.as_ref(), plan.name, &mut proposals)?;
         }
-        // A directory whose whole content goes with it is trashed whole (ADR-007 §3: restored
-        // as one); its children are not trashed one by one.
-        let planned: BTreeMap<EntryId, Option<Sha256>> = removes.iter().copied().collect();
+        // Children first: each file is checked against what it must hold; a directory goes only
+        // once nothing is left in it (review of R3c, I4).
         for (entry, expect) in removes.into_iter().rev() {
-            let inside_whole = self
-                .replica
-                .entry(&entry)
-                .and_then(|s| s.parent)
-                .is_some_and(|parent| self.goes_whole(parent, &planned));
-            if !inside_whole {
-                self.remove(entry, expect, round.now);
-            }
+            self.remove(entry, expect, round.now);
         }
         self.unstage();
         // A directory delete goes after its children's (ADR-003 §5.1).
@@ -746,7 +845,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     return Ok(());
                 };
                 if content.size > MAX_FILE {
-                    self.findings.push("too large to place".into());
+                    self.findings.insert("too large to place".into());
                     return Ok(());
                 }
                 let data = match self
@@ -757,7 +856,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     Ok(data) => data,
                     // Not exactly the signed content: never placed (A1).
                     Err(e) if e.class() == ErrorClass::Rejected => {
-                        self.findings.push(e.code().to_owned());
+                        self.findings.insert(e.code().to_owned());
                         return Ok(());
                     }
                     Err(e) => return Err(e),
@@ -891,31 +990,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
         }
     }
 
-    /// Whether directory `dir` and everything under it on this disk are planned removals that
-    /// still hold what they are expected to (so trashing `dir` trashes only expected versions).
-    fn goes_whole(&self, dir: EntryId, planned: &BTreeMap<EntryId, Option<Sha256>>) -> bool {
-        let (Some(expect), Some(id)) = (planned.get(&dir), self.file_of.get(&dir)) else {
-            return false;
-        };
-        if expect.is_some() {
-            return false;
-        }
-        self.subtree(*id).iter().skip(1).all(|i| {
-            let Some(entry) = self.entry_of.get(i) else {
-                return false;
-            };
-            let on_disk = match self.view.get(i) {
-                Some(n) if n.dir => None,
-                Some(_) => self.hashes.get(i).map(|(_, _, s)| *s),
-                None => return false,
-            };
-            planned.get(entry) == Some(&on_disk)
-                && (on_disk.is_some() || self.view.get(i).is_some_and(|n| n.dir))
-        })
-    }
-
     fn remove(&mut self, entry: EntryId, expect: Option<Sha256>, now: CivilDateTime) {
-        self.progress = true;
         let Some(id) = self.file_of.get(&entry).copied() else {
             return;
         };
@@ -946,6 +1021,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
             self.note(e);
             return;
         }
+        self.progress = true;
         for gone in inside {
             self.view.remove(&gone);
             self.hashes.remove(&gone);
@@ -1026,6 +1102,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     if node.dir {
                         queue.push(Some(id));
                     }
+                    continue;
+                }
+                // Only sync moves entries to such a name, and it knows them: an unknown one is a
+                // leftover for the user, never a new item to send everywhere.
+                if node.name.as_str().starts_with(ASIDE_PREFIX) {
+                    self.findings
+                        .insert("entry left at a temporary name".into());
                     continue;
                 }
                 let parent = match dir {
