@@ -11,8 +11,14 @@
   <header>
     <h1>Đồng bộ thư mục</h1>
     <p id="state">Đang kết nối với agent…</p>
+    <nav>
+      <button type="button" data-tab="overview" class="tab active">Tổng quan</button>
+      <button type="button" data-tab="shares" class="tab">Thư mục chia sẻ</button>
+      <button type="button" data-tab="browse" class="tab">Duyệt máy khác</button>
+    </nav>
   </header>
-  <main>
+
+  <main id="tab-overview" class="grid">
     <section>
       <h2>Máy này</h2>
       <div id="me"></div>
@@ -25,6 +31,46 @@
       <h2>Thiết bị</h2>
       <ul id="devices"></ul>
     </section>
+  </main>
+
+  <main id="tab-shares" class="grid" hidden>
+    <section>
+      <h2>Thư mục máy này chia sẻ</h2>
+      <p class="muted">Máy khác trong nhóm chỉ thấy các thư mục ở đây, không bao giờ thấy đường dẫn trên máy này. Bỏ chia sẻ không xóa gì trên đĩa.</p>
+      <div id="share-list"></div>
+    </section>
+    <section>
+      <h2>Chia sẻ thêm một thư mục</h2>
+      <div class="row">
+        <button type="button" id="pick-up">Lên một cấp</button>
+        <span id="pick-path" class="path"></span>
+      </div>
+      <ul id="pick-dirs" class="dirs"></ul>
+      <div class="row">
+        <input id="pick-label" type="text" maxlength="200" placeholder="Tên hiển thị (mặc định: tên thư mục)">
+      </div>
+      <div class="row">
+        <label><input id="pick-modify" type="checkbox"> Cho phép máy khác tạo, đổi tên, xóa vào thùng rác</label>
+      </div>
+      <div class="row">
+        <button type="button" id="pick-share">Chia sẻ thư mục này</button>
+      </div>
+      <p id="pick-message" class="warn"></p>
+    </section>
+  </main>
+
+  <main id="tab-browse" hidden>
+    <div class="explorer">
+      <aside id="tree"></aside>
+      <section class="pane">
+        <nav id="crumbs" class="crumbs"></nav>
+        <p id="browse-state" class="muted">Chọn một thư mục chia sẻ của máy khác ở bên trái.</p>
+        <table id="entries" hidden>
+          <thead><tr><th>Tên</th><th class="num">Kích thước</th><th>Sửa lúc</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+    </div>
   </main>
 </body>
 </html>

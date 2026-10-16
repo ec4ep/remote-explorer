@@ -41,6 +41,13 @@ pub use link::{
     BATCH_POS, BATCH_PROPOSALS, Link, Outgoing, Pulled, SEG_NAME, SEG_PREV, SENT, Sealed,
 };
 pub use member::Member;
+/// What the hosts need of the browse crate's types, through this crate (CAPABILITY-MAP §3: only
+/// `core-runtime` depends on `browse`).
+pub mod browse {
+    pub use cpfs_browse::{
+        Entry, EntryKind, Listed, OpId, OpKind, Perms, Share, ShareId, ShareInfo, Summary,
+    };
+}
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub use remote::{
     BUSY_FOR, Cached, LIST_LIFETIME_MS, OpState, OpView, Remote, RemoteStatus, SUMMARY_EVERY,

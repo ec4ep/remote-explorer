@@ -213,8 +213,13 @@ mod agent {
         }
     }
 
+    /// How often the remote features come back while something is going on (ADR-010 §2).
+    const REMOTE_EVERY: Duration = Duration::from_secs(3);
+
     /// Starts (again after a failure that may clear by itself) and runs rounds every `interval`;
-    /// `limit` rounds at most (tests), forever otherwise.
+    /// `limit` rounds at most (tests), forever otherwise. Between two sync rounds run the rounds
+    /// of the remote features: every `REMOTE_EVERY` while busy, at once when the UI queued
+    /// something.
     pub async fn serve<F, Fut>(
         mut start: F,
         interval: Duration,
@@ -225,6 +230,8 @@ mod agent {
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<Agent, String>>,
     {
+        let clock = clock();
+        let mut remote_error: Option<String> = None;
         let mut rounds = 0;
         while limit.is_none_or(|l| rounds < l) {
             let mut agent = match start().await {
@@ -238,6 +245,7 @@ mod agent {
                 }
             };
             say!("started: device {}", agent.device_id().short());
+            shared.attach(agent.remote());
             while limit.is_none_or(|l| rounds < l) {
                 let round = agent.round().await;
                 rounds += 1;
@@ -255,11 +263,41 @@ mod agent {
                 } else {
                     say_err!("{line}");
                 }
-                tokio::time::sleep(interval).await;
                 if restart {
+                    tokio::time::sleep(interval).await;
                     break;
                 }
+                let next = clock.mono().checked_add(interval);
+                loop {
+                    let remote = agent.remote_round().await;
+                    let code = remote.as_ref().err().map(|e| e.code().to_owned());
+                    // One line when the remote features start failing or recover, not each try.
+                    if code != remote_error {
+                        match &code {
+                            Some(c) => say_err!("remote error={c}"),
+                            None => say!("remote ok"),
+                        }
+                        remote_error.clone_from(&code);
+                    }
+                    shared.remote_round(code);
+                    let left = next
+                        .and_then(|n| n.since(clock.mono()))
+                        .unwrap_or(Duration::ZERO);
+                    let wait = if remote.unwrap_or(false) {
+                        REMOTE_EVERY.min(left)
+                    } else {
+                        left
+                    };
+                    if wait.is_zero() {
+                        break;
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(wait) => {}
+                        () = shared.woken() => {}
+                    }
+                }
             }
+            shared.detach();
         }
         Ok(())
     }
@@ -543,5 +581,149 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(line, "revoked: trust list 3");
+    }
+
+    /// The local UI of one device browses a folder another device shares, through two real
+    /// agents and the depot on loopback (SPEC-control-api CA2, S2).
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_ui_lists_a_folder_another_device_shares() {
+        use super::ui::Ui;
+        use hyper::{HeaderMap, Method, StatusCode, header::HeaderValue};
+        use serde_json::Value;
+
+        let base = tempfile::tempdir().unwrap();
+        let root_id = load_or_create_identity(&base.path().join("root/state")).unwrap();
+        let phone_id = load_or_create_identity(&base.path().join("phone/state")).unwrap();
+        let depot_id = load_or_create_identity(&base.path().join("depot")).unwrap();
+        let depot = Arc::new(Depot {
+            store: Arc::new(Store::in_memory(root_id.public().device_id(), u64::MAX).unwrap()),
+            gate: Gate::new(
+                HOST,
+                root_id.public(),
+                Limits {
+                    per_second: 1e9,
+                    burst: 1e9,
+                },
+            ),
+            clock: clock(),
+            log: None,
+            key: depot_id.duplicate(),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_stop, shutdown) = watch::channel(false);
+        tokio::spawn(serve_depot(listener, depot, shutdown));
+        let depot_hex = public_hex(&depot_id.public());
+        let root_hex = public_hex(&root_id.public());
+        let config = |name: &str, kind: &str| {
+            parse_agent_config(&config_text(base.path(), name, kind, &depot_hex, &root_hex))
+                .unwrap()
+        };
+        let (root_config, phone_config) = (config("root", "ubuntu"), config("phone", "android"));
+        init_root(&root_config).unwrap();
+        init_root(&phone_config).unwrap();
+        let route = || loopback_route(port).unwrap();
+        let mut root = Agent::start_with(root_config, route(), clock())
+            .await
+            .unwrap();
+        root.admit(phone_id.public(), DeviceKind::Android)
+            .await
+            .unwrap();
+        let mut phone = Agent::start_with(phone_config, route(), clock())
+            .await
+            .unwrap();
+
+        let ui = Ui {
+            token: "cd".repeat(32),
+            port: 47390,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("127.0.0.1:47390"));
+        let bearer = format!("Bearer {}", "cd".repeat(32));
+        headers.insert("authorization", HeaderValue::from_str(&bearer).unwrap());
+        let call = |shared: &Shared, method: Method, target: &str, body: &str| {
+            let reply = ui.respond(&method, target, &headers, body.as_bytes(), shared);
+            let status = reply.status();
+            let bytes = futures_lite_body(reply);
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        };
+        let (at_root, at_phone) = (Shared::default(), Shared::default());
+        at_root.attach(root.remote());
+        at_phone.attach(phone.remote());
+
+        let docs = base.path().join("root/Docs");
+        fs::create_dir_all(docs.join("sub")).unwrap();
+        fs::File::create_new(docs.join("a.txt"))
+            .unwrap()
+            .write_all(b"abc")
+            .unwrap();
+        let body = serde_json::json!({ "path": docs.to_str().unwrap() }).to_string();
+        let (status, shared) = call(&at_root, Method::POST, "/api/v1/shares", &body);
+        assert_eq!(status, StatusCode::CREATED);
+        let share = shared["id"].as_str().unwrap().to_owned();
+        root.remote_round().await.unwrap();
+        phone.remote_round().await.unwrap();
+
+        let device = root_id.public().device_id();
+        let (_, summary) = call(
+            &at_phone,
+            Method::GET,
+            &format!("/api/v1/remote/{device}/summary"),
+            "",
+        );
+        assert_eq!(summary["summary"]["shares"][0]["id"], share.as_str());
+        assert_eq!(summary["summary"]["shares"][0]["label"], "Docs");
+        assert_eq!(summary["summary"]["shares"][0]["modify"], false);
+
+        let mut ask = async |dir: &str| {
+            let (status, asked) = call(
+                &at_phone,
+                Method::POST,
+                &format!("/api/v1/remote/{device}/{share}/list"),
+                &serde_json::json!({ "dir": dir }).to_string(),
+            );
+            assert_eq!(status, StatusCode::OK);
+            let op = asked["op"].as_str().unwrap().to_owned();
+            phone.remote_round().await.unwrap();
+            root.remote_round().await.unwrap();
+            phone.remote_round().await.unwrap();
+            call(&at_phone, Method::GET, &format!("/api/v1/ops/{op}"), "").1
+        };
+        let listed = ask("").await;
+        assert_eq!(listed["state"], "listed");
+        let entries = &listed["listing"]["entries"];
+        assert_eq!(entries[0]["name"], "a.txt");
+        assert_eq!(entries[0]["kind"], "file");
+        assert_eq!(entries[0]["size"], 3);
+        let stamp = entries[0]["stamp"].as_str().unwrap();
+        assert_eq!(stamp.split(':').count(), 4);
+        assert_eq!(entries[1]["kind"], "dir");
+        assert_eq!(listed["listing"]["truncated"], false);
+        let refused = ask("missing").await;
+        assert_eq!(
+            (&refused["state"], &refused["code"]),
+            (&Value::from("refused"), &Value::from("fs.not_found"))
+        );
+        assert_eq!(refused["listing"], Value::Null);
+    }
+
+    /// The whole body of a reply, read without a runtime of its own.
+    fn futures_lite_body(
+        reply: hyper::Response<http_body_util::Full<hyper::body::Bytes>>,
+    ) -> Vec<u8> {
+        use http_body_util::BodyExt;
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+        let mut collect = pin!(reply.into_body().collect());
+        match collect
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(body) => body.unwrap().to_bytes().to_vec(),
+            Poll::Pending => panic!("a full body is ready at once"),
+        }
     }
 }

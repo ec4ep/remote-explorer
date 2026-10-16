@@ -41,12 +41,84 @@ h2 { font-size: 16px; margin: 0 0 8px; }
 
 #state { margin: 4px 0 0; color: var(--muted); }
 
-main {
+[hidden] { display: none !important; }
+
+header nav { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+.tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.link {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  padding: 2px 0;
+  text-align: left;
+}
+button.share { display: block; }
+button.current { font-weight: 600; }
+
+input[type="text"] {
+  flex: 1;
+  min-width: 160px;
+  padding: 4px 8px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+main { padding: 16px 24px; }
+
+main.grid {
   display: grid;
   gap: 16px;
-  padding: 16px 24px;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
 }
+
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+
+.dirs {
+  list-style: none;
+  padding: 4px 8px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.explorer {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(200px, 280px) 1fr;
+}
+@media (max-width: 720px) {
+  .explorer { grid-template-columns: 1fr; }
+}
+
+#tree {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 16px;
+}
+.device { margin-bottom: 14px; }
+.device-name { font-weight: 600; }
+.crumbs { margin: 0 0 8px; word-break: break-all; }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 500; }
+.num { text-align: right; white-space: nowrap; }
 
 section {
   background: var(--panel);

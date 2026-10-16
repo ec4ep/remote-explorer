@@ -35,3 +35,116 @@ export function stateLine(status) {
 export function count(n, unit) {
   return n === 0 ? `không có ${unit}` : `${n} ${unit}`;
 }
+
+/** A size in bytes, Vietnamese style ("512 B", "1,5 KB", "2,3 GB"). */
+export function formatSize(bytes) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = Number(bytes);
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const text = unit === 0 ? String(value) : value.toFixed(1).replace(".", ",");
+  return `${text} ${units[unit]}`;
+}
+
+function two(n) {
+  return String(n).padStart(2, "0");
+}
+
+/** A time (Unix ms) in this machine's time zone, "16/10/2026 14:03". */
+export function formatTime(ms) {
+  const d = new Date(ms);
+  return `${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** How old something is, said plainly ("vừa xong", "5 phút trước", "2 giờ trước", "3 ngày trước"). */
+export function age(atMs, nowMs) {
+  const minutes = Math.floor(Math.max(0, nowMs - atMs) / 60000);
+  if (minutes < 1) return "vừa xong";
+  if (minutes < 60) return `${minutes} phút trước`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} giờ trước`;
+  return `${Math.floor(hours / 24)} ngày trước`;
+}
+
+/** Folders first, then by name as people read it (case and accents set aside first). */
+export function sortEntries(entries) {
+  const rank = (e) => (e.kind === "dir" ? 0 : 1);
+  return [...entries].sort(
+    (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "vi", { sensitivity: "base" }) || (a.name < b.name ? -1 : 1),
+  );
+}
+
+/** The path of `name` inside `dir` ("" is the share's root). */
+export function childPath(dir, name) {
+  return dir ? `${dir}/${name}` : name;
+}
+
+/** The steps from the share's root to `dir`: [{ label, dir }], the root first. */
+export function crumbs(rootLabel, dir) {
+  const steps = [{ label: rootLabel, dir: "" }];
+  let path = "";
+  for (const name of dir ? dir.split("/") : []) {
+    path = childPath(path, name);
+    steps.push({ label: name, dir: path });
+  }
+  return steps;
+}
+
+const OP_MESSAGES = {
+  "op.no_answer": "Máy kia không trả lời (có thể đang tắt hoặc không có mạng).",
+  "op.no_share": "Máy kia không còn chia sẻ thư mục này.",
+  "op.expired": "Lệnh đã hết hạn trước khi gửi được.",
+  "op.busy": "Máy kia đang có quá nhiều lệnh, thử lại sau.",
+  "op.from_future": "Đồng hồ của hai máy lệch nhau quá nhiều.",
+  "op.lifetime": "Đồng hồ của hai máy lệch nhau quá nhiều.",
+  "fs.not_found": "Thư mục này không còn nữa.",
+  "fs.nested_root": "Đây là gốc của một thư mục đồng bộ hay chia sẻ khác: mở nó từ chính nó.",
+  "fs.symlink": "Đây là liên kết (symlink): không đi theo.",
+  "fs.not_a_directory": "Đây không phải thư mục.",
+  "fs.denied": "Máy kia không có quyền đọc thư mục này.",
+  "fs.marker_missing": "Thư mục chia sẻ trên máy kia đã bị đổi hay mất dấu.",
+  "fs.root_missing": "Thư mục chia sẻ trên máy kia không còn nữa.",
+  "fs.mount_boundary": "Thư mục này nằm trên ổ khác: không đi qua.",
+};
+
+/** What a refused or failed operation means for the user; the code itself when unknown. */
+export function opMessage(code) {
+  if (OP_MESSAGES[code]) return OP_MESSAGES[code];
+  if (String(code).startsWith("path.")) return `Tên không hợp lệ trên máy kia (${code}).`;
+  return `Lỗi: ${code}`;
+}
+
+const SHARE_MESSAGES = {
+  "share.not_found": "Không tìm thấy thư mục này.",
+  "share.not_utf8": "Đường dẫn có ký tự không đọc được.",
+  "share.inside_sync_root": "Thư mục nằm bên trong thư mục đồng bộ: hãy chia sẻ chính thư mục đồng bộ.",
+  "share.inside_state": "Đây là thư mục riêng của agent (chứa khóa thiết bị): không chia sẻ được.",
+  "share.too_many": "Đã đủ 64 thư mục chia sẻ.",
+  "share.label": "Tên hiển thị không hợp lệ.",
+  "share.unknown": "Thư mục chia sẻ này không còn.",
+  "fs.marker_mismatch": "Thư mục đã có dấu .cpfs-root của một mục khác.",
+  "fs.denied": "Không có quyền ghi dấu .cpfs-root vào thư mục này.",
+  "ui.not_ready": "Agent chưa khởi động xong.",
+};
+
+/** Why sharing a folder did not work. */
+export function shareMessage(code) {
+  return SHARE_MESSAGES[code] ?? `Lỗi: ${code}`;
+}
+
+/** `name` inside the local folder `dir`, with the separator that folder already uses. */
+export function joinLocal(dir, name) {
+  const separator = dir.includes("\\") ? "\\" : "/";
+  return dir.endsWith(separator) ? `${dir}${name}` : `${dir}${separator}${name}`;
+}
+
+/** One line under a listing: when the other device made it and what it holds. */
+export function listingLine(listing) {
+  const parts = [`Cập nhật lúc ${formatTime(listing.at_ms)}`, `${listing.entries.length} mục`];
+  if (listing.truncated) parts.push("chỉ hiện một phần (thư mục quá lớn)");
+  if (listing.not_utf8) parts.push(`${listing.not_utf8} tên không đọc được`);
+  return parts.join(" · ");
+}

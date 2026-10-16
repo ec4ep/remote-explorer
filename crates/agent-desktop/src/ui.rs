@@ -1,27 +1,41 @@
 //! The local UI and its API (SPEC-control-api, D53): served on 127.0.0.1 only, behind an access
 //! token, a host check against DNS rebinding and an origin check on writes. Requests are answered
-//! from the status the agent's loop leaves after each round, so the UI never waits on a round.
-use cpfs_core_runtime::AgentStatus;
-use cpfs_core_types::DeviceKind;
-use http_body_util::Full;
+//! from the status the agent's loop leaves after each round and from its `Remote`, so the UI
+//! never waits on a round: what needs the depot is queued, and the loop is woken for it.
+use cpfs_core_runtime::{
+    AgentStatus, Cached, OpState, OpView, Remote,
+    browse::{EntryKind, OpId, OpKind, Perms, ShareInfo, Summary},
+};
+use cpfs_core_types::{DeviceId, DeviceKind, SyncItemId};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     HeaderMap, Method, Response, StatusCode,
     body::Bytes,
     header::{self, HeaderValue},
 };
 use serde_json::{Value, json};
-use std::sync::{Mutex, PoisonError};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+/// Request bodies above this are refused before they are read whole.
+const MAX_BODY: usize = 64 * 1024;
+/// Folders of one local directory shown to choose from.
+const MAX_DIRS: usize = 5_000;
 
 const INDEX: &str = include_str!("../ui/index.html");
 const APP: &str = include_str!("../ui/app.js");
 const FORMAT: &str = include_str!("../ui/format.js");
 const STYLE: &str = include_str!("../ui/style.css");
 
-/// What the agent's loop leaves after each round, and the UI's request to stop.
+/// What the agent's loop leaves after each round, the running agent's `Remote`, and the UI's
+/// requests to stop and to come back now.
 #[derive(Default)]
 pub struct Shared {
     inner: Mutex<Snapshot>,
     stop: tokio::sync::Notify,
+    wake: tokio::sync::Notify,
 }
 
 #[derive(Clone, Default)]
@@ -32,6 +46,9 @@ struct Snapshot {
     last_error: Option<String>,
     /// Why the agent is not started, when it is not.
     start_error: Option<String>,
+    remote: Option<Arc<Remote>>,
+    /// The last remote round's error code; `None` after a good one.
+    remote_error: Option<String>,
 }
 
 impl Shared {
@@ -74,6 +91,34 @@ impl Shared {
     /// Returns once the UI asked the agent to stop (the Windows shell's "Thoát").
     pub async fn stopped(&self) {
         self.stop.notified().await;
+    }
+
+    /// The started agent's shares and remote operations.
+    pub fn attach(&self, remote: Arc<Remote>) {
+        self.with(|s| s.remote = Some(remote));
+    }
+
+    /// The agent ended: its remote state is let go, so the next start can open it again.
+    pub fn detach(&self) {
+        self.with(|s| s.remote = None);
+    }
+
+    fn remote(&self) -> Option<Arc<Remote>> {
+        self.snapshot().remote
+    }
+
+    /// After a remote round: its error code, if any.
+    pub fn remote_round(&self, error: Option<String>) {
+        self.with(|s| s.remote_error = error);
+    }
+
+    /// Returns once the UI queued something for the depot (or changed the shares).
+    pub async fn woken(&self) {
+        self.wake.notified().await;
+    }
+
+    fn wake(&self) {
+        self.wake.notify_one();
     }
 }
 
@@ -162,18 +207,33 @@ impl Ui {
         a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
     }
 
-    /// Answers one request (SPEC-control-api CA1, CA2).
+    /// Answers one request without a body.
+    #[cfg(test)]
     pub fn handle(
         &self,
         method: &Method,
-        path: &str,
+        target: &str,
         headers: &HeaderMap,
+        shared: &Shared,
+    ) -> Reply {
+        self.respond(method, target, headers, &[], shared)
+    }
+
+    /// Answers one request (SPEC-control-api CA1, CA2); `target` is the path and query.
+    pub fn respond(
+        &self,
+        method: &Method,
+        target: &str,
+        headers: &HeaderMap,
+        body: &[u8],
         shared: &Shared,
     ) -> Reply {
         if !self.host_ok(headers) {
             return error(StatusCode::MISDIRECTED_REQUEST, "ui.host");
         }
-        let path = path.split('?').next().unwrap_or("");
+        let (path, query) = target
+            .split_once('?')
+            .map_or((target, None), |(p, q)| (p, Some(q)));
         if *method == Method::GET {
             match path {
                 "/" | "/index.html" => {
@@ -196,16 +256,292 @@ impl Ui {
         if !self.token_ok(headers) {
             return error(StatusCode::UNAUTHORIZED, "ui.token");
         }
-        match (method, api) {
-            (&Method::GET, "status") => json_reply(StatusCode::OK, &status_json(shared)),
-            (&Method::GET, "devices") => json_reply(StatusCode::OK, &devices_json(shared)),
-            (&Method::POST, "shutdown") => {
+        let route: Vec<&str> = api.split('/').collect();
+        match (method, route.as_slice()) {
+            (&Method::GET, ["status"]) => json_reply(StatusCode::OK, &status_json(shared)),
+            (&Method::GET, ["devices"]) => json_reply(StatusCode::OK, &devices_json(shared)),
+            (&Method::POST, ["shutdown"]) => {
                 shared.stop.notify_one();
                 json_reply(StatusCode::OK, &json!({ "stopping": true }))
             }
+            (&Method::GET, ["local", "dirs"]) => match local_dirs(query) {
+                Ok(value) => json_reply(StatusCode::OK, &value),
+                Err(code) => error(StatusCode::BAD_REQUEST, code),
+            },
+            (_, ["shares", ..] | ["remote", ..] | ["ops", ..]) => match shared.remote() {
+                Some(remote) => remote_api(method, &route, body, &remote, shared),
+                None => error(StatusCode::SERVICE_UNAVAILABLE, "ui.not_ready"),
+            },
             _ => error(StatusCode::NOT_FOUND, "ui.not_found"),
         }
     }
+}
+
+fn ok(value: &Value) -> Reply {
+    json_reply(StatusCode::OK, value)
+}
+
+fn refused(code: &str) -> Reply {
+    error(StatusCode::BAD_REQUEST, code)
+}
+
+/// A JSON object body, or nothing.
+fn object(body: &[u8]) -> Option<serde_json::Map<String, Value>> {
+    match serde_json::from_slice(body).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+/// Shares, other devices' summaries, listings and the state of operations (CA2, S2).
+fn remote_api(
+    method: &Method,
+    route: &[&str],
+    body: &[u8],
+    remote: &Remote,
+    shared: &Shared,
+) -> Reply {
+    let device = |text: &str| DeviceId::parse(text).ok();
+    let share = |text: &str| SyncItemId::parse(text).ok();
+    match (method, route) {
+        (&Method::GET, ["shares"]) => {
+            let shares: Vec<Value> = remote
+                .shares()
+                .iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id.to_string(),
+                        "label": s.label,
+                        "path": s.path,
+                        "modify": s.perms.modify,
+                        "shared": s.shared,
+                    })
+                })
+                .collect();
+            ok(&json!({ "shares": shares }))
+        }
+        (&Method::POST, ["shares"]) => {
+            let Some(request) = object(body) else {
+                return refused("ui.body");
+            };
+            let Some(path) = request.get("path").and_then(Value::as_str) else {
+                return refused("ui.body");
+            };
+            let folder = Path::new(path);
+            let label = match request.get("label").and_then(Value::as_str) {
+                Some(label) if !label.trim().is_empty() => label.to_owned(),
+                _ => folder
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path)
+                    .to_owned(),
+            };
+            let perms = Perms {
+                modify: request.get("modify").and_then(Value::as_bool) == Some(true),
+                attach: false,
+            };
+            match remote.share(folder, &label, perms) {
+                Ok(id) => {
+                    shared.wake();
+                    json_reply(StatusCode::CREATED, &json!({ "id": id.to_string() }))
+                }
+                Err(code) => refused(code),
+            }
+        }
+        (&Method::PATCH, ["shares", id]) => {
+            let (Some(id), Some(request)) = (share(id), object(body)) else {
+                return refused("ui.body");
+            };
+            let label = request.get("label").and_then(Value::as_str);
+            let perms = request
+                .get("modify")
+                .and_then(Value::as_bool)
+                .map(|modify| Perms {
+                    modify,
+                    attach: false,
+                });
+            done(remote.update_share(id, label, perms), shared)
+        }
+        (&Method::DELETE, ["shares", id]) => match share(id) {
+            Some(id) => done(remote.unshare(id), shared),
+            None => refused("ui.body"),
+        },
+        (&Method::GET, ["remote", who, "summary"]) => {
+            let Some(who) = device(who) else {
+                return refused("ui.device");
+            };
+            let summary = remote
+                .summaries()
+                .into_iter()
+                .find(|(d, _)| *d == who)
+                .map(|(_, s)| summary_json(&s));
+            ok(&json!({ "summary": summary }))
+        }
+        (&Method::POST, ["remote", who, id, "list"]) => {
+            let (Some(who), Some(id)) = (device(who), share(id)) else {
+                return refused("ui.device");
+            };
+            let dir = object(body)
+                .and_then(|r| r.get("dir").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_default();
+            match remote.ask_list(who, id, &dir) {
+                Ok((op, cached)) => {
+                    shared.wake();
+                    ok(&json!({
+                        "op": op.hex(),
+                        "cached": cached.as_ref().map(listing_json),
+                    }))
+                }
+                Err(code) => refused(code),
+            }
+        }
+        (&Method::GET, ["ops", id]) => match OpId::parse_hex(id).and_then(|id| remote.op(id)) {
+            Some(view) => ok(&op_json(&view, remote)),
+            None => error(StatusCode::NOT_FOUND, "op.unknown"),
+        },
+        _ => error(StatusCode::NOT_FOUND, "ui.not_found"),
+    }
+}
+
+fn done(result: Result<(), &'static str>, shared: &Shared) -> Reply {
+    match result {
+        Ok(()) => {
+            shared.wake();
+            ok(&json!({}))
+        }
+        Err(code) => refused(code),
+    }
+}
+
+fn summary_json(summary: &Summary) -> Value {
+    let shares: Vec<Value> = summary
+        .shares
+        .iter()
+        .map(|s: &ShareInfo| {
+            json!({ "id": s.id.to_string(), "label": s.label, "modify": s.perms.modify })
+        })
+        .collect();
+    json!({ "at_ms": summary.at_ms, "shares": shares })
+}
+
+fn entry_kind(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::File => "file",
+        EntryKind::Dir => "dir",
+        EntryKind::Link => "link",
+        EntryKind::Other => "other",
+    }
+}
+
+/// A listing for the UI. The stamp goes as an opaque string: JavaScript numbers lose the low
+/// bits of 64-bit inode numbers, and a later operation sends it back unchanged.
+fn listing_json(cached: &Cached) -> Value {
+    let entries: Vec<Value> = cached
+        .listed
+        .entries
+        .iter()
+        .map(|e| {
+            json!({
+                "name": e.name,
+                "kind": entry_kind(e.kind),
+                "size": e.stamp.size,
+                "mtime_ms": e.stamp.mtime_ns.div_euclid(1_000_000),
+                "stamp": format!(
+                    "{}:{}:{}:{}",
+                    e.stamp.dev, e.stamp.ino, e.stamp.size, e.stamp.mtime_ns
+                ),
+            })
+        })
+        .collect();
+    json!({
+        "at_ms": cached.at_ms,
+        "truncated": cached.listed.truncated,
+        "not_utf8": cached.listed.not_utf8,
+        "entries": entries,
+    })
+}
+
+fn op_json(view: &OpView, remote: &Remote) -> Value {
+    let (state, code) = match &view.state {
+        OpState::Queued => ("queued", None),
+        OpState::Sent => ("sent", None),
+        OpState::Listed => ("listed", None),
+        OpState::Refused(code) => ("refused", Some(code.as_str())),
+        OpState::Failed(code) => ("failed", Some(code.as_str())),
+    };
+    let listing = match (&view.state, &view.kind) {
+        (OpState::Listed, OpKind::List { dir }) => remote
+            .cached(view.to, view.share, dir)
+            .as_ref()
+            .map(listing_json),
+        _ => None,
+    };
+    json!({
+        "op": view.id.hex(),
+        "kind": view.kind.code(),
+        "state": state,
+        "code": code,
+        "listing": listing,
+    })
+}
+
+/// `key`'s value in a query string, percent-decoded as UTF-8.
+fn param(query: &str, key: &str) -> Option<String> {
+    let raw = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))?;
+    let digit = |b: u8| {
+        char::from(b)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut rest = raw.bytes();
+    while let Some(b) = rest.next() {
+        bytes.push(match b {
+            b'+' => b' ',
+            b'%' => digit(rest.next()?)? << 4 | digit(rest.next()?)?,
+            other => other,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Where choosing a folder starts: the file system root, or the drives on Windows.
+fn starts() -> Vec<String> {
+    if cfg!(windows) {
+        (b'A'..=b'Z')
+            .map(|letter| format!("{}:\\", char::from(letter)))
+            .filter(|drive| Path::new(drive).is_dir())
+            .collect()
+    } else {
+        vec!["/".to_owned()]
+    }
+}
+
+/// The folders in one directory of this machine, to choose one to share (CA2): directories only,
+/// a link is never followed, names that are not UTF-8 are left out.
+fn local_dirs(query: Option<&str>) -> Result<Value, &'static str> {
+    let path = query.and_then(|q| param(q, "path")).unwrap_or_default();
+    if path.is_empty() {
+        return Ok(json!({ "path": "", "parent": null, "dirs": starts(), "truncated": false }));
+    }
+    let dir = std::fs::canonicalize(&path).map_err(|_| "local.not_found")?;
+    let mut dirs: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|_| "local.denied")?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    dirs.sort_by_key(|name| name.to_lowercase());
+    let truncated = dirs.len() > MAX_DIRS;
+    dirs.truncate(MAX_DIRS);
+    Ok(json!({
+        "path": dir.to_str().ok_or("local.not_utf8")?,
+        "parent": dir.parent().and_then(Path::to_str),
+        "dirs": dirs,
+        "truncated": truncated,
+    }))
 }
 
 fn kind_name(kind: DeviceKind) -> &'static str {
@@ -229,11 +565,22 @@ fn status_json(shared: &Shared) -> Value {
             }],
         })
     });
+    let remote = s.remote.as_ref().map(|r| {
+        let st = r.status();
+        json!({
+            "following": st.following,
+            "shared": st.shared,
+            "waiting": st.waiting,
+            "refused": st.refused,
+        })
+    });
     json!({
         "agent": agent,
         "rounds": s.rounds,
         "last_error": s.last_error,
         "start_error": shared.start_error(),
+        "remote": remote,
+        "remote_error": s.remote_error,
     })
 }
 
@@ -245,6 +592,7 @@ fn devices_json(shared: &Shared) -> Value {
                 .iter()
                 .map(|m| {
                     json!({
+                        "id": m.device.to_string(),
                         "device": m.device.short(),
                         "kind": kind_name(m.kind),
                         "active": m.active,
@@ -271,13 +619,25 @@ pub async fn serve(
         tokio::spawn(async move {
             let service = hyper::service::service_fn(
                 move |request: hyper::Request<hyper::body::Incoming>| {
-                    let response = ui.handle(
-                        request.method(),
-                        request.uri().path(),
-                        request.headers(),
-                        &shared,
-                    );
-                    async move { Ok::<_, std::convert::Infallible>(response) }
+                    let (ui, shared) = (ui.clone(), shared.clone());
+                    async move {
+                        let (parts, body) = request.into_parts();
+                        let target = parts
+                            .uri
+                            .path_and_query()
+                            .map_or(parts.uri.path(), |p| p.as_str());
+                        let response = match Limited::new(body, MAX_BODY).collect().await {
+                            Ok(body) => ui.respond(
+                                &parts.method,
+                                target,
+                                &parts.headers,
+                                &body.to_bytes(),
+                                &shared,
+                            ),
+                            Err(_) => error(StatusCode::PAYLOAD_TOO_LARGE, "ui.body"),
+                        };
+                        Ok::<_, std::convert::Infallible>(response)
+                    }
                 },
             );
             let io = hyper_util::rt::TokioIo::new(stream);
@@ -478,6 +838,255 @@ mod tests {
         assert!(stopped.is_ok(), "the stop request reached the loop");
     }
 
+    fn send(
+        ui: &Ui,
+        method: Method,
+        target: &str,
+        body: &str,
+        shared: &Shared,
+    ) -> (StatusCode, Value) {
+        let host = ("host", "127.0.0.1:47390");
+        let reply = ui.respond(
+            &method,
+            target,
+            &headers(&[host, ("authorization", BEARER)]),
+            body.as_bytes(),
+            shared,
+        );
+        let status = reply.status();
+        (status, body_of(reply))
+    }
+
+    fn body_of(reply: Reply) -> Value {
+        body(reply)
+    }
+
+    #[test]
+    fn shares_are_chosen_from_local_folders_and_changed_through_the_api() {
+        let (ui, shared) = (ui(), Shared::default());
+        // No agent started yet: nothing to change.
+        let (status, value) = send(&ui, Method::GET, "/api/v1/shares", "", &shared);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(value["error"], "ui.not_ready");
+
+        let base = tempfile::tempdir().unwrap();
+        let state = base.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let docs = base.path().join("Tài liệu");
+        std::fs::create_dir_all(docs.join("sub")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc", base.path().join("link")).unwrap();
+        let me = DeviceId::from_bytes([1; 32]);
+        let remote = Arc::new(Remote::open(&state, me, &[]).unwrap());
+        shared.attach(remote.clone());
+
+        // The folder picker: directories only, no link followed, any name spelled out.
+        let encoded: String = base
+            .path()
+            .to_str()
+            .unwrap()
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect();
+        let (status, value) = send(
+            &ui,
+            Method::GET,
+            &format!("/api/v1/local/dirs?path={encoded}"),
+            "",
+            &shared,
+        );
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["dirs"], json!(["state", "Tài liệu"]));
+        assert_eq!(
+            value["parent"],
+            base.path().parent().unwrap().to_str().unwrap()
+        );
+        let (_, value) = send(&ui, Method::GET, "/api/v1/local/dirs", "", &shared);
+        assert_eq!(value["dirs"], json!(starts()));
+        assert!(cfg!(windows) || value["dirs"] == json!(["/"]));
+        let (status, value) = send(
+            &ui,
+            Method::GET,
+            "/api/v1/local/dirs?path=%2Fno%2Fsuch",
+            "",
+            &shared,
+        );
+        assert_eq!(
+            (status, &value["error"]),
+            (StatusCode::BAD_REQUEST, &json!("local.not_found"))
+        );
+
+        // Share, with the folder's name as the label when none is given.
+        let path = docs.to_str().unwrap();
+        let (status, value) = send(
+            &ui,
+            Method::POST,
+            "/api/v1/shares",
+            &json!({ "path": path, "modify": true }).to_string(),
+            &shared,
+        );
+        assert_eq!(status, StatusCode::CREATED);
+        let id = value["id"].as_str().unwrap().to_owned();
+        let (_, value) = send(&ui, Method::GET, "/api/v1/shares", "", &shared);
+        assert_eq!(value["shares"][0]["label"], "Tài liệu");
+        assert_eq!(value["shares"][0]["modify"], true);
+        assert_eq!(value["shares"][0]["shared"], true);
+        let (status, _) = send(
+            &ui,
+            Method::PATCH,
+            &format!("/api/v1/shares/{id}"),
+            r#"{"label": "Docs", "modify": false}"#,
+            &shared,
+        );
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(
+            &ui,
+            Method::DELETE,
+            &format!("/api/v1/shares/{id}"),
+            "",
+            &shared,
+        );
+        assert_eq!(status, StatusCode::OK);
+        let (_, value) = send(&ui, Method::GET, "/api/v1/shares", "", &shared);
+        assert_eq!(
+            (
+                &value["shares"][0]["label"],
+                &value["shares"][0]["modify"],
+                &value["shares"][0]["shared"]
+            ),
+            (&json!("Docs"), &json!(false), &json!(false))
+        );
+        // What the API refuses, with the reason.
+        for (method, target, body, code) in [
+            (Method::POST, "/api/v1/shares", "not json", "ui.body"),
+            (
+                Method::POST,
+                "/api/v1/shares",
+                r#"{"label": "x"}"#,
+                "ui.body",
+            ),
+            (
+                Method::POST,
+                "/api/v1/shares",
+                r#"{"path": "/no/such"}"#,
+                "share.not_found",
+            ),
+            (Method::PATCH, "/api/v1/shares/zz", "{}", "ui.body"),
+            (Method::DELETE, "/api/v1/shares/zz", "", "ui.body"),
+        ] {
+            let (status, value) = send(&ui, method, target, body, &shared);
+            assert_eq!(
+                (status, &value["error"]),
+                (StatusCode::BAD_REQUEST, &json!(code)),
+                "{target} {body}"
+            );
+        }
+        let unknown = SyncItemId::from_bytes([3; 16]);
+        let (_, value) = send(
+            &ui,
+            Method::DELETE,
+            &format!("/api/v1/shares/{unknown}"),
+            "",
+            &shared,
+        );
+        assert_eq!(value["error"], "share.unknown");
+    }
+
+    #[test]
+    fn listings_are_queued_and_their_operation_followed() {
+        let (ui, shared) = (ui(), Shared::default());
+        let base = tempfile::tempdir().unwrap();
+        let me = DeviceId::from_bytes([1; 32]);
+        let other = DeviceId::from_bytes([2; 32]);
+        let remote = Arc::new(Remote::open(base.path(), me, &[]).unwrap());
+        shared.attach(remote);
+        let share = SyncItemId::from_bytes([4; 16]);
+        let (status, value) = send(
+            &ui,
+            Method::GET,
+            &format!("/api/v1/remote/{other}/summary"),
+            "",
+            &shared,
+        );
+        assert_eq!((status, &value["summary"]), (StatusCode::OK, &Value::Null));
+        let (status, value) = send(
+            &ui,
+            Method::POST,
+            &format!("/api/v1/remote/{other}/{share}/list"),
+            r#"{"dir": "a/b"}"#,
+            &shared,
+        );
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["cached"], Value::Null);
+        let op = value["op"].as_str().unwrap().to_owned();
+        let (status, value) = send(&ui, Method::GET, &format!("/api/v1/ops/{op}"), "", &shared);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            (&value["state"], &value["kind"]),
+            (&json!("queued"), &json!("list"))
+        );
+        // The loop is woken for it.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let woken = runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(1), shared.woken()).await
+        });
+        assert!(woken.is_ok());
+        for (target, status, code) in [
+            (
+                format!("/api/v1/remote/{me}/{share}/list"),
+                StatusCode::BAD_REQUEST,
+                "op.to_self",
+            ),
+            (
+                format!("/api/v1/remote/nobody/{share}/list"),
+                StatusCode::BAD_REQUEST,
+                "ui.device",
+            ),
+            (
+                "/api/v1/remote/nobody/summary".to_owned(),
+                StatusCode::BAD_REQUEST,
+                "ui.device",
+            ),
+            (
+                format!("/api/v1/ops/{}", "0".repeat(32)),
+                StatusCode::NOT_FOUND,
+                "op.unknown",
+            ),
+            (
+                "/api/v1/ops/zz".to_owned(),
+                StatusCode::NOT_FOUND,
+                "op.unknown",
+            ),
+        ] {
+            let method = if target.ends_with("/list") {
+                Method::POST
+            } else {
+                Method::GET
+            };
+            let (got, value) = send(&ui, method, &target, "{}", &shared);
+            assert_eq!((got, &value["error"]), (status, &json!(code)), "{target}");
+        }
+        // After the agent ended, nothing is queued any more.
+        shared.detach();
+        let (status, _) = send(&ui, Method::GET, &format!("/api/v1/ops/{op}"), "", &shared);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn query_values_are_percent_decoded_as_utf8() {
+        assert_eq!(
+            param("path=%2Ftmp%2Fa+b&x=1", "path").as_deref(),
+            Some("/tmp/a b")
+        );
+        assert_eq!(param("x=1&path=%C3%A1", "path").as_deref(), Some("á"));
+        assert_eq!(param("path=%zz", "path"), None);
+        assert_eq!(param("path=%C3", "path"), None);
+        assert_eq!(param("paths=1", "path"), None);
+    }
+
     #[test]
     fn status_and_devices_come_from_the_last_round() {
         let (ui, shared) = (ui(), Shared::default());
@@ -527,6 +1136,11 @@ mod tests {
         assert_eq!(status["rounds"], 1);
         let devices = body(get(&ui, "/api/v1/devices", &[host, auth], &shared));
         assert_eq!(devices["devices"][0]["me"], true);
+        assert_eq!(devices["devices"][1]["id"], other.to_string());
+        assert_eq!(status["remote"], Value::Null);
+        shared.remote_round(Some("channel.network".into()));
+        let status = body(get(&ui, "/api/v1/status", &[host, auth], &shared));
+        assert_eq!(status["remote_error"], "channel.network");
         assert_eq!(devices["devices"][1]["kind"], "windows");
         assert_eq!(devices["devices"][1]["active"], false);
     }
