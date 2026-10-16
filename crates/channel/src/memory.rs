@@ -227,8 +227,17 @@ impl State {
         }) {
             return Ok(Opened::Session(id));
         }
-        if self.sessions.values().filter(|s| s.owner == device).count() >= MAX_SESSIONS_PER_DEVICE {
-            return Err(ChannelError::Limit);
+        // An earlier attempt under this name with other bytes is abandoned; at the limit the
+        // device's oldest session goes (SPEC-channel CH3).
+        self.sessions
+            .retain(|_, s| !(s.owner == device && s.name == *name));
+        if self.sessions.values().filter(|s| s.owner == device).count() >= MAX_SESSIONS_PER_DEVICE
+            && let Some(oldest) = self
+                .sessions
+                .iter()
+                .find_map(|(id, s)| (s.owner == device).then_some(*id))
+        {
+            self.sessions.remove(&oldest);
         }
         self.next_session += 1;
         let mut id = [0; 16];

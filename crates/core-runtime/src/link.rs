@@ -6,7 +6,10 @@
 //!   reuses it (the hub reads names in order); a batch sent twice is harmless, the hub answers
 //!   repeated proposals with verdicts.
 use crate::{Fleet, RuntimeError};
-use cpfs_channel::{Channel, ChunkSizer, proto::ObjectName};
+use cpfs_channel::{
+    Channel, ChunkSizer,
+    proto::{Digest, Hasher, ObjectName},
+};
 use cpfs_core_types::{Clock, DeviceId, SyncItemId};
 use cpfs_identity_crypto::{CryptoError, Identity, Scope};
 use cpfs_index::{Batch, BatchId, BlobId, Content, Event, MemberWrite, Sha256, Store};
@@ -43,6 +46,37 @@ pub struct Pulled {
     pub name: ObjectName,
     pub events: Vec<Event>,
     pub hash: [u8; 32],
+}
+
+/// A blob sealed into a working file: the plaintext hash and size it holds, and the length and
+/// digest of the ciphertext written (what the depot checks), under `epoch`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sealed {
+    pub sha256: Sha256,
+    pub size: u64,
+    pub cipher_len: u64,
+    pub cipher_digest: Digest,
+    pub epoch: u64,
+}
+
+/// Counts and hashes what goes through to the working file.
+struct Counted<'a, W> {
+    inner: &'a mut W,
+    hasher: Hasher,
+    len: u64,
+}
+
+impl<W: Write> Write for Counted<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        let written = buf.get(..n).unwrap_or_default();
+        self.hasher.update(written);
+        self.len += written.len() as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 pub struct Link<C> {
@@ -251,16 +285,20 @@ impl<C: Channel> Link<C> {
         Ok(plain)
     }
 
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// Encrypts `source` (`outgoing.size` bytes) into the working file `cipher` as blob
     /// `outgoing.blob`. `Ok(None)` when the content read is not `outgoing.expect` (the file
-    /// changed meanwhile): nothing is to be sent. Returns the plaintext hash and size.
+    /// changed meanwhile): nothing is to be sent.
     pub fn seal_stream<S: Write>(
         &self,
         fleet: &Fleet,
         outgoing: Outgoing,
         source: &mut impl Read,
         cipher: &mut S,
-    ) -> Result<Option<(Sha256, u64)>, RuntimeError> {
+    ) -> Result<Option<Sealed>, RuntimeError> {
         let key = fleet
             .key(Scope::Item(self.item), self.epoch)
             .ok_or(RuntimeError::MissingKey)?;
@@ -271,8 +309,19 @@ impl<C: Channel> Link<C> {
             trust_n: fleet.trust_n(),
         };
         let Outgoing { blob, size, expect } = outgoing;
-        match seal_blob(source, cipher, key, &at, blob, size) {
-            Ok(d) if d.hash == *expect.as_bytes() => Ok(Some((Sha256::from_bytes(d.hash), d.size))),
+        let mut out = Counted {
+            inner: cipher,
+            hasher: Hasher::default(),
+            len: 0,
+        };
+        match seal_blob(source, &mut out, key, &at, blob, size) {
+            Ok(d) if d.hash == *expect.as_bytes() => Ok(Some(Sealed {
+                sha256: Sha256::from_bytes(d.hash),
+                size: d.size,
+                cipher_len: out.len,
+                cipher_digest: out.hasher.finish(),
+                epoch: self.epoch,
+            })),
             // Shorter, longer or other than scanned: the next round sees it again.
             Ok(_) | Err(TransferError::Crypto(CryptoError::Io)) => Ok(None),
             Err(e) => Err(e.into()),
@@ -280,18 +329,24 @@ impl<C: Channel> Link<C> {
     }
 
     /// Uploads the sealed blob `blob` held in `cipher`, resuming `progress` (the open session
-    /// and chunk size) after an earlier attempt that failed.
+    /// and chunk size) after an earlier attempt that failed. `Ok(false)`, sending nothing, when
+    /// the working file no longer holds the ciphertext sealed (`sealed`: its length and digest),
+    /// e.g. after a crash before it reached the disk: it is to be sealed again.
     pub async fn send_sealed<S: Read + Seek>(
         &self,
         clock: &dyn Clock,
         blob: BlobId,
         cipher: &mut S,
+        sealed: (u64, Digest),
         progress: &mut Progress,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<bool, RuntimeError> {
         let local = |_| RuntimeError::Transfer(TransferError::LocalIo);
         let length = cipher.seek(SeekFrom::End(0)).map_err(local)?;
         cipher.seek(SeekFrom::Start(0)).map_err(local)?;
         let whole = digest_of(cipher)?;
+        if (length, whole) != sealed {
+            return Ok(false);
+        }
         let name = blob_name(self.device(), self.item, blob)?;
         let upload = Upload {
             name: &name,
@@ -300,7 +355,7 @@ impl<C: Channel> Link<C> {
             source: cipher,
         };
         send_blob(&self.channel, clock, upload, progress).await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Like `fetch_blob` for content of any size: the ciphertext goes to `cipher` by ranges,

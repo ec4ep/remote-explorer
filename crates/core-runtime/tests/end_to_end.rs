@@ -781,11 +781,56 @@ async fn a_large_transfer_cut_by_a_restart_goes_on() {
     }
 }
 
-/// Records of working files as the runtime writes them (mark `kept`, version 1): files being
+/// A sealed working file that changed while the process was down (a crash before it reached
+/// the disk, another program) is not sent as it is: it is sealed again, and the version arrives
+/// whole (security review of D50, M).
+#[tokio::test(flavor = "current_thread")]
+async fn a_sealed_copy_changed_while_stopped_is_sealed_again() {
+    let mut w = world().streaming();
+    let [a, b] = ids().map(|i| i.public().device_id());
+    let big = w.devices[0].root.join("big.bin");
+    sh(&[
+        "sh",
+        "-c",
+        &format!("head -c 3500000 /dev/urandom > '{}'", big.display()),
+    ]);
+    let clock = clock();
+    // Sealed, then the upload could not even open: no session on record.
+    w.depot
+        .inject(a, Op::OpenUpload, Fault::Before(ChannelError::Network));
+    let d = &mut w.devices[0];
+    assert!(d.member.sync(&mut d.store, &w.fleet, &clock).await.is_err());
+    let left = leftovers(&w.devices[0].root);
+    assert_eq!(left.len(), 1);
+    let sealed = w.devices[0].root.join(&left[0]);
+    sh(&[
+        "sh",
+        "-c",
+        &format!(
+            "printf 'garbage!' | dd of='{}' bs=1 seek=100000 conv=notrunc status=none",
+            sealed.display()
+        ),
+    ]);
+    w.restart_streaming(0);
+    w.settle().await;
+    assert_eq!(sha_file(&w.devices[1].root.join("big.bin")), sha_file(&big));
+    let cipher = cpfs_transfer::ciphertext_size(3_500_000);
+    assert!(
+        w.depot.served(b) <= cipher + 64 * 1024,
+        "fetched {} for {cipher}",
+        w.depot.served(b)
+    );
+    for d in &w.devices {
+        assert!(leftovers(&d.root).is_empty(), "{:?}", leftovers(&d.root));
+        assert!(d.member.findings.is_empty(), "{:?}", d.member.findings);
+    }
+}
+
+/// Records of working files as the runtime writes them (mark `kept`, version 2): files being
 /// written when the process stopped.
 fn kept_temp(store: &mut Store, root: &Path, names: &[&str]) {
     use std::os::unix::fs::MetadataExt;
-    let mut bytes = vec![1];
+    let mut bytes = vec![2];
     for name in names {
         let meta = fs::symlink_metadata(root.join(name)).unwrap();
         let mut tag = name.as_bytes().to_vec();

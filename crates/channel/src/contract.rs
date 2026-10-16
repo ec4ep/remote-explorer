@@ -9,6 +9,9 @@ use crate::{
     proto::{ByteRange, ChangeOp, Digest, MAX_PAGE, MAX_SMALL_OBJECT, ObjectName, Prefix},
 };
 
+/// Upload sessions a device has open at most (SPEC-channel).
+const MAX_SESSIONS: usize = 16;
+
 /// A failed expectation, with what was expected.
 pub type Verdict = Result<(), String>;
 
@@ -120,6 +123,23 @@ pub async fn upload_sessions_resume_and_commit_atomically<C: Channel>(
         a.upload_offset(id).await == Ok(step as u64),
         "nothing is lost by asking again"
     );
+    // Other bytes under the same name replace the earlier attempt.
+    let other = Digest::of(b"other");
+    let Ok(Opened::Session(replaced)) = a.open_upload(&n, 5, other).await else {
+        return Err("an upload with other bytes under the name opens".into());
+    };
+    ensure!(replaced != id, "a new session for other bytes");
+    ensure!(
+        a.upload_offset(id).await == Err(ChannelError::NotFound),
+        "the earlier attempt is gone"
+    );
+    let Ok(Opened::Session(id)) = a.open_upload(&n, size, digest).await else {
+        return Err("the first bytes again".into());
+    };
+    ensure!(
+        a.put_chunk(id, 0, &data[..step]).await == Ok(step as u64),
+        "first chunk again"
+    );
     // Another device cannot write into or commit this session.
     ensure!(
         b.put_chunk(id, step as u64, &data[step..]).await == Err(ChannelError::Forbidden),
@@ -168,6 +188,23 @@ pub async fn upload_sessions_resume_and_commit_atomically<C: Channel>(
                 fresh: false
             })),
         "present: {present:?}"
+    );
+    // At the session limit the device's oldest session makes room for a new one.
+    let mut opened = Vec::new();
+    for i in 0..=MAX_SESSIONS {
+        let n = name(names, Who::A, &format!("upload/many-{i}"))?;
+        match a.open_upload(&n, 3, Digest::of(b"abc")).await {
+            Ok(Opened::Session(s)) => opened.push(s),
+            other => return Err(format!("session {i} at the limit: {other:?}")),
+        }
+    }
+    ensure!(
+        a.upload_offset(opened[0]).await == Err(ChannelError::NotFound),
+        "the oldest session made room"
+    );
+    ensure!(
+        a.upload_offset(opened[MAX_SESSIONS]).await == Ok(0),
+        "the newest is open"
     );
     // Bytes that do not match the declared digest are never published.
     let bad = name(names, Who::A, "upload/bad")?;

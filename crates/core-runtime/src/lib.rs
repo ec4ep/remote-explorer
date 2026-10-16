@@ -28,5 +28,7 @@ pub use disk::{LinuxDisk, LinuxScratch};
 pub use error::RuntimeError;
 pub use fleet::Fleet;
 pub use hub::{GC_GRACE, Hub, HubRound, SEGMENT_EVENTS};
-pub use link::{BATCH_POS, BATCH_PROPOSALS, Link, Outgoing, Pulled, SEG_NAME, SEG_PREV, SENT};
+pub use link::{
+    BATCH_POS, BATCH_PROPOSALS, Link, Outgoing, Pulled, SEG_NAME, SEG_PREV, SENT, Sealed,
+};
 pub use member::Member;

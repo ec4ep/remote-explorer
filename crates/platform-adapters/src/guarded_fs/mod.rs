@@ -189,7 +189,8 @@ const DIR_FLAGS: OFlags = OFlags::RDONLY
 const READ_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC)
-    .union(OFlags::NONBLOCK);
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY);
 
 /// Mount ID of an open file (`statx`, Linux 5.8+): catches bind mounts on the same device,
 /// which `st_dev` alone misses (ADR-003 §10).

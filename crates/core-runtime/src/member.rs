@@ -9,9 +9,12 @@
 //!   nothing and is retried or reconciled in a later round.
 use crate::{
     ASIDE_PREFIX, Disk, DiskError, FileId, Fleet, Link, MAX_INLINE, Node, Outgoing, RuntimeError,
-    SEG_NAME, SEG_PREV, sha256, sha256_of,
+    SEG_NAME, SEG_PREV, Sealed, sha256, sha256_of,
 };
-use cpfs_channel::{Channel, SessionId, proto::ObjectName};
+use cpfs_channel::{
+    Channel, SessionId,
+    proto::{Digest, ObjectName},
+};
 use cpfs_core_types::{
     CivilDateTime, Classify, Clock, DeviceId, DeviceKind, ErrorClass, MonoTime, SyncItemId,
 };
@@ -40,21 +43,29 @@ const KEPT: &str = "kept";
 enum Kept {
     /// Being written: removed at start-up.
     Temp,
-    /// The sealed ciphertext of `file` while it held `expect`, and its depot session.
+    /// The sealed ciphertext of `file` while it held `expect` (its length and digest, the epoch
+    /// it was sealed under), and its depot session.
     Up {
         file: FileId,
         expect: [u8; 32],
         blob: [u8; 32],
         sha256: [u8; 32],
         size: u64,
+        cipher_len: u64,
+        cipher_digest: [u8; 32],
+        epoch: u64,
         session: Option<[u8; 16]>,
     },
     /// The ciphertext of `blob` fetched so far.
     Down { blob: [u8; 32] },
 }
 
+/// Version of the `kept` record; an older one is kept aside, unread (`KEPT_UNREADABLE`).
+const KEPT_VERSION: u8 = 2;
+const KEPT_UNREADABLE: &str = "kept.unreadable";
+
 fn encode_kept(kept: &BTreeMap<Vec<u8>, Kept>) -> Vec<u8> {
-    let mut out = vec![1];
+    let mut out = vec![KEPT_VERSION];
     for (tag, what) in kept {
         let Ok(len) = u16::try_from(tag.len()) else {
             continue;
@@ -69,6 +80,9 @@ fn encode_kept(kept: &BTreeMap<Vec<u8>, Kept>) -> Vec<u8> {
                 blob,
                 sha256,
                 size,
+                cipher_len,
+                cipher_digest,
+                epoch,
                 session,
             } => {
                 out.push(1);
@@ -78,6 +92,9 @@ fn encode_kept(kept: &BTreeMap<Vec<u8>, Kept>) -> Vec<u8> {
                 out.extend_from_slice(blob);
                 out.extend_from_slice(sha256);
                 out.extend_from_slice(&size.to_be_bytes());
+                out.extend_from_slice(&cipher_len.to_be_bytes());
+                out.extend_from_slice(cipher_digest);
+                out.extend_from_slice(&epoch.to_be_bytes());
                 match session {
                     None => out.push(0),
                     Some(s) => {
@@ -105,7 +122,7 @@ fn decode_kept(bytes: &[u8]) -> Option<BTreeMap<Vec<u8>, Kept>> {
     fn array<const N: usize>(rest: &mut &[u8]) -> Option<[u8; N]> {
         take(rest, N)?.try_into().ok()
     }
-    let mut rest = bytes.strip_prefix(&[1])?;
+    let mut rest = bytes.strip_prefix(&[KEPT_VERSION])?;
     let mut kept = BTreeMap::new();
     while !rest.is_empty() {
         let len = u16::from_be_bytes(array(&mut rest)?);
@@ -121,6 +138,9 @@ fn decode_kept(bytes: &[u8]) -> Option<BTreeMap<Vec<u8>, Kept>> {
                 blob: array(&mut rest)?,
                 sha256: array(&mut rest)?,
                 size: u64::from_be_bytes(array(&mut rest)?),
+                cipher_len: u64::from_be_bytes(array(&mut rest)?),
+                cipher_digest: array(&mut rest)?,
+                epoch: u64::from_be_bytes(array(&mut rest)?),
                 session: match array::<1>(&mut rest)?[0] {
                     0 => None,
                     1 => Some(array(&mut rest)?),
@@ -143,8 +163,7 @@ struct Sending<S> {
     blob: BlobId,
     cipher: S,
     progress: Progress,
-    sha256: Sha256,
-    size: u64,
+    sealed: Sealed,
 }
 
 /// Fetched content, ready to be placed.
@@ -224,6 +243,8 @@ pub struct Member<C, D: Disk> {
     kept: BTreeMap<Vec<u8>, Kept>,
     /// What the store holds for `kept`.
     kept_saved: Vec<u8>,
+    /// A record this version cannot read, saved aside once rather than overwritten.
+    kept_unreadable: Option<Vec<u8>>,
     /// When the hold of each replaced entry ends (ADR-003 §7). Kept in memory: after a restart a
     /// hold found in layer (b) runs again in full, which can only add a conflict copy.
     held_until: BTreeMap<EntryId, MonoTime>,
@@ -264,6 +285,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
             partial_down: BTreeMap::new(),
             kept: BTreeMap::new(),
             kept_saved: Vec::new(),
+            kept_unreadable: None,
             seg_name: None,
             seg_prev: [0; 32],
             dirty: BTreeSet::new(),
@@ -284,15 +306,19 @@ impl<C: Channel, D: Disk> Member<C, D> {
         };
         self.kept_saved.clone_from(bytes);
         let Some(kept) = decode_kept(bytes) else {
-            self.findings.insert("kept.unreadable".to_owned());
+            self.findings.insert(KEPT_UNREADABLE.to_owned());
+            self.kept_unreadable = Some(bytes.clone());
             return Ok(());
         };
         for (tag, what) in kept {
             let scratch = match self.disk.reopen_scratch(&tag) {
                 Ok(Some(scratch)) => scratch,
+                // Gone, or no longer that very file: nothing of ours to resume or remove.
                 Ok(None) => continue,
+                // Kept on record: the next start tries again.
                 Err(e) => {
                     self.note(e);
+                    self.kept.insert(tag, what);
                     continue;
                 }
             };
@@ -307,6 +333,9 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     blob,
                     sha256,
                     size,
+                    cipher_len,
+                    cipher_digest,
+                    epoch,
                     session,
                 } => {
                     let sending = Sending {
@@ -316,8 +345,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
                             session: session.map(SessionId::from_bytes),
                             ..Progress::default()
                         },
-                        sha256: Sha256::from_bytes(sha256),
-                        size,
+                        sealed: Sealed {
+                            sha256: Sha256::from_bytes(sha256),
+                            size,
+                            cipher_len,
+                            cipher_digest: Digest::from_bytes(cipher_digest),
+                            epoch,
+                        },
                     };
                     self.partial_up.insert((file, expect), sending);
                 }
@@ -350,14 +384,19 @@ impl<C: Channel, D: Disk> Member<C, D> {
         if bytes == self.kept_saved || (self.kept.is_empty() && self.kept_saved.is_empty()) {
             return Ok(());
         }
+        let mut marks: Vec<(&str, &[u8])> = vec![(KEPT, &bytes)];
+        if let Some(old) = &self.kept_unreadable {
+            marks.push((KEPT_UNREADABLE, old));
+        }
         store.commit_member(
             self.item(),
             &MemberWrite {
-                marks: &[(KEPT, &bytes)],
+                marks: &marks,
                 ..MemberWrite::default()
             },
         )?;
         self.kept_saved = bytes;
+        self.kept_unreadable = None;
         Ok(())
     }
 
@@ -1215,27 +1254,47 @@ impl<C: Channel, D: Disk> Member<C, D> {
         expect: Sha256,
         round: &Round<'_>,
     ) -> Result<Option<Content>, RuntimeError> {
-        // An earlier attempt for this very content left its sealed copy and session: go on.
-        let mut pending = match self.partial_up.remove(&(id, *expect.as_bytes())) {
+        // An earlier attempt for this very content left its sealed copy and session: go on,
+        // unless the item key moved on since (a revocation): then it is sealed again.
+        let earlier = self
+            .partial_up
+            .remove(&(id, *expect.as_bytes()))
+            .and_then(|p| {
+                if p.sealed.epoch == self.link.epoch() {
+                    Some(p)
+                } else {
+                    self.release(p.cipher);
+                    None
+                }
+            });
+        let mut pending = match earlier {
             Some(p) => p,
             None => match self.seal_for_upload(id, size, expect, round)? {
                 Some(p) => p,
                 None => return Ok(None),
             },
         };
+        let sealed = (pending.sealed.cipher_len, pending.sealed.cipher_digest);
         let sent = self
             .link
             .send_sealed(
                 round.clock,
                 pending.blob,
                 &mut pending.cipher,
+                sealed,
                 &mut pending.progress,
             )
             .await;
         match sent {
-            Ok(()) => {
+            // The working file no longer holds what was sealed: seal again next round.
+            Ok(false) => {
+                self.release(pending.cipher);
+                self.progress = true;
+                Ok(None)
+            }
+            Ok(true) => {
                 let Sending { blob, cipher, .. } = pending;
-                let (sha256, size) = (pending.sha256, pending.size);
+                let (sha256, size) = (pending.sealed.sha256, pending.sealed.size);
                 self.release(cipher);
                 let mtime_ms = self
                     .view
@@ -1296,13 +1355,16 @@ impl<C: Channel, D: Disk> Member<C, D> {
             &mut cipher,
         );
         match sealed {
-            Ok(Some((sha256, size))) => {
+            Ok(Some(sealed)) => {
                 let up = Kept::Up {
                     file: id,
                     expect: *expect.as_bytes(),
                     blob: *blob.as_bytes(),
-                    sha256: *sha256.as_bytes(),
-                    size,
+                    sha256: *sealed.sha256.as_bytes(),
+                    size: sealed.size,
+                    cipher_len: sealed.cipher_len,
+                    cipher_digest: *sealed.cipher_digest.as_bytes(),
+                    epoch: sealed.epoch,
                     session: None,
                 };
                 // Recorded before the first byte leaves: a restart reopens the same session.
@@ -1314,8 +1376,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     blob,
                     cipher,
                     progress: Progress::default(),
-                    sha256,
-                    size,
+                    sealed,
                 }))
             }
             Ok(None) => {
@@ -1847,6 +1908,9 @@ mod tests {
                 blob: [2; 32],
                 sha256: [3; 32],
                 size: 4_000_000,
+                cipher_len: 4_000_500,
+                cipher_digest: [9; 32],
+                epoch: 2,
                 session: Some([4; 16]),
             },
         );
@@ -1858,16 +1922,21 @@ mod tests {
                 blob: [6; 32],
                 sha256: [7; 32],
                 size: 1,
+                cipher_len: 60,
+                cipher_digest: [10; 32],
+                epoch: 1,
                 session: None,
             },
         );
         kept.insert(b"t4".to_vec(), Kept::Down { blob: [8; 32] });
         let bytes = encode_kept(&kept);
         assert_eq!(decode_kept(&bytes), Some(kept));
-        assert_eq!(decode_kept(&[1]), Some(BTreeMap::new()));
+        assert_eq!(decode_kept(&[KEPT_VERSION]), Some(BTreeMap::new()));
+        // A record of the first version is not read as this one.
+        assert_eq!(decode_kept(&[1]), None);
         assert_eq!(decode_kept(&[]), None);
-        assert_eq!(decode_kept(&[2]), None);
-        assert_eq!(decode_kept(&[1, 0, 1, b'x', 9]), None);
+        assert_eq!(decode_kept(&[3]), None);
+        assert_eq!(decode_kept(&[KEPT_VERSION, 0, 1, b'x', 9]), None);
         assert_eq!(decode_kept(&bytes[..bytes.len() - 1]), None);
     }
 }

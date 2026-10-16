@@ -279,13 +279,33 @@ impl Store {
                     .map(Opened::Session)
                     .map_err(|_| ChannelError::Server);
             }
+            // An earlier attempt under this name with other bytes is abandoned: a name is one
+            // blob, written only by its owner.
+            let owner = device.as_bytes().as_slice();
+            db(tx.execute(
+                "DELETE FROM chunks WHERE blob IN
+                     (SELECT blob FROM sessions WHERE owner = ?1 AND name = ?2)",
+                params![owner, name.as_str()],
+            ))?;
+            db(tx.execute(
+                "DELETE FROM sessions WHERE owner = ?1 AND name = ?2",
+                params![owner, name.as_str()],
+            ))?;
             let open: i64 = db(tx.query_row(
                 "SELECT count(*) FROM sessions WHERE owner = ?1",
-                params![device.as_bytes().as_slice()],
+                params![owner],
                 |r| r.get(0),
             ))?;
+            // At the limit the device's least recently used session goes, with its bytes:
+            // sessions a sender gave up on cannot block its uploads for a week.
             if open >= MAX_SESSIONS_PER_DEVICE {
-                return Err(ChannelError::Limit);
+                let oldest: i64 = db(tx.query_row(
+                    "SELECT blob FROM sessions WHERE owner = ?1 ORDER BY touched, blob LIMIT 1",
+                    params![owner],
+                    |r| r.get(0),
+                ))?;
+                db(tx.execute("DELETE FROM chunks WHERE blob = ?1", params![oldest]))?;
+                db(tx.execute("DELETE FROM sessions WHERE blob = ?1", params![oldest]))?;
             }
             let blob = next_blob(tx)?;
             db(tx.execute(
