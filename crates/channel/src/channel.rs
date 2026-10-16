@@ -23,6 +23,9 @@ impl SessionId {
     pub const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
     pub fn parse(text: &str) -> Result<Self, ChannelError> {
         hex_array(text).map(Self)
     }

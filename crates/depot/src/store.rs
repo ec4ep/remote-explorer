@@ -259,6 +259,26 @@ impl Store {
             if let Some(outcome) = existing(tx, name, digest)? {
                 return outcome.map(Opened::Present);
             }
+            // The same upload asked again (a restarted sender): its open session, not a new one
+            // left to hold quota and a session slot for a week.
+            let again: Option<String> = db(tx
+                .query_row(
+                    "SELECT id FROM sessions
+                     WHERE owner = ?1 AND name = ?2 AND size = ?3 AND digest = ?4",
+                    params![
+                        device.as_bytes().as_slice(),
+                        name.as_str(),
+                        as_i64(size)?,
+                        digest.as_bytes().as_slice()
+                    ],
+                    |r| r.get(0),
+                )
+                .optional())?;
+            if let Some(hex) = again {
+                return SessionId::parse(&hex)
+                    .map(Opened::Session)
+                    .map_err(|_| ChannelError::Server);
+            }
             let open: i64 = db(tx.query_row(
                 "SELECT count(*) FROM sessions WHERE owner = ?1",
                 params![device.as_bytes().as_slice()],
@@ -285,7 +305,9 @@ impl Store {
         })
         .inspect(|opened| {
             if let Opened::Session(id) = opened {
-                lock_map(&self.hashes).insert(*id, (0, Hasher::default()));
+                lock_map(&self.hashes)
+                    .entry(*id)
+                    .or_insert((0, Hasher::default()));
             }
         })
     }

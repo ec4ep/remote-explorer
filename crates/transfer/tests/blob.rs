@@ -394,14 +394,19 @@ async fn a_lying_depot_cannot_keep_a_transfer_going() {
     let digest = digest_of(&mut &cipher[..]).unwrap();
     let size = cipher.len() as u64;
     let name = blob_name(DEVICE, ITEM, BLOB).unwrap();
-    // Back to the start after progress, stuck, past the end, an offset query past the end.
+    // Back to the start after progress, stuck, past the end, an offset query past the end. Each
+    // case has a blob of its own: asking again for the same upload resumes its session.
     let first = 1024 * 1024;
-    for (chunk, offset) in [
+    for (n, (chunk, offset)) in [
         (0, None),
         (first, None),
         (size + 1, None),
         (0, Some(size + 1)),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = blob_name(DEVICE, ITEM, BlobId::from_bytes([10 + n as u8; 32])).unwrap();
         let channel = Rewind {
             inner: depot.handle(DEVICE),
             chunk,

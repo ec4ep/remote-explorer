@@ -64,9 +64,10 @@ pub struct Scan {
     /// Directories whose content could not be read this time (denied, or moved while the scan
     /// ran): what was inside is unknown, never absent (I9).
     pub unknown: BTreeSet<FileId>,
-    /// Versions the path layer left under a temp name (a failure it could not undo): the user
-    /// must be told, they are never synced or removed.
-    pub leftovers: usize,
+    /// Files under a temp name, by tag (as [`Disk::scratch_tag`] gives it): working files of
+    /// transfers under way, or versions the path layer left (a failure it could not undo), which
+    /// the user must be told about and which are never synced or removed.
+    pub leftovers: Vec<Vec<u8>>,
 }
 
 impl Scan {
@@ -144,6 +145,12 @@ pub trait Disk {
     /// Removes a working file; if its name no longer holds it, it stays (a leftover the user is
     /// told about), never anything else.
     fn drop_scratch(&mut self, scratch: Self::Scratch) -> Result<(), DiskError>;
+    /// What finds this working file again after a restart (its name and file identity), as
+    /// bytes the runtime records; empty when working files do not outlive the process.
+    fn scratch_tag(&self, scratch: &Self::Scratch) -> Vec<u8>;
+    /// The working file an earlier process recorded with `tag`; `None`, touching nothing, when
+    /// its name no longer holds that very file.
+    fn reopen_scratch(&mut self, tag: &[u8]) -> Result<Option<Self::Scratch>, DiskError>;
     fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError>;
     /// Never replaces an entry already there (`Exists`).
     fn create_file(
@@ -202,7 +209,7 @@ mod linux {
         Linux, NameKey, Problem, RelPath, RootLength, ValidPath, conflict_name, validate,
     };
     use cpfs_platform_adapters::guarded_fs::{
-        Displaced, Failure, GuardError, GuardedRoot, Kind, Meta, Rollback, Scratch, TrashBin,
+        Displaced, Failure, GuardError, GuardedRoot, Ident, Kind, Meta, Rollback, Scratch, TrashBin,
     };
     use std::{collections::BTreeSet, fs::File};
 
@@ -223,6 +230,14 @@ mod linux {
 
     /// A working file of the bounded path layer, used through its own handle.
     pub struct LinuxScratch(Scratch);
+
+    /// The temp name, then the device and inode numbers (big-endian).
+    fn tag_of(name: &str, ident: Ident) -> Vec<u8> {
+        let mut tag = name.as_bytes().to_vec();
+        tag.extend_from_slice(&ident.dev.to_be_bytes());
+        tag.extend_from_slice(&ident.ino.to_be_bytes());
+        tag
+    }
 
     impl Read for LinuxScratch {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -369,7 +384,7 @@ mod linux {
                 scan.skipped += listing.not_utf8;
                 for (text, meta) in listing.entries {
                     if text.starts_with(".cpfs-tmp-") {
-                        scan.leftovers += 1;
+                        scan.leftovers.push(tag_of(&text, meta.ident));
                         continue;
                     }
                     let Ok(name) = Name::parse(&text) else {
@@ -446,6 +461,26 @@ mod linux {
             self.root
                 .drop_scratch(scratch.0)
                 .map_err(|(e, _left)| fs(e))
+        }
+
+        fn scratch_tag(&self, scratch: &LinuxScratch) -> Vec<u8> {
+            tag_of(scratch.0.temp_name(), scratch.0.ident())
+        }
+
+        fn reopen_scratch(&mut self, tag: &[u8]) -> Result<Option<LinuxScratch>, DiskError> {
+            let unknown = DiskError::Fs("fs.scratch_tag", ErrorClass::Rejected);
+            let split = tag.len().checked_sub(16).ok_or(unknown)?;
+            let (name, numbers) = tag.split_at(split);
+            let name = std::str::from_utf8(name).map_err(|_| unknown)?;
+            let (dev, ino) = numbers.split_at(8);
+            let ident = Ident {
+                dev: u64::from_be_bytes(dev.try_into().map_err(|_| unknown)?),
+                ino: u64::from_be_bytes(ino.try_into().map_err(|_| unknown)?),
+            };
+            self.root
+                .reopen_scratch(name, ident)
+                .map(|s| s.map(LinuxScratch))
+                .map_err(fs)
         }
 
         fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError> {

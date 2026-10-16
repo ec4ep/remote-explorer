@@ -12,6 +12,7 @@ use rustix::fs::{
     AtFlags, Mode, OFlags, RenameFlags, fchmod, fstat, fsync, mkdirat, openat, renameat_with,
     unlinkat,
 };
+use rustix::io::Errno;
 use std::{
     fmt,
     fs::File,
@@ -212,6 +213,9 @@ impl Scratch {
     pub fn temp_name(&self) -> &str {
         &self.name
     }
+    pub fn ident(&self) -> Ident {
+        self.ident
+    }
 }
 
 impl fmt::Debug for Scratch {
@@ -302,6 +306,41 @@ impl<P: Profile> GuardedRoot<P> {
             ident,
             file: File::from(fd),
         })
+    }
+
+    /// A working file an earlier process created, by the name and identity recorded for it, so a
+    /// transfer goes on after a restart (GF9). `None`, touching nothing, when that name no longer
+    /// holds that very regular file.
+    pub fn reopen_scratch(&self, name: &str, ident: Ident) -> Result<Option<Scratch>, GuardError> {
+        self.guard()?;
+        if !is_temp_name(name) {
+            return Err(GuardError::NotAFile);
+        }
+        let dir = openat(&self.fd, ".", super::DIR_FLAGS, Mode::empty()).map_err(errno)?;
+        let ours = |m: &Meta| m.kind == Kind::File && m.ident == ident;
+        if !entry_meta(&dir, name)?.is_some_and(|m| ours(&m)) {
+            return Ok(None);
+        }
+        let fd = match openat(
+            &dir,
+            name,
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(errno(e)),
+        };
+        // What is used is the inode checked through this very handle.
+        if !ours(&meta(&fstat(&fd).map_err(errno)?)) {
+            return Ok(None);
+        }
+        Ok(Some(Scratch {
+            dir,
+            name: name.to_owned(),
+            ident,
+            file: File::from(fd),
+        }))
     }
 
     /// Removes a working file, only while its name is still this very inode (GF6); otherwise

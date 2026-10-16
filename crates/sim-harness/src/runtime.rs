@@ -128,6 +128,15 @@ impl Disk for SimDisk {
         Ok(())
     }
 
+    /// Working files live in memory: none outlives the process.
+    fn scratch_tag(&self, _scratch: &Cursor<Vec<u8>>) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn reopen_scratch(&mut self, _tag: &[u8]) -> Result<Option<Cursor<Vec<u8>>>, DiskError> {
+        Ok(None)
+    }
+
     fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError> {
         self.fs
             .create(inode_of(parent), name.as_str(), None)

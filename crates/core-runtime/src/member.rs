@@ -11,7 +11,7 @@ use crate::{
     ASIDE_PREFIX, Disk, DiskError, FileId, Fleet, Link, MAX_INLINE, Node, Outgoing, RuntimeError,
     SEG_NAME, SEG_PREV, sha256, sha256_of,
 };
-use cpfs_channel::{Channel, proto::ObjectName};
+use cpfs_channel::{Channel, SessionId, proto::ObjectName};
 use cpfs_core_types::{
     CivilDateTime, Classify, Clock, DeviceId, DeviceKind, ErrorClass, MonoTime, SyncItemId,
 };
@@ -27,8 +27,115 @@ use cpfs_sync_engine::{
 use cpfs_transfer::Progress;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
+
+/// Mark holding the working files of transfers under way ([`Kept`]).
+const KEPT: &str = "kept";
+
+/// A working file recorded in the store before anything is written to it, so that after a
+/// restart its transfer goes on, or the file is removed, instead of staying in the root (GF9).
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Kept {
+    /// Being written: removed at start-up.
+    Temp,
+    /// The sealed ciphertext of `file` while it held `expect`, and its depot session.
+    Up {
+        file: FileId,
+        expect: [u8; 32],
+        blob: [u8; 32],
+        sha256: [u8; 32],
+        size: u64,
+        session: Option<[u8; 16]>,
+    },
+    /// The ciphertext of `blob` fetched so far.
+    Down { blob: [u8; 32] },
+}
+
+fn encode_kept(kept: &BTreeMap<Vec<u8>, Kept>) -> Vec<u8> {
+    let mut out = vec![1];
+    for (tag, what) in kept {
+        let Ok(len) = u16::try_from(tag.len()) else {
+            continue;
+        };
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(tag);
+        match what {
+            Kept::Temp => out.push(0),
+            Kept::Up {
+                file,
+                expect,
+                blob,
+                sha256,
+                size,
+                session,
+            } => {
+                out.push(1);
+                out.extend_from_slice(&file.dev.to_be_bytes());
+                out.extend_from_slice(&file.ino.to_be_bytes());
+                out.extend_from_slice(expect);
+                out.extend_from_slice(blob);
+                out.extend_from_slice(sha256);
+                out.extend_from_slice(&size.to_be_bytes());
+                match session {
+                    None => out.push(0),
+                    Some(s) => {
+                        out.push(1);
+                        out.extend_from_slice(s);
+                    }
+                }
+            }
+            Kept::Down { blob } => {
+                out.push(2);
+                out.extend_from_slice(blob);
+            }
+        }
+    }
+    out
+}
+
+/// `None` for bytes `encode_kept` did not write.
+fn decode_kept(bytes: &[u8]) -> Option<BTreeMap<Vec<u8>, Kept>> {
+    fn take<'a>(rest: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        let (head, tail) = rest.split_at_checked(n)?;
+        *rest = tail;
+        Some(head)
+    }
+    fn array<const N: usize>(rest: &mut &[u8]) -> Option<[u8; N]> {
+        take(rest, N)?.try_into().ok()
+    }
+    let mut rest = bytes.strip_prefix(&[1])?;
+    let mut kept = BTreeMap::new();
+    while !rest.is_empty() {
+        let len = u16::from_be_bytes(array(&mut rest)?);
+        let tag = take(&mut rest, usize::from(len))?.to_vec();
+        let what = match array::<1>(&mut rest)?[0] {
+            0 => Kept::Temp,
+            1 => Kept::Up {
+                file: FileId {
+                    dev: u64::from_be_bytes(array(&mut rest)?),
+                    ino: u64::from_be_bytes(array(&mut rest)?),
+                },
+                expect: array(&mut rest)?,
+                blob: array(&mut rest)?,
+                sha256: array(&mut rest)?,
+                size: u64::from_be_bytes(array(&mut rest)?),
+                session: match array::<1>(&mut rest)?[0] {
+                    0 => None,
+                    1 => Some(array(&mut rest)?),
+                    _ => return None,
+                },
+            },
+            2 => Kept::Down {
+                blob: array(&mut rest)?,
+            },
+            _ => return None,
+        };
+        kept.insert(tag, what);
+    }
+    Some(kept)
+}
 
 /// A large upload under way: its sealed working file and the depot session, kept between
 /// rounds so a failed attempt resumes instead of starting over.
@@ -68,11 +175,19 @@ pub const HOLD: Duration = Duration::from_secs(10 * 60);
 
 /// What one round needs besides the member itself.
 struct Round<'a> {
+    /// For recording working files as they are made, before the round's own commit.
+    store: Mutex<&'a mut Store>,
     fleet: &'a Fleet,
     clock: &'a dyn Clock,
     now: CivilDateTime,
     /// When a hold set in this round ends.
     held_until: MonoTime,
+}
+
+impl<'a> Round<'a> {
+    fn store(&self) -> MutexGuard<'_, &'a mut Store> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 pub struct Member<C, D: Disk> {
@@ -103,6 +218,10 @@ pub struct Member<C, D: Disk> {
     partial_up: BTreeMap<(FileId, [u8; 32]), Sending<D::Scratch>>,
     /// Large downloads under way, by blob: the ciphertext fetched so far.
     partial_down: BTreeMap<[u8; 32], D::Scratch>,
+    /// Every working file not yet released, by its disk tag, as recorded in the store.
+    kept: BTreeMap<Vec<u8>, Kept>,
+    /// What the store holds for `kept`.
+    kept_saved: Vec<u8>,
     /// When the hold of each replaced entry ends (ADR-003 §7). Kept in memory: after a restart a
     /// hold found in layer (b) runs again in full, which can only add a conflict copy.
     held_until: BTreeMap<EntryId, MonoTime>,
@@ -140,6 +259,8 @@ impl<C: Channel, D: Disk> Member<C, D> {
             inline: MAX_INLINE,
             partial_up: BTreeMap::new(),
             partial_down: BTreeMap::new(),
+            kept: BTreeMap::new(),
+            kept_saved: Vec::new(),
             seg_name: None,
             seg_prev: [0; 32],
             dirty: BTreeSet::new(),
@@ -147,7 +268,94 @@ impl<C: Channel, D: Disk> Member<C, D> {
             findings: BTreeSet::new(),
         };
         member.restore(store)?;
+        member.resume(store)?;
         Ok(member)
+    }
+
+    /// Working files an earlier process recorded: its transfers go on from where they stopped,
+    /// the rest are removed (each only while its name still holds that very file).
+    fn resume(&mut self, store: &Store) -> Result<(), RuntimeError> {
+        let saved = store.load_member(self.item())?;
+        let Some(bytes) = saved.marks.get(KEPT) else {
+            return Ok(());
+        };
+        self.kept_saved.clone_from(bytes);
+        let Some(kept) = decode_kept(bytes) else {
+            self.findings.insert("kept.unreadable".to_owned());
+            return Ok(());
+        };
+        for (tag, what) in kept {
+            let scratch = match self.disk.reopen_scratch(&tag) {
+                Ok(Some(scratch)) => scratch,
+                Ok(None) => continue,
+                Err(e) => {
+                    self.note(e);
+                    continue;
+                }
+            };
+            match what {
+                Kept::Temp => {
+                    self.release(scratch);
+                    continue;
+                }
+                Kept::Up {
+                    file,
+                    expect,
+                    blob,
+                    sha256,
+                    size,
+                    session,
+                } => {
+                    let sending = Sending {
+                        blob: BlobId::from_bytes(blob),
+                        cipher: scratch,
+                        progress: Progress {
+                            session: session.map(SessionId::from_bytes),
+                            ..Progress::default()
+                        },
+                        sha256: Sha256::from_bytes(sha256),
+                        size,
+                    };
+                    self.partial_up.insert((file, expect), sending);
+                }
+                Kept::Down { blob } => {
+                    self.partial_down.insert(blob, scratch);
+                }
+            }
+            self.kept.insert(tag, what);
+        }
+        Ok(())
+    }
+
+    /// Records `scratch` in the store at once (before it holds anything).
+    fn keep(
+        &mut self,
+        round: &Round<'_>,
+        scratch: &D::Scratch,
+        what: Kept,
+    ) -> Result<(), RuntimeError> {
+        let tag = self.disk.scratch_tag(scratch);
+        if tag.is_empty() {
+            return Ok(());
+        }
+        self.kept.insert(tag, what);
+        self.save_kept(&mut round.store())
+    }
+
+    fn save_kept(&mut self, store: &mut Store) -> Result<(), RuntimeError> {
+        let bytes = encode_kept(&self.kept);
+        if bytes == self.kept_saved || (self.kept.is_empty() && self.kept_saved.is_empty()) {
+            return Ok(());
+        }
+        store.commit_member(
+            self.item(),
+            &MemberWrite {
+                marks: &[(KEPT, &bytes)],
+                ..MemberWrite::default()
+            },
+        )?;
+        self.kept_saved = bytes;
+        Ok(())
     }
 
     /// Everything that survives a restart, from the store. Also run after a failed round: the
@@ -232,9 +440,12 @@ impl<C: Channel, D: Disk> Member<C, D> {
         clock: &dyn Clock,
     ) -> Result<bool, RuntimeError> {
         let result = self.round(store, fleet, clock).await;
+        // Also after a failed round: its cut transfers are what a restart resumes.
+        let kept = self.save_kept(store);
         if result.is_err() {
             self.restore(store)?;
         }
+        kept?;
         result
     }
 
@@ -250,6 +461,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
             .map_err(|_| RuntimeError::Clock)?;
         let mono = clock.mono();
         let round = Round {
+            store: Mutex::new(store),
             fleet,
             clock,
             now,
@@ -263,6 +475,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
         self.drop_stale_downloads();
         let mut proposals = self.reconcile_all(&round).await?;
         proposals.extend(self.new_items(&round).await?);
+        let store = round
+            .store
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         for p in &proposals {
             self.flying.insert(p.id, p.clone());
         }
@@ -312,11 +528,15 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 .or_default()
                 .insert(n.name.as_str().to_owned(), *id);
         }
-        if scan.leftovers > 0 {
-            self.findings.insert(format!(
-                "{} version(s) left under a temp name",
-                scan.leftovers
-            ));
+        // The working files of this member's transfers are not leftovers.
+        let left = scan
+            .leftovers
+            .iter()
+            .filter(|tag| !self.kept.contains_key(*tag))
+            .count();
+        if left > 0 {
+            self.findings
+                .insert(format!("{left} version(s) left under a temp name"));
         }
         self.hashes.retain(|id, _| self.view.contains_key(id));
         let files: Vec<(FileId, u64, i128)> = self
@@ -987,6 +1207,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
             }
             // Kept for the next attempt, which resumes where this one stopped.
             Err(e) if e.class() == ErrorClass::Retryable => {
+                let tag = self.disk.scratch_tag(&pending.cipher);
+                if let Some(Kept::Up { session, .. }) = self.kept.get_mut(&tag) {
+                    *session = pending.progress.session.map(|s| *s.as_bytes());
+                }
                 self.partial_up.insert((id, *expect.as_bytes()), pending);
                 Err(e)
             }
@@ -1017,6 +1241,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 return Ok(None);
             }
         };
+        if let Err(e) = self.keep(round, &cipher, Kept::Temp) {
+            self.release(cipher);
+            return Err(e);
+        }
         let blob = BlobId::from_bytes(random()?);
         let sealed = self.link.seal_stream(
             round.fleet,
@@ -1025,13 +1253,28 @@ impl<C: Channel, D: Disk> Member<C, D> {
             &mut cipher,
         );
         match sealed {
-            Ok(Some((sha256, size))) => Ok(Some(Sending {
-                blob,
-                cipher,
-                progress: Progress::default(),
-                sha256,
-                size,
-            })),
+            Ok(Some((sha256, size))) => {
+                let up = Kept::Up {
+                    file: id,
+                    expect: *expect.as_bytes(),
+                    blob: *blob.as_bytes(),
+                    sha256: *sha256.as_bytes(),
+                    size,
+                    session: None,
+                };
+                // Recorded before the first byte leaves: a restart reopens the same session.
+                if let Err(e) = self.keep(round, &cipher, up) {
+                    self.release(cipher);
+                    return Err(e);
+                }
+                Ok(Some(Sending {
+                    blob,
+                    cipher,
+                    progress: Progress::default(),
+                    sha256,
+                    size,
+                }))
+            }
             Ok(None) => {
                 self.release(cipher);
                 self.progress = true;
@@ -1082,6 +1325,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
     /// Removes a working file; one that cannot be removed stays as a leftover the user is told
     /// about.
     fn release(&mut self, scratch: D::Scratch) {
+        self.kept.remove(&self.disk.scratch_tag(&scratch));
         if let Err(e) = self.disk.drop_scratch(scratch) {
             self.findings.insert(e.code().to_owned());
         }
@@ -1125,7 +1369,16 @@ impl<C: Channel, D: Disk> Member<C, D> {
         let mut cipher = match self.partial_down.remove(content.blob.as_bytes()) {
             Some(c) => c,
             None => match self.disk.scratch() {
-                Ok(c) => c,
+                Ok(c) => {
+                    let down = Kept::Down {
+                        blob: *content.blob.as_bytes(),
+                    };
+                    if let Err(e) = self.keep(round, &c, down) {
+                        self.release(c);
+                        return Err(e);
+                    }
+                    c
+                }
                 Err(e) => {
                     self.note(e);
                     return Ok(None);
@@ -1140,6 +1393,11 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 return Ok(None);
             }
         };
+        if let Err(e) = self.keep(round, &plain, Kept::Temp) {
+            self.release(plain);
+            self.partial_down.insert(*content.blob.as_bytes(), cipher);
+            return Err(e);
+        }
         let fetched = self
             .link
             .fetch_stream(
@@ -1534,4 +1792,45 @@ impl<C: Channel, D: Disk> Member<C, D> {
 
 fn disk_error(e: DiskError) -> RuntimeError {
     RuntimeError::Disk(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_record_of_working_files_reads_back_and_refuses_anything_else() {
+        let mut kept = BTreeMap::new();
+        kept.insert(b"t1".to_vec(), Kept::Temp);
+        kept.insert(
+            b"t2".to_vec(),
+            Kept::Up {
+                file: FileId { dev: 3, ino: 9 },
+                expect: [1; 32],
+                blob: [2; 32],
+                sha256: [3; 32],
+                size: 4_000_000,
+                session: Some([4; 16]),
+            },
+        );
+        kept.insert(
+            b"t3".to_vec(),
+            Kept::Up {
+                file: FileId { dev: 3, ino: 10 },
+                expect: [5; 32],
+                blob: [6; 32],
+                sha256: [7; 32],
+                size: 1,
+                session: None,
+            },
+        );
+        kept.insert(b"t4".to_vec(), Kept::Down { blob: [8; 32] });
+        let bytes = encode_kept(&kept);
+        assert_eq!(decode_kept(&bytes), Some(kept));
+        assert_eq!(decode_kept(&[1]), Some(BTreeMap::new()));
+        assert_eq!(decode_kept(&[]), None);
+        assert_eq!(decode_kept(&[2]), None);
+        assert_eq!(decode_kept(&[1, 0, 1, b'x', 9]), None);
+        assert_eq!(decode_kept(&bytes[..bytes.len() - 1]), None);
+    }
 }

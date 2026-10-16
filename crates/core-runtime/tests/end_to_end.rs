@@ -694,7 +694,146 @@ async fn a_cut_large_transfer_resumes_instead_of_starting_over() {
     );
     for d in &w.devices {
         assert!(leftovers(&d.root).is_empty(), "{:?}", leftovers(&d.root));
+        assert!(d.member.findings.is_empty(), "{:?}", d.member.findings);
     }
+}
+
+impl World {
+    /// Streams files above 1 MiB through working files on every device.
+    fn streaming(mut self) -> Self {
+        let devices = std::mem::take(&mut self.devices);
+        self.devices = devices
+            .into_iter()
+            .map(|d| Device {
+                member: d.member.with_inline_limit(1 << 20),
+                ..d
+            })
+            .collect();
+        self
+    }
+
+    /// The process of device `n` stops (its working files stay on disk) and starts again.
+    fn restart_streaming(&mut self, n: usize) {
+        self.reopen(n);
+        let d = self.devices.remove(n);
+        let d = Device {
+            member: d.member.with_inline_limit(1 << 20),
+            ..d
+        };
+        self.devices.insert(n, d);
+    }
+}
+
+/// A large transfer cut by the process stopping goes on after the restart, both ways: the
+/// working files are found again through the store, the depot session is the same one, about one
+/// copy crosses, and nothing is left in the root (GF9).
+#[tokio::test(flavor = "current_thread")]
+async fn a_large_transfer_cut_by_a_restart_goes_on() {
+    let mut w = world().streaming();
+    let [a, b] = ids().map(|i| i.public().device_id());
+    let big = w.devices[0].root.join("big.bin");
+    sh(&[
+        "sh",
+        "-c",
+        &format!("head -c 3500000 /dev/urandom > '{}'", big.display()),
+    ]);
+    let cipher = cpfs_transfer::ciphertext_size(3_500_000);
+    let clock = clock();
+    w.depot
+        .inject_nth(a, Op::PutChunk, 1, Fault::Before(ChannelError::Network));
+    let d = &mut w.devices[0];
+    assert!(d.member.sync(&mut d.store, &w.fleet, &clock).await.is_err());
+    assert_eq!(leftovers(&w.devices[0].root).len(), 1, "the sealed copy");
+    w.restart_streaming(0);
+    let d = &mut w.devices[0];
+    d.member.sync(&mut d.store, &w.fleet, &clock).await.unwrap();
+    assert_eq!(w.depot.open_sessions(a), 0, "the same session was finished");
+    assert!(
+        w.depot.received(a) <= cipher + 64 * 1024,
+        "sent {} for {cipher}",
+        w.depot.received(a)
+    );
+    w.hub
+        .round(&mut w.hub_store, &w.fleet, &clock)
+        .await
+        .unwrap();
+    // The download stops after its first range (the segment is read first).
+    w.depot
+        .inject_nth(b, Op::Get, 2, Fault::Before(ChannelError::Network));
+    let d = &mut w.devices[1];
+    assert!(d.member.sync(&mut d.store, &w.fleet, &clock).await.is_err());
+    assert_eq!(
+        leftovers(&w.devices[1].root).len(),
+        1,
+        "the ciphertext so far"
+    );
+    w.restart_streaming(1);
+    w.settle().await;
+    assert_eq!(sha_file(&w.devices[1].root.join("big.bin")), sha_file(&big));
+    assert!(
+        w.depot.served(b) <= cipher + 64 * 1024,
+        "fetched {} for {cipher}",
+        w.depot.served(b)
+    );
+    for d in &w.devices {
+        assert!(leftovers(&d.root).is_empty(), "{:?}", leftovers(&d.root));
+        assert!(d.member.findings.is_empty(), "{:?}", d.member.findings);
+    }
+}
+
+/// Records of working files as the runtime writes them (mark `kept`, version 1): files being
+/// written when the process stopped.
+fn kept_temp(store: &mut Store, root: &Path, names: &[&str]) {
+    use std::os::unix::fs::MetadataExt;
+    let mut bytes = vec![1];
+    for name in names {
+        let meta = fs::symlink_metadata(root.join(name)).unwrap();
+        let mut tag = name.as_bytes().to_vec();
+        tag.extend_from_slice(&meta.dev().to_be_bytes());
+        tag.extend_from_slice(&meta.ino().to_be_bytes());
+        bytes.extend_from_slice(&u16::try_from(tag.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(&tag);
+        bytes.push(0);
+    }
+    store
+        .commit_member(
+            ITEM,
+            &cpfs_index::MemberWrite {
+                marks: &[("kept", &bytes)],
+                ..cpfs_index::MemberWrite::default()
+            },
+        )
+        .unwrap();
+}
+
+/// At start-up a recorded working file that was being written is removed, but only while its
+/// name still holds that very file; temp files nobody recorded are never touched.
+#[tokio::test(flavor = "current_thread")]
+async fn working_files_of_a_stopped_process_are_removed_at_start() {
+    let mut w = world();
+    let root = w.devices[0].root.clone();
+    let ours = ".cpfs-tmp-00000000000000000000000000000001";
+    let swapped = ".cpfs-tmp-00000000000000000000000000000002";
+    let unknown = ".cpfs-tmp-00000000000000000000000000000003";
+    for n in [ours, swapped, unknown] {
+        put(&root.join(n), "partial");
+    }
+    kept_temp(&mut w.devices[0].store, &root, &[ours, swapped]);
+    // Someone else's file under the second recorded name now.
+    put(&root.join("other"), "not ours");
+    sh(&[
+        "mv",
+        "-f",
+        root.join("other").to_str().unwrap(),
+        root.join(swapped).to_str().unwrap(),
+    ]);
+    w.reopen(0);
+    let mut left = leftovers(&root);
+    left.sort();
+    assert_eq!(left, [swapped, unknown]);
+    assert_eq!(fs::read_to_string(root.join(swapped)).unwrap(), "not ours");
+    w.settle().await;
+    assert_eq!(leftovers(&root).len(), 2);
 }
 
 /// Blobs of replaced versions leave the depot a day after they were replaced; the current one

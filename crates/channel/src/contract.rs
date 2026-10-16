@@ -110,6 +110,16 @@ pub async fn upload_sessions_resume_and_commit_atomically<C: Channel>(
         "stale offset is ignored"
     );
     ensure!(a.upload_offset(id).await == Ok(step as u64), "offset query");
+    // The same upload asked again (a sender that restarted) resumes the open session.
+    let again = a.open_upload(&n, size, digest).await;
+    ensure!(
+        again == Ok(Opened::Session(id)),
+        "the same upload again gives its open session: {again:?}"
+    );
+    ensure!(
+        a.upload_offset(id).await == Ok(step as u64),
+        "nothing is lost by asking again"
+    );
     // Another device cannot write into or commit this session.
     ensure!(
         b.put_chunk(id, step as u64, &data[step..]).await == Err(ChannelError::Forbidden),

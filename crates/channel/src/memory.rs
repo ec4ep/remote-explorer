@@ -118,6 +118,10 @@ impl MemoryDepot {
     pub fn served(&self, device: DeviceId) -> u64 {
         self.with(|s| s.served.get(device.as_bytes()).copied().unwrap_or(0))
     }
+    /// Upload sessions `device` has open.
+    pub fn open_sessions(&self, device: DeviceId) -> usize {
+        self.with(|s| s.sessions.values().filter(|x| x.owner == device).count())
+    }
     /// Bytes stored in published objects.
     pub fn stored_bytes(&self) -> u64 {
         self.with(|s| s.objects.values().map(|o| o.bytes.len() as u64).sum())
@@ -215,6 +219,13 @@ impl State {
         }
         if let Some(outcome) = self.existing(name, digest) {
             return outcome.map(Opened::Present);
+        }
+        // The same upload asked again: its open session (SPEC-channel CH3).
+        if let Some(id) = self.sessions.iter().find_map(|(id, s)| {
+            (s.owner == device && s.name == *name && s.size == size && s.digest == digest)
+                .then_some(*id)
+        }) {
+            return Ok(Opened::Session(id));
         }
         if self.sessions.values().filter(|s| s.owner == device).count() >= MAX_SESSIONS_PER_DEVICE {
             return Err(ChannelError::Limit);

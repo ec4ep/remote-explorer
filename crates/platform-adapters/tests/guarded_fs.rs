@@ -184,6 +184,52 @@ fn scratch_files_are_private_and_only_ever_remove_themselves() {
     assert!(s.temp_name().starts_with(".cpfs-tmp-"));
 }
 
+/// GF9 after a restart: a working file is found again only by its temp name and the very inode
+/// recorded for it; anything else under that name (another file, a symlink) is left untouched.
+#[test]
+fn a_working_file_is_reopened_only_while_its_name_holds_that_inode() {
+    use std::io::{Seek, SeekFrom};
+    let f = fixture();
+    let root = f.root();
+    let mut s = root.scratch().unwrap();
+    s.file().write_all(b"sealed part").unwrap();
+    let (name, ident) = (s.temp_name().to_owned(), s.ident());
+    drop(s);
+    let mut again = root.reopen_scratch(&name, ident).unwrap().unwrap();
+    let mut back = String::new();
+    again.file().seek(SeekFrom::Start(0)).unwrap();
+    again.file().read_to_string(&mut back).unwrap();
+    assert_eq!(back, "sealed part");
+    root.drop_scratch(again).unwrap();
+    assert_eq!(root.reopen_scratch(&name, ident).unwrap().map(drop), None);
+    // Another file, then a symlink, under the recorded name.
+    let path = f.root.join(&name);
+    put(&path, "someone else's");
+    assert_eq!(root.reopen_scratch(&name, ident).unwrap().map(drop), None);
+    sh(&[
+        "ln",
+        "-sfn",
+        f.outside.join("secret").to_str().unwrap(),
+        path.to_str().unwrap(),
+    ]);
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(root.reopen_scratch(&name, ident).unwrap().map(drop), None);
+    assert_eq!(
+        fs::read_to_string(f.outside.join("secret")).unwrap(),
+        "secret"
+    );
+    // Only temp names are ever reopened.
+    assert_eq!(
+        root.reopen_scratch("a.txt", ident).unwrap_err(),
+        GuardError::NotAFile
+    );
+}
+
 #[test]
 fn roots_need_the_allowlist_and_this_items_marker() {
     let f = fixture();

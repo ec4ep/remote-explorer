@@ -27,7 +27,7 @@ Mọi đường dẫn dưới `/v1`. Trừ `/v1/health` và `/v1/join/…`, requ
 | Request | Kết quả |
 |---|---|
 | `PUT /v1/o/{name}` + `Cpfs-Sha256`, body ≤ 4 MiB | `201 Cpfs-Seq`; tên đã có cùng digest → `200` (idempotent); khác digest → `409` kèm `Cpfs-Sha256` của bản đang có |
-| `POST /v1/u?name=&size=&sha256=` | Mở phiên upload: `201 Cpfs-Session`; tên đã có cùng digest → `200` không mở phiên |
+| `POST /v1/u?name=&size=&sha256=` | Mở phiên upload: `201 Cpfs-Session`; tên đã có cùng digest → `200` không mở phiên; thiết bị đã có phiên mở cho đúng tên, size và digest đó → trả lại phiên ấy (D50: gửi lại sau restart không để phiên mồ côi giữ hạn mức và chỗ trong 16 phiên suốt 7 ngày) |
 | `PUT /v1/u/{id}?offset=N` + body (≤ 16 MiB) | `200 Cpfs-Offset`: offset sau khi nhận; sai offset thì không lưu gì và trả offset hiện tại để tiếp tục |
 | `GET /v1/u/{id}` | `200 Cpfs-Offset`; phiên hết hạn (7 ngày không dùng) hay lạ → `404` |
 | `POST /v1/u/{id}/commit` | Đủ byte, đúng digest → đăng nguyên tử như `PUT /o` |
