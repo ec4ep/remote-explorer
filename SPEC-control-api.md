@@ -1,0 +1,92 @@
+# SPEC-control-api — API điều khiển cục bộ, Web UI và vỏ Windows
+
+D53, D54, ADR-010. Agent phục vụ một API JSON và một Web UI **chỉ trên `127.0.0.1`**. Ubuntu mở bằng trình duyệt; Windows mở trong app vỏ (`apps/windows-shell`). Android sẽ gọi cùng các chức năng qua `core-ffi`.
+
+## CA1. Phục vụ và truy cập
+
+- **Cổng:** khóa cấu hình `ui_port`, mặc định `47390`.
+  - Chỉ bind `127.0.0.1`. Cổng đã có tiến trình khác dùng thì agent báo lỗi rõ ràng, vẫn đồng bộ bình thường, không có giao diện.
+- **Mã truy cập:** `state_dir/ui.token`, 32 byte ngẫu nhiên dạng hex.
+  - Tạo một lần, file riêng tư như `device.key` (0600 trên Unix, DACL chỉ chủ sở hữu và SYSTEM trên Windows).
+  - Mọi `/api/` cần header `Authorization: Bearer <mã>`; thiếu hay sai → `401`.
+  - So mã bằng phép so có thời gian cố định.
+- **Chống DNS rebinding:** header `Host` phải là `127.0.0.1:<cổng>` hoặc `localhost:<cổng>`; khác → `421`.
+- **Chống request từ trang khác:**
+  - Request ghi (`POST`, `DELETE`) có header `Origin` thì `Origin` phải đúng `http://127.0.0.1:<cổng>` hoặc `http://localhost:<cổng>`.
+  - Không trả header CORS nào.
+- **Trang tĩnh:** `/`, `/app.js`, `/style.css` không cần mã, vì không chứa dữ liệu gì.
+  - Có `Content-Security-Policy: default-src 'self'` và `X-Frame-Options: DENY`.
+  - Trang đọc mã từ phần `#token=…` của địa chỉ, giữ trong `sessionStorage`, rồi xóa khỏi thanh địa chỉ.
+- **Cách mở giao diện:**
+  - `cpfs-agent --config <file> ui` in địa chỉ `http://127.0.0.1:<cổng>/#token=<mã>`;
+  - app vỏ Windows tự đọc mã và mở.
+- **Log:** mỗi request một dòng (phương thức, đường dẫn API không có tham số, status, thời gian). Không log mã truy cập, tên file hay path.
+
+## CA2. Dữ liệu và lệnh (v1)
+
+Mọi phản hồi là JSON. Lỗi trả `{"error": "<mã>"}`, mã theo các bảng lỗi đã có (`fs.*`, `channel.*`, `runtime.*`…).
+
+| Lát | Endpoint | Ý nghĩa |
+|---|---|---|
+| S1 | `GET /api/v1/status` | Máy này: ID ngắn, loại, có phải máy gốc, phiên bản trust list, depot (host, lần kết nối tốt gần nhất, lỗi gần nhất), thư mục đồng bộ (ID, đường dẫn, đề xuất đang chờ, cảnh báo, lần đồng bộ cuối) |
+| S1 | `GET /api/v1/devices` | Các thiết bị trong trust list: ID ngắn, loại, trạng thái, có phải máy này |
+| S2 | `GET /api/v1/shares`, `POST /api/v1/shares`, `PATCH /api/v1/shares/{id}`, `DELETE /api/v1/shares/{id}` | Thư mục chia sẻ của máy này và quyền (ADR-010 §1); bỏ chia sẻ không xóa gì trên đĩa (marker ở lại cho lần chia sẻ sau) |
+| S2 | `GET /api/v1/local/dirs?path=` | Liệt kê thư mục con trên chính máy này, để chọn thư mục (chỉ thư mục, không theo symlink) |
+| S2 | `GET /api/v1/remote/{device}/summary` | Bản tóm tắt share mới nhất của máy kia và tuổi của nó |
+| S2 | `POST /api/v1/remote/{device}/{share}/list` `{dir}` | Gửi `List`; trả ngay bản đã lưu (nếu có) và ID lệnh |
+| S2–S3 | `GET /api/v1/ops/{id}` | Trạng thái của một lệnh: chờ / xong / lỗi + kết quả |
+| S3 | `POST /api/v1/remote/{device}/{share}/ops` | `Download`, `Upload`, `Mkdir`, `Rename`, `Delete` (ADR-010 §3) |
+| S4 | `GET/POST /api/v1/items` | Thư mục đồng bộ: liệt kê, tạo từ cây (ADR-010 §6) |
+
+- **Cách server lấy trạng thái:** server không chờ vòng đồng bộ.
+  - Vòng chạy của agent ghi một bản trạng thái sau mỗi vòng.
+  - Lệnh từ giao diện đi qua một hàng đợi cho vòng chạy.
+  - Không có khóa nào bị giữ lâu.
+
+## CA3. Web UI
+
+- **File:** HTML/CSS/JS thuần, không thư viện ngoài, không bước build. Các file nằm ở `crates/agent-desktop/ui/` và được nhúng vào binary.
+- **Màn hình:**
+  - Tổng quan: máy này, depot, thư mục đồng bộ, cảnh báo.
+  - Thiết bị.
+  - Thư mục chia sẻ (S2).
+  - Duyệt máy khác kiểu Explorer: cây bên trái, danh sách bên phải, đường dẫn ở trên, "cập nhật lúc …" (S2).
+  - Thao tác từ xa (S3).
+- **Hiển thị:** tiếng Việt; tự làm mới trạng thái mỗi 5 giây; giao diện sáng/tối theo hệ thống.
+
+## CA4. Vỏ Windows (`apps/windows-shell`)
+
+- **Công nghệ:** C# WinForms, `net10.0-windows`, gói `Microsoft.Web.WebView2`. Build trên Ubuntu bằng `dotnet publish -r win-x64 --self-contained -p:EnableWindowsTargeting=true`.
+- **Khi mở:**
+  - đọc `agent.conf` nằm cạnh exe (đường dẫn `state_dir`, `ui_port`);
+  - nếu agent chưa chạy thì chạy `cpfs-agent.exe --config agent.conf run` dưới dạng tiến trình ẩn và giữ nó;
+  - chờ cổng mở, đọc `ui.token`, rồi mở `http://127.0.0.1:<cổng>/#token=…` trong WebView2.
+- **Khay hệ thống:** biểu tượng có menu Mở / Thoát. Đóng cửa sổ chỉ ẩn xuống khay; "Thoát" mới dừng agent (bằng Ctrl-C mềm cho tiến trình con).
+- **Giới hạn:** chỉ một bản chạy cùng lúc (mutex tên riêng). Không chạm file đồng bộ hay mạng ngoài `127.0.0.1`.
+- **Chất lượng:**
+  - build với `-warnaserror` và `Nullable=enable`;
+  - gói NuGet ghim phiên bản bằng `packages.lock.json` và restore ở chế độ khóa;
+  - `dotnet list package --vulnerable --include-transitive` phải không có gì.
+
+## CA5. Kiểm
+
+- **Rust** (`crates/agent-desktop/tests/ui_api.rs`), server thật trên cổng ngẫu nhiên:
+  - không có mã, sai mã → `401`;
+  - `Host` lạ → `421`;
+  - `Origin` lạ khi ghi → `403`;
+  - trang tĩnh có CSP;
+  - `status` và `devices` đúng với agent thật chạy cùng depot trong process;
+  - file mã truy cập riêng tư.
+- **Web UI:** bộ test JS nhỏ, chạy bằng `node --test` (Node đã có trên máy), cho các hàm định dạng và dựng cây; không có thư viện ngoài.
+- **Vỏ Windows:** build và kiểm lỗ hổng NuGet trên Ubuntu; chạy tay trên máy chủ dự án qua gói thử.
+
+## Task
+
+| Task | Acceptance (tối đa 3) | Files |
+|---|---|---|
+| S1a — Server + mã truy cập + status/devices | CA1, CA2 (S1) có test; không giữ khóa qua vòng đồng bộ | `crates/agent-desktop/src/ui/*.rs`, `tests/ui_api.rs` |
+| S1b — Web UI tổng quan + thiết bị | CA3 (S1); CSP không vi phạm; test JS | `crates/agent-desktop/ui/*` |
+| S1c — Vỏ Windows | CA4; gói thử chạy được trên máy chủ dự án | `apps/windows-shell/*`, `tools/build-windows-shell.sh` |
+| S2 — Share, khóa fleet, `List`, duyệt | ADR-010 §1, §2, §4; review | `crates/browse/*`, `core-runtime`, UI |
+| S3 — Lệnh từ xa | ADR-010 §3; review bảo mật trước khi bật "sửa" | `crates/browse/*`, UI |
+| S4 — Nhiều thư mục đồng bộ | ADR-010 §6 | `core-runtime`, UI |
