@@ -191,6 +191,9 @@ async fn trust_never_goes_back_and_the_item_key_is_never_made_twice() {
         .await
         .unwrap();
     assert_eq!(phone.trust_version(), 2, "rolled back to the depot's list");
+    // That depot has no fleet key for it: it syncs, the remote features stay off, never on an
+    // older key (ADR-010 §4).
+    assert_eq!(phone.fleet_epoch(), 0);
     drop(phone);
 
     // The phone runs only as what it was admitted as.

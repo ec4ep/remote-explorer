@@ -27,6 +27,10 @@ pub enum ObjectKind {
     Invitation = 13,
     TrustHead = 14,
     HubTakeover = 15,
+    /// A signed request of one device to another (ADR-010 §3).
+    RemoteOp = 16,
+    /// The answer of the device a `RemoteOp` was for.
+    RemoteOpResult = 17,
 }
 impl ObjectKind {
     fn decode(code: u8) -> Result<Self, CryptoError> {
@@ -46,12 +50,14 @@ impl ObjectKind {
             13 => Self::Invitation,
             14 => Self::TrustHead,
             15 => Self::HubTakeover,
+            16 => Self::RemoteOp,
+            17 => Self::RemoteOpResult,
             _ => return Err(CryptoError::Malformed),
         })
     }
     pub const fn body_limit(self) -> usize {
         match self {
-            Self::Snapshot | Self::Checkpoint => 8 * 1024 * 1024,
+            Self::Snapshot | Self::Checkpoint | Self::RemoteOpResult => 8 * 1024 * 1024,
             _ => 1024 * 1024,
         }
     }

@@ -4,7 +4,8 @@
 //! - `dev/<device>/i/<item>/blob/<blob>`: blobs, under the device whose proposal brought them
 //!   (`ver_content.by` of the state that names the blob);
 //! - `hub/i/<item>/s/<term>-<from>-<to>`: log segments of the hub;
-//! - `hub/i/<item>/kw/<epoch>/<recipient>`: the item key of an epoch, wrapped to one member.
+//! - `hub/i/<item>/kw/<epoch>/<recipient>`: the item key of an epoch, wrapped to one member;
+//! - `hub/fleet/kw/<epoch>/<recipient>`: the fleet key of an epoch (ADR-010 §4), likewise.
 use cpfs_channel::{
     ChannelError,
     proto::{ObjectName, Prefix, hex, hex_array},
@@ -87,6 +88,10 @@ pub fn parse_segment_name(name: &ObjectName, item: SyncItemId) -> Option<Segment
 }
 
 /// The item key of `epoch` wrapped to `recipient`, written by the hub.
+pub fn fleet_keywrap_name(epoch: u64, recipient: DeviceId) -> Result<ObjectName, ChannelError> {
+    ObjectName::parse(&format!("hub/fleet/kw/{epoch:016x}/{recipient}"))
+}
+
 pub fn keywrap_name(
     item: SyncItemId,
     epoch: u64,

@@ -3,6 +3,7 @@
 //!   (the depot checks each list before storing it, every device checks it again);
 //! - the hub wraps each item key to each member as `hub/i/<item>/kw/<epoch>/<member>`; a member
 //!   unwraps only its own, issued by the hub of the item;
+//! - the root wraps the fleet key (ADR-010 §4) likewise as `hub/fleet/kw/<epoch>/<member>`;
 //! - the root signs a trust head `hub/th/<k>` (newest list, rising `k`, issue time) at least every
 //!   6 hours; a device that has seen no fresh head for 72 hours stops (ADR-005 §2): a withheld
 //!   revocation cannot last.
@@ -16,7 +17,7 @@ use cpfs_identity_crypto::{
     CryptoError, Domain, Identity, Member, PublicIdentity, Scope, sign_trust_head, sign_trust_list,
     unwrap_key, wrap_key,
 };
-use cpfs_transfer::{Keyring, keywrap_name};
+use cpfs_transfer::{Keyring, fleet_keywrap_name, keywrap_name};
 
 const TRUST: &str = "trust/";
 const HEADS: &str = "hub/th/";
@@ -175,6 +176,64 @@ fn wrap_domain(root: DeviceId, item: SyncItemId, epoch: u64, recipient: DeviceId
         term: 0,
         trust_n: 0,
     }
+}
+
+fn fleet_wrap_domain(root: DeviceId, epoch: u64, recipient: DeviceId) -> Domain {
+    let mut object = [0; 16];
+    object.copy_from_slice(&recipient.as_bytes()[..16]);
+    Domain {
+        root,
+        scope: Scope::Fleet,
+        object,
+        epoch,
+        term: 0,
+        trust_n: 0,
+    }
+}
+
+/// The root wraps the fleet key of `epoch` to `recipient` (ADR-010 §4); a wrap already there is
+/// left as it is.
+pub async fn publish_fleet_key<C: Channel>(
+    channel: &C,
+    root: &Identity,
+    fleet: &Fleet,
+    epoch: u64,
+    recipient: &PublicIdentity,
+) -> Result<(), RuntimeError> {
+    let key = fleet
+        .key(Scope::Fleet, epoch)
+        .ok_or(RuntimeError::MissingKey)?;
+    let domain = fleet_wrap_domain(fleet.root(), epoch, recipient.device_id());
+    let bytes = wrap_key(root, recipient, key, &domain)?;
+    let name = fleet_keywrap_name(epoch, recipient.device_id())?;
+    match channel.create(&name, &bytes).await {
+        Ok(_) | Err(ChannelError::AlreadyExists) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A device takes the fleet key of `epoch` the root wrapped to it. `Ok(false)`: not published
+/// (yet).
+pub async fn fetch_fleet_key<C: Channel>(
+    channel: &C,
+    me: &Identity,
+    fleet: &mut Fleet,
+    epoch: u64,
+) -> Result<bool, RuntimeError> {
+    if fleet.key(Scope::Fleet, epoch).is_some() {
+        return Ok(true);
+    }
+    let device = me.public().device_id();
+    let bytes = match channel.get(&fleet_keywrap_name(epoch, device)?, None).await {
+        Ok(fetched) => fetched.bytes,
+        Err(ChannelError::NotFound) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let root = fleet.member(fleet.root()).ok_or(RuntimeError::MissingKey)?;
+    let domain = fleet_wrap_domain(fleet.root(), epoch, device);
+    let key = unwrap_key(&bytes, me, &root, &domain)?;
+    fleet.add_key(Scope::Fleet, epoch, key);
+    Ok(true)
 }
 
 /// The hub wraps the key of `epoch` it holds to `recipient`. A wrap already there for that member

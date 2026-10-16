@@ -13,7 +13,7 @@ use cpfs_core_runtime::{
 use cpfs_core_types::{Clock, DeviceKind, FakeClock, MonoTime, SyncItemId, WallTime};
 use cpfs_depot::{Depot, Gate, Limits, Store as DepotStore, serve};
 use cpfs_identity_crypto::Identity;
-use cpfs_transfer::keywrap_name;
+use cpfs_transfer::{fleet_keywrap_name, keywrap_name};
 use std::{fs, io::Write, path::Path, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::watch};
 
@@ -366,4 +366,41 @@ async fn a_clock_set_back_stops_the_device() {
             .await
             .is_ok()
     );
+}
+
+/// The fleet key (ADR-010 §4): the root makes it once and wraps it to every admitted device; a
+/// revocation moves it to the next epoch for the others only; a restarted root keeps its key.
+#[tokio::test(flavor = "current_thread")]
+async fn the_fleet_key_reaches_every_member_and_moves_on_without_the_revoked() {
+    let (mut f, mut laptop) = three().await;
+    settle(&mut [&mut f.root, &mut f.phone, &mut laptop]).await;
+    assert_eq!(
+        (
+            f.root.fleet_epoch(),
+            f.phone.fleet_epoch(),
+            laptop.fleet_epoch()
+        ),
+        (1, 1, 1)
+    );
+    let laptop_id = laptop.device().device_id();
+    f.root.revoke(laptop_id).await.unwrap();
+    assert_eq!(f.root.fleet_epoch(), 2);
+    settle(&mut [&mut f.root, &mut f.phone]).await;
+    assert_eq!(f.phone.fleet_epoch(), 2);
+    let control = client(f.port, &f.root_id);
+    let wrapped = |device| fleet_keywrap_name(2, device).unwrap();
+    assert!(control.get(&wrapped(laptop_id), None).await.is_err());
+    assert!(
+        control
+            .get(&wrapped(f.phone.device().device_id()), None)
+            .await
+            .is_ok()
+    );
+    // The root starts again on the same keys: no second key of any epoch.
+    drop(f.root);
+    let shared: Arc<dyn Clock> = f.time.clone();
+    let root = Agent::start_with(f.configs[0].clone(), route(f.port), shared)
+        .await
+        .unwrap();
+    assert_eq!(root.fleet_epoch(), 2);
 }

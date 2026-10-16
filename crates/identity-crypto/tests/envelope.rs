@@ -166,3 +166,35 @@ fn boundary_sizes_and_every_truncated_prefix_are_rejected() {
     body[156..160].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(verify_object(&body, ObjectKind::Batch, &d, auth).is_err());
 }
+
+/// Remote operations (ADR-010 §3) under the fleet key: a request and its result open only as
+/// what they were sealed as; a result may carry a large listing, a request may not.
+#[test]
+fn remote_operations_seal_under_the_fleet_key() {
+    let identity = Identity::from_secrets([4; 32], [5; 32]);
+    let public = identity.public();
+    let domain = Domain {
+        root: DeviceId::from_bytes([1; 32]),
+        scope: Scope::Fleet,
+        object: [8; 16],
+        epoch: 1,
+        term: 0,
+        trust_n: 3,
+    };
+    let key = EpochKey::generate(domain.root, Scope::Fleet, 1).unwrap();
+    let auth = |_, _, _: &Domain| Ok(public.clone());
+    for kind in [ObjectKind::RemoteOp, ObjectKind::RemoteOpResult] {
+        let bytes = seal_object(&identity, &key, kind, &domain, b"op").unwrap();
+        assert_eq!(claimed_domain(&bytes).unwrap().0, kind);
+        let opened = verify_object(&bytes, kind, &domain, auth).unwrap();
+        assert_eq!(&**opened.open(&key).unwrap(), b"op");
+        let other = if kind == ObjectKind::RemoteOp {
+            ObjectKind::RemoteOpResult
+        } else {
+            ObjectKind::RemoteOp
+        };
+        assert!(verify_object(&bytes, other, &domain, auth).is_err());
+    }
+    assert_eq!(ObjectKind::RemoteOpResult.body_limit(), 8 * 1024 * 1024);
+    assert_eq!(ObjectKind::RemoteOp.body_limit(), 1024 * 1024);
+}

@@ -7,8 +7,9 @@
 //! - The trust root is the hub of every item (D5'); it creates the item key once and wraps it to
 //!   itself too, so a restart takes it back from the depot like any member.
 use crate::{
-    AgentConfig, Fleet, GuardedDisk, HEAD_EVERY, Hub, Link, Member, RuntimeError, fetch_item_key,
-    follow_heads, follow_trust, publish_head, publish_item_key, publish_trust_list,
+    AgentConfig, Fleet, GuardedDisk, HEAD_EVERY, Hub, Link, Member, RuntimeError, fetch_fleet_key,
+    fetch_item_key, follow_heads, follow_trust, publish_fleet_key, publish_head, publish_item_key,
+    publish_trust_list,
 };
 use cpfs_channel::{
     Connector, DepotClient, HttpClient,
@@ -240,6 +241,13 @@ const COUNTER_MARK: &str = "trust.k";
 /// HIGH-2).
 const EPOCH_MARK: &str = "item.epoch";
 
+/// Mark holding the newest fleet key epoch this device holds (ADR-010 §4); it only grows, like
+/// `item.epoch`.
+const FLEET_EPOCH_MARK: &str = "fleet.epoch";
+/// Mark the root sets once it created the fleet key: a later start that finds no wrap of its own
+/// fails rather than make a second key (as for the item key, review of R4/R5, M1).
+const FLEET_CREATED_MARK: &str = "fleet.created";
+
 /// Mark holding the latest wall-clock time this device has seen (Unix ms).
 const CLOCK_MARK: &str = "clock.max";
 /// How far the clock may go back (a correction) before the device stops: a clock set back by
@@ -283,6 +291,51 @@ fn save_trust(store: &mut Store, item: SyncItemId, fleet: &Fleet) -> Result<(), 
         },
     )?;
     Ok(())
+}
+
+fn save_fleet(
+    store: &mut Store,
+    item: SyncItemId,
+    epoch: u64,
+    created: bool,
+) -> Result<(), RuntimeError> {
+    let epoch_bytes = epoch.to_be_bytes();
+    let mut marks: Vec<(&str, &[u8])> = vec![(FLEET_EPOCH_MARK, &epoch_bytes)];
+    if created {
+        marks.push((FLEET_CREATED_MARK, &[1]));
+    }
+    store.commit_member(
+        item,
+        &MemberWrite {
+            marks: &marks,
+            ..MemberWrite::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// The fleet epoch the device may use: the newest it holds, but never one below its floor (a
+/// depot that hides the newest wraps leaves the remote features off, it cannot roll them back).
+fn usable_fleet_epoch(newest: u64, floor: u64, fleet: &Fleet) -> u64 {
+    if newest > floor || floor > 0 && fleet.key(Scope::Fleet, floor).is_some() {
+        newest
+    } else {
+        0
+    }
+}
+
+/// The newest epoch whose fleet key this device holds or can take from the depot.
+async fn newest_fleet_epoch(
+    control: &Client,
+    identity: &Identity,
+    fleet: &mut Fleet,
+    from: u64,
+) -> Result<u64, RuntimeError> {
+    let mut epoch = from;
+    while fetch_fleet_key(control, identity, fleet, epoch + 1).await? {
+        epoch += 1;
+    }
+    Ok(epoch)
 }
 
 /// The newest epoch whose item key this device holds or can take from the depot.
@@ -355,6 +408,12 @@ pub struct Agent {
     epoch: u64,
     /// On the root: when it last signed a trust head.
     head_at: Option<MonoTime>,
+    /// The newest fleet key epoch held (0: none usable yet, the remote features wait for it).
+    fleet_epoch: u64,
+    /// The newest fleet epoch this device ever held: never used below it.
+    fleet_floor: u64,
+    /// The trust list the fleet keys were last taken for.
+    fleet_trust: u64,
     /// The latest wall-clock time seen, Unix ms (saved when it moves on by a minute).
     clock_max: i64,
 }
@@ -539,6 +598,33 @@ impl Agent {
             .await
             .map_err(|e| failed("item key", e))?;
         save_epoch(&mut store, config.item, epoch).map_err(|e| failed("index", e))?;
+        // The fleet key (ADR-010 §4) serves only the remote features: without it the device still
+        // syncs, but it never uses an epoch below the one it held (the floor), and the root never
+        // makes a second key.
+        let fleet_floor = number_mark(saved.marks.get(FLEET_EPOCH_MARK))?.unwrap_or(0);
+        for older in 1..=fleet_floor {
+            fetch_fleet_key(&control, &identity, &mut fleet, older)
+                .await
+                .map_err(|e| failed("fleet key", e))?;
+        }
+        let newest = newest_fleet_epoch(&control, &identity, &mut fleet, fleet_floor)
+            .await
+            .map_err(|e| failed("fleet key", e))?;
+        let mut fleet_epoch = usable_fleet_epoch(newest, fleet_floor, &fleet);
+        if is_root && fleet_epoch == 0 && !saved.marks.contains_key(FLEET_CREATED_MARK) {
+            let key = EpochKey::generate(config.root.device_id(), Scope::Fleet, 1)
+                .map_err(|e| format!("fleet key: {e}"))?;
+            fleet.add_key(Scope::Fleet, 1, key);
+            publish_fleet_key(&control, &identity, &fleet, 1, &identity.public())
+                .await
+                .map_err(|e| failed("fleet key", e))?;
+            fleet_epoch = 1;
+            save_fleet(&mut store, config.item, 1, true).map_err(|e| failed("index", e))?;
+        } else if fleet_epoch > fleet_floor {
+            save_fleet(&mut store, config.item, fleet_epoch, false)
+                .map_err(|e| failed("index", e))?;
+        }
+        let fleet_trust = fleet.trust().version();
         let guarded = GuardedRoot::<Here>::open(
             &config.item_root,
             std::slice::from_ref(&config.item_root),
@@ -575,6 +661,9 @@ impl Agent {
             hub_trust: 0,
             epoch,
             head_at: is_root.then_some(mono_now),
+            fleet_epoch,
+            fleet_floor: fleet_floor.max(fleet_epoch),
+            fleet_trust,
             clock_max,
         };
         agent.note_clock().map_err(|e| failed("clock", e))?;
@@ -582,6 +671,46 @@ impl Agent {
             agent.refresh_hub().await.map_err(|e| failed("hub", e))?;
         }
         Ok(agent)
+    }
+
+    /// A member takes the newest fleet key once the root wrapped it, and again after the trust
+    /// list changed (an admission, or a revocation that rotated it).
+    async fn refresh_fleet_key(&mut self) -> Result<(), RuntimeError> {
+        let version = self.fleet.trust().version();
+        if self.fleet_epoch > 0 && version == self.fleet_trust {
+            return Ok(());
+        }
+        if self.fleet_floor > 0 {
+            fetch_fleet_key(
+                &self.control,
+                &self.identity,
+                &mut self.fleet,
+                self.fleet_floor,
+            )
+            .await?;
+        }
+        let newest = newest_fleet_epoch(
+            &self.control,
+            &self.identity,
+            &mut self.fleet,
+            self.fleet_floor,
+        )
+        .await?;
+        let usable = usable_fleet_epoch(newest, self.fleet_floor, &self.fleet);
+        if usable > self.fleet_floor {
+            save_fleet(&mut self.store, self.config.item, usable, false)?;
+            self.fleet_floor = usable;
+        }
+        self.fleet_epoch = usable;
+        if usable > 0 {
+            self.fleet_trust = version;
+        }
+        Ok(())
+    }
+
+    /// The newest fleet key epoch this device holds (0: none yet).
+    pub fn fleet_epoch(&self) -> u64 {
+        self.fleet_epoch
     }
 
     /// What the local UI shows; cheap, nothing is read from disk or the depot.
@@ -671,6 +800,15 @@ impl Agent {
                         public,
                     )
                     .await?;
+                }
+            }
+        }
+        // The fleet key too, every epoch held (ADR-010 §4).
+        for (public, _) in &members {
+            for epoch in 1..=self.fleet_epoch {
+                if self.fleet.key(Scope::Fleet, epoch).is_some() {
+                    publish_fleet_key(&self.control, &self.identity, &self.fleet, epoch, public)
+                        .await?;
                 }
             }
         }
@@ -802,6 +940,32 @@ impl Agent {
             )
             .await?;
         }
+        // The fleet key rotates too, in the same order (ADR-010 §4): the revoked device keeps
+        // only what was sealed before.
+        let fleet_next = newest_fleet_epoch(
+            &self.control,
+            &self.identity,
+            &mut self.fleet,
+            self.fleet_epoch,
+        )
+        .await?
+            + 1;
+        let fleet_key = EpochKey::generate(self.config.root.device_id(), Scope::Fleet, fleet_next)?;
+        self.fleet.add_key(Scope::Fleet, fleet_next, fleet_key);
+        publish_fleet_key(&self.control, &self.identity, &self.fleet, fleet_next, &me).await?;
+        self.fleet_epoch = fleet_next;
+        self.fleet_floor = fleet_next;
+        save_fleet(&mut self.store, self.config.item, fleet_next, true)?;
+        for public in &keep {
+            publish_fleet_key(
+                &self.control,
+                &self.identity,
+                &self.fleet,
+                fleet_next,
+                public,
+            )
+            .await?;
+        }
         let members: Vec<TrustMember> = self
             .fleet
             .trust()
@@ -877,6 +1041,7 @@ impl Agent {
                 save_epoch(&mut self.store, self.config.item, epoch)?;
                 self.member.link_mut().set_epoch(epoch);
             }
+            self.refresh_fleet_key().await?;
         }
         let after = (
             self.fleet.trust().version(),
