@@ -21,7 +21,7 @@ Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39
 
 ## Cần chủ dự án duyệt (gom 2026-10-15)
 
-> **2026-10-16: chủ dự án duyệt cả bảng (D48).** Floor-guard `8e8c74b`; `deny.toml` và S-OQ7 commit riêng sau đó. H8 vẫn chờ depot thật chạy trên Windows; agent báo trước khi gửi dữ liệu giả.
+> **2026-10-16: chủ dự án duyệt cả bảng (D48).** Floor-guard `8e8c74b`; `deny.toml` + S-OQ7 `7705409`; binary `cpfs-agent` `94a3cf6`; mô phỏng runtime thật `1ca3384`. H8 vẫn chờ depot thật chạy trên Windows; agent báo trước khi gửi dữ liệu giả.
 
 | Mục | Đề xuất của agent | Vì sao cần duyệt |
 |---|---|---|

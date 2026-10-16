@@ -54,7 +54,8 @@
 - [x] R5 — Cấu hình + khởi động agent (D45) `1906877`; review `security-auditor` 1 High + 2 Medium + 4 Low đã sửa `e982563` (đối chứng H1, M1 bị bắt).
 - [x] PERF P1 — 10 000 file 18 s → 2,74 s (index `last_by`, prepared statement, `last_by_of`) `41e7234`; P2 — file 512 MiB 3,95 s `26758bf`.
 - [x] R6 — File mọi cỡ qua file nháp (GF9 `ee7c6b0`, `b7436e7`); luật 10 phút trình soạn thảo `c8b4aa3` (đối chứng bị bắt).
-- [ ] A1 — Binary `agent-desktop` (Linux, rồi Windows): chỉ còn đọc file cấu hình và gọi `Agent::round()`; chờ duyệt dòng `deny.toml` (pending-owner).
+- [x] A1 — Binary `cpfs-agent` (Linux/Android) `94a3cf6` sau khi chủ dự án duyệt `deny.toml` (D48, `7705409`); bản Windows chờ `Disk` Windows (windows-probe).
+- [x] S-OQ7 — Mô phỏng ngẫu nhiên với runtime thật (`sim-harness::runtime`) `1ca3384`; floor-guard che token chỉ gồm chữ `8e8c74b` (D48).
 - [x] R7a — Heartbeat + thu hồi + xoay khóa (D46) `7754479`; review `security-auditor` 2 High + 1 Medium + Low đã sửa `7bd6d87`, `72318da` (đối chứng bị bắt).
 - [x] R7b — Dọn blob đã bị thay trên depot sau 24 h (D47) `855461b`; transfer lớn tiếp tục giữa các vòng `6e42806`.
 - [ ] R7c — Còn lại: vòng tròn đổi tên (a↔b) ở hub, tiếp tục tải lớn qua restart tiến trình, `Disk` cho Windows (chờ `windows-probe`).
@@ -62,6 +63,12 @@
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
 ## Ghi chú phiên
+
+### Session note — 2026-10-16 (tiếp) — chủ dự án duyệt, binary agent, mô phỏng runtime thật
+
+- **Duyệt (D48):** floor-guard (commit riêng `8e8c74b`, C1 chỉ báo `guard-changed` theo thiết kế), `deny.toml` bỏ `wrappers = []` của binary/cdylib + S-OQ7 (commit riêng `7705409`).
+- **Xong:** binary `cpfs-agent` (`show-key` chỉ cần `state_dir`, `init-root`, `once`, `run`, `admit`, `revoke`), test với depot trong process; `sim-harness::runtime` (Member/Hub/Link thật trên đĩa giả, lỗi depot, crash), 5 000 + 3 000 trường hợp qua, đột biến C1 bị bắt.
+- **Chờ chủ dự án:** H8 (depot thật trên Windows sau tunnel; agent báo trước khi gửi dữ liệu giả), gói thử Windows (để làm `Disk` Windows và bản Windows của agent).
 
 ### Session note — 2026-10-16 (Claude Code, tự chạy) — thu hồi, heartbeat, dọn depot
 
