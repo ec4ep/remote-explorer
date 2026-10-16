@@ -1,0 +1,12 @@
+TEST LOP THAO TAC FILE TREN WINDOWS (D51)
+
+Cac file .exe la test tu dong. Chung chi tao, sua, doi ten, xoa trong thu muc tam
+moi tao trong %TEMP% roi tu don; khong dong toi file that nao. Mot so test tao
+junction bang "mklink /J" (khong can quyen Administrator).
+
+1. Giai nen vao mot thu muc moi.
+2. Kiem SHA256 neu muon: certutil -hashfile <ten>.exe SHA256  (so voi SHA256SUMS)
+3. Chay run.cmd (bam dup chuot, hoac trong PowerShell: .\run.cmd).
+4. Gui lai file ket-qua-windows-tests.txt cho agent.
+
+Neu Windows Defender hoi ve file .exe moi: day la test cua du an, chon cho chay.

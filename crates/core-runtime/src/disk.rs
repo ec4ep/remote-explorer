@@ -198,14 +198,16 @@ pub fn sha256_of(input: &mut impl Read) -> std::io::Result<Sha256> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(windows)]
+pub use guarded::WindowsDisk;
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub use guarded::{GuardedDisk, GuardedScratch};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use guarded::{LinuxDisk, LinuxScratch};
 
 /// A sync root reached only through the bounded path layer, for target profile `P`: the same
-/// code for every target the path layer supports (Linux and Android so far).
-#[cfg(any(target_os = "linux", target_os = "android"))]
+/// code on Linux/Android (`*at` syscalls) and Windows (NT relative opens, D51).
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 mod guarded {
     use super::*;
     use cpfs_core_types::DeviceKind;
@@ -238,6 +240,8 @@ mod guarded {
     pub type LinuxScratch = GuardedScratch;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub type LinuxDisk = GuardedDisk<cpfs_path_model::Linux>;
+    #[cfg(windows)]
+    pub type WindowsDisk = GuardedDisk<cpfs_path_model::Windows>;
 
     /// The temp name, then the device and inode numbers (big-endian).
     fn tag_of(name: &str, ident: Ident) -> Vec<u8> {
@@ -609,8 +613,12 @@ mod guarded {
                 {
                     return Err(DiskError::Changed);
                 }
-            } else if !self.root.list(Some(&path)).map_err(fs)?.entries.is_empty() {
-                return Err(DiskError::NotEmpty);
+            } else {
+                // A name the listing cannot show still counts (security review of GW, M2).
+                let listing = self.root.list(Some(&path)).map_err(fs)?;
+                if !listing.entries.is_empty() || listing.not_utf8 > 0 {
+                    return Err(DiskError::NotEmpty);
+                }
             }
             self.root
                 .trash(&self.bin, &path, meta.ident, now)

@@ -20,7 +20,7 @@ macro_rules! say_err {
 const USAGE: &str = "usage: cpfs-agent --config <file> \
     show-key | init-root | once | run | admit <key hex> <ubuntu|windows|android> | revoke <device id>";
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 mod agent {
     use cpfs_core_runtime::{
         Agent, AgentConfig, RuntimeError, init_root, load_or_create_identity, parse_agent_config,
@@ -201,7 +201,7 @@ mod agent {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     {
         let result = agent::parse(&args).and_then(|(path, command)| agent::main(&path, command));
         match result {
@@ -212,9 +212,8 @@ fn main() -> ExitCode {
             }
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     {
-        // The Windows disk layer waits for the windows-probe results (D30).
         drop(args);
         say_err!("{USAGE}\nnot available on this platform yet");
         ExitCode::FAILURE

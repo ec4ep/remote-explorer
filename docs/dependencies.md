@@ -78,7 +78,13 @@ Normal: `cpfs-core-types`, `cpfs-path-model`, `cpfs-index` (chiều CAPABILITY-M
 
 ## platform-adapters — 2026-10-15
 
-Normal (chỉ Linux/Android): rustix 1.1.5 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; owner `sunfishcode`; [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix); đã có trong lockfile qua tempfile) với `std`, `fs` cho các syscall `*at`, `renameat2`, `statx` không cần `unsafe`; getrandom 0.4.3 (đã duyệt) cho tên tạm 128 bit. Dev: tempfile 3.27.0. Windows là lát riêng sau probe W1–W3.
+Normal (chỉ Linux/Android): rustix 1.1.5 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; owner `sunfishcode`; [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix); đã có trong lockfile qua tempfile) với `std`, `fs` cho các syscall `*at`, `renameat2`, `statx` không cần `unsafe`; getrandom 0.4.3 (đã duyệt) cho tên tạm 128 bit. Dev: tempfile 3.27.0.
+
+Windows (D51, 2026-10-16): windows-sys 0.61.2, MIT OR Apache-2.0, MSRV 1.71, phát hành 2025-10-06:
+- nguồn: [crates.io](https://crates.io/crates/windows-sys/0.61.2), [microsoft/windows-rs](https://github.com/microsoft/windows-rs); owner và publisher `kennykerr` (đo từ crates.io API 2026-10-16);
+- đã có trong lockfile qua tokio, getrandom, tempfile, và spike `windows-probe` đã dùng cùng bản;
+- chỉ là binding (`Wdk_Foundation`, `Wdk_Storage_FileSystem`, `Win32_Foundation`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_IO`, `Win32_System_Kernel`), không có code chạy riêng;
+- getrandom 0.4.3 cũng dùng trên Windows cho tên tạm.
 
 ## channel + depot (D42) — 2026-10-15
 

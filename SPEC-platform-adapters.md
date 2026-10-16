@@ -1,6 +1,6 @@
 # SPEC-platform-adapters
 
-D22/D25: triển khai theo CLAUDE.md (lớp thao tác path có giới hạn), SPEC §5 (I6), ADR-003 §7–§10, ADR-006, ADR-007, ADR-008 §3. Đây là crate duy nhất được gọi API xóa, đổi tên, ghi đè (CONSTRAINTS §3.1). Lát đầu: Linux và Android qua các syscall `*at` của `rustix` (không `unsafe`); Windows là lát riêng sau probe W1–W3.
+D22/D25: triển khai theo CLAUDE.md (lớp thao tác path có giới hạn), SPEC §5 (I6), ADR-003 §7–§10, ADR-006, ADR-007, ADR-008 §3. Đây là crate duy nhất được gọi API xóa, đổi tên, ghi đè (CONSTRAINTS §3.1). Lát đầu: Linux và Android qua các syscall `*at` của `rustix` (không `unsafe`). Windows (D51): cùng API, cài bằng `windows-sys` (mục GW); `unsafe` chỉ ở các lời gọi Win32/NT, mỗi chỗ một `allow` có lý do và chú thích `SAFETY`.
 
 ## Lớp chặn path (`guarded_fs`)
 
@@ -20,6 +20,40 @@ D22/D25: triển khai theo CLAUDE.md (lớp thao tác path có giới hạn), SP
   - `trash(bin, path, expect, deleted_at)`: entry phải còn là inode `expect`; thư mục chỉ được đưa vào thùng rác khi **cả cây con** không có mount khác hay marker của item khác (đổ thùng rác sau đó không bao giờ xóa một file system mà sync không sở hữu). Tạo `info/<tên>.trashinfo` bằng `O_EXCL` trước (Path= escape RFC 2396, tuyệt đối ở home trash, tương đối với `$topdir` ở nơi khác; `DeletionDate` giờ địa phương), rồi `RENAME_NOREPLACE` vào `files/`; trùng tên → `.2`, `.3`…; tên dài → `truncate_name` ≤ 200 byte; rút gọn ra `.`/`..`, hay file system báo `ENAMETOOLONG` → tên sinh `cpfs-trash-<hex>`. Trước khi dời: lỗi bất kỳ → entry ở nguyên chỗ, `.trashinfo` của chính mình được gỡ. **Sau khi dời: không trả lỗi nữa** (stat hỏng → `matched = false`, fsync hỏng → `durable = false`).
   - `Trashed` có trường private; `Trashed::from_record(name, stamps)` kiểm tên là một thành phần (không `/`, `.`, `..`) trước khi dùng (I6). `untrash` dời về không ghi đè, chỉ gỡ `.trashinfo` khi nó vẫn là của mình, và sau khi dời không trả lỗi.
 - **Đánh đổi còn lại** (review 2026-10-15): (a) thư mục cha bị dời ra ngoài root giữa lúc đi path và lúc ghi thì file mới có thể nằm ở thư mục đã bị dời (vốn của người dùng) — cố hữu với cách đi theo fd, không phá dữ liệu; (b) khe giữa kiểm inode và `unlinkat` một tên tạm 128 bit ngẫu nhiên; (c) `replace` giữ quyền nhưng không giữ owner/ACL/xattr; (d) marker chỉ chống nhầm lẫn, không chống tiến trình cùng user cố ý giả; (e) cây con được kiểm mount/marker trước khi dời, một mount mới xuất hiện đúng trong khe đó thì không bị bắt; (f) không có birth time (một số file system) thì danh tính chỉ là (dev, inode).
+
+## Windows (GW, D51)
+
+`guarded_fs` có cùng kiểu và hàm trên Windows (`guarded_fs/windows/`), nên lớp `Disk` của `core-runtime` là một code chung (`GuardedDisk<P>`). Khác biệt:
+
+- **GW1 Root.** `canonicalize` hai phía allowlist như GF1. Root chỉ được nằm trên NTFS (`GetVolumeInformationByHandleW`), vì file id chỉ ổn định và duy nhất trên NTFS; FAT/exFAT/ReFS → `Unsupported`. Mỗi lần liệt kê hay tra cứu dùng một file object mới, không dùng chung con trỏ liệt kê. Root mở bằng `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`; root là reparse point thì bị từ chối. Danh tính là (volume serial, file index). Marker giống GF1.
+- **GW2 Kiểm lại** như GF2: mở lại path canonical, so danh tính, kiểm marker.
+- **GW3 Đi path** bằng `NtCreateFile` tương đối với handle thư mục cha (`OBJ_CASE_INSENSITIVE`, `FILE_OPEN_REPARSE_POINT`), từng thành phần một, không ghép chuỗi path. Từ chối:
+  - reparse point có bit name-surrogate (symlink, junction, mount point) → `Symlink`;
+  - reparse point khác (placeholder cloud, dedup) → không phải nội dung (`Kind::Other`);
+  - volume serial khác → `MountBoundary`;
+  - marker của item khác → `NestedRoot`.
+
+  Với tên có `~` (có thể là tên ngắn 8.3): `NtQueryDirectoryFile` trên một file object mới của thư mục cha, lọc đúng tên đó, trả tên dài và file id. Thứ mở được phải đúng là mục có tên dài trùng tên yêu cầu và cùng file id; khác thì coi như không có. Tên mà handle được mở bằng không dùng được, vì nó giữ nguyên alias (review bảo mật, M1). Tạo mới một tên trùng alias gặp "đã có", nên không bao giờ ghi vào file tên dài.
+- **GW4 Ghi.** `stage` tạo `.cpfs-tmp-*` bằng `FILE_CREATE` và flush; mọi đổi tên dùng `FileRenameInformation` trên chính handle đã kiểm, `ReplaceIfExists = false`.
+  - Windows không có `RENAME_EXCHANGE`, nên `commit_replace` làm hai bước: dời bản cũ (đúng danh tính `expect`) sang một tên tạm mới, rồi đưa bản mới vào. Bước hai thất bại thì đưa bản cũ về; không về được thì trả `Held` giữ bản cũ.
+  - `rollback`: dời bản của mình ra, đưa bản cũ về, rồi xóa bản của mình; lá không còn là bản của mình thì trả `Kept` như GF6.
+- **GW5 Xóa** chỉ file do chính lớp này tạo, bằng `FileDispositionInfo` trên handle đã kiểm danh tính và tên thật. File đang bị chương trình khác mở không chia sẻ → `Busy` (`fs.busy`, `Retryable`): không bao giờ ép.
+- **GW6 Thùng rác của app:** `<root>\.cpfs-trash\<thời điểm>-<ngẫu nhiên>\<tên gốc>`, đổi tên cùng volume qua handle đã kiểm. Thư mục chỉ vào thùng rác khi cả cây con không có link hay root khác, và mọi tên trong đó giải mã được (tên UTF-16 lỗi → từ chối, review M2). Thư mục được kiểm phải đúng là thư mục sẽ bị dời (so danh tính). Không dùng Recycle Bin (W3c). Chưa có `untrash`, cũng chưa dọn thùng rác theo hạn.
+- **Đánh đổi:**
+  - (a) giữa hai bước của `commit_replace`, tên lá trống trong chốc lát;
+  - (b) bản cũ nằm dưới một tên tạm chưa được journal ghi (journal ý định G3b chưa có): crash đúng giữa hai bước thì lần quét sau thấy file biến mất và đề xuất xóa, nên các máy khác đưa file vào thùng rác. Không mất gì: bản cũ còn dưới tên tạm và được báo là leftover. Sửa bằng journal ý định;
+  - (c) `replace` không giữ ACL hay thuộc tính của bản cũ;
+  - (d) `durable` luôn là `true`: dữ liệu file được flush, còn metadata NTFS do journal của file system lo.
+- **Kiểm:** `tests/guarded_fs_windows.rs` chạy trên máy Windows của chủ dự án, qua gói `cpfs-windows-tests.zip` (`tools/build-windows-tests.sh`). Các ca:
+  - allowlist và marker;
+  - junction không bao giờ bị đi qua;
+  - alias 8.3;
+  - ghi, thay, rollback, giữ bản cũ;
+  - file bị khóa → `Busy`;
+  - đổi tên không đè, không đổi vào chính nó, đổi chỉ khác hoa/thường;
+  - thư mục có junction không vào thùng rác;
+  - file nháp;
+  - path dài hơn 400 ký tự.
 
 ## Kiểm
 

@@ -1,10 +1,17 @@
-//! The bounded path layer (CLAUDE.md, I6, SPEC-platform-adapters GF1-GF9). Every
+//! The bounded path layer (CLAUDE.md, I6, SPEC-platform-adapters GF1-GF9, GW1-GW6). Every
 //! access starts from the root's handle and walks one component at a time without following
 //! links, so nothing checked can be swapped before it is used. The layer only ever removes an
 //! entry it created itself; anything else it moves is handed back to the caller to keep.
-//! Types shared by every platform; Linux and Android walk with `*at` syscalls (`unix`).
+//! Linux and Android walk with `*at` syscalls (`unix`), Windows with `NtCreateFile` relative to a
+//! directory handle (`windows`); both offer the same API.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod unix;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use unix::*;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
 
 use cpfs_core_types::{Classify, ErrorClass};
 use std::fmt;

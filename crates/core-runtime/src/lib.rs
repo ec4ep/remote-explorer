@@ -4,7 +4,7 @@
 //! crash at any point resumes without losing or repeating an effect.
 #![forbid(unsafe_code)]
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 mod agent;
 mod bootstrap;
 mod config;
@@ -15,15 +15,17 @@ mod hub;
 mod link;
 mod member;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub use agent::{Agent, DEVICE_KEY, init_root, load_or_create_identity, public_hex};
 pub use bootstrap::{
     HEAD_EVERY, fetch_item_key, follow_heads, follow_trust, publish_head, publish_item_key,
     publish_trust_list,
 };
 pub use config::{AgentConfig, loopback_route, parse_agent_config, parse_state_dir};
+#[cfg(windows)]
+pub use disk::WindowsDisk;
 pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_INLINE, Node, Scan, sha256, sha256_of};
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub use disk::{GuardedDisk, GuardedScratch};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use disk::{LinuxDisk, LinuxScratch};

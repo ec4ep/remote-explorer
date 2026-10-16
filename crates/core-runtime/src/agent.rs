@@ -1,12 +1,13 @@
-//! One agent on Linux (SPEC-core-runtime R5, D45): its device key, its link to the depot, the
-//! fleet it follows, the member of its sync item and, on the trust root, the hub.
+//! One agent on Linux, Android or Windows (SPEC-core-runtime R5, D45, D51): its device key, its
+//! link to the depot, the fleet it follows, the member of its sync item and, on the trust root,
+//! the hub.
 //! - The device key is created once in the state directory (0600) and never leaves it.
 //! - A new device is admitted by hand: its public key is shown on it, the owner gives it to the
 //!   root (`admit`), the root publishes the next trust list and wraps the item key to it.
 //! - The trust root is the hub of every item (D5'); it creates the item key once and wraps it to
 //!   itself too, so a restart takes it back from the depot like any member.
 use crate::{
-    AgentConfig, Fleet, HEAD_EVERY, Hub, Link, LinuxDisk, Member, RuntimeError, fetch_item_key,
+    AgentConfig, Fleet, GuardedDisk, HEAD_EVERY, Hub, Link, Member, RuntimeError, fetch_item_key,
     follow_heads, follow_trust, publish_head, publish_item_key, publish_trust_list,
 };
 use cpfs_channel::{
@@ -19,16 +20,25 @@ use cpfs_identity_crypto::{
     TrustFloor, TrustState,
 };
 use cpfs_index::{MemberWrite, Store};
-use cpfs_path_model::Linux;
 use cpfs_platform_adapters::guarded_fs::GuardedRoot;
 use cpfs_transfer::Keyring;
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::Arc,
 };
+#[cfg(unix)]
+use std::{
+    fs::OpenOptions,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+};
+
+/// The path profile of this platform's disks.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+type Here = cpfs_path_model::Linux;
+#[cfg(windows)]
+type Here = cpfs_path_model::Windows;
 
 /// The device key in the state directory.
 pub const DEVICE_KEY: &str = "device.key";
@@ -37,12 +47,73 @@ const FIRST_EPOCH: u64 = 1;
 const TERM: u64 = 1;
 
 /// The state directory, private to this user (0700): it holds the device key and the index.
+#[cfg(unix)]
 fn private_dir(dir: &Path) -> Result<(), String> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .map_err(|e| format!("state_dir: {e}"))
+}
+
+/// The state directory, private to this user (owner and SYSTEM only, D51).
+#[cfg(windows)]
+fn private_dir(dir: &Path) -> Result<(), String> {
+    cpfs_platform_adapters::private_files::create_private_dir(dir)
+        .map_err(|e| format!("state_dir: {e} (it must be private to this user)"))
+}
+
+/// A key file others could read is refused, with what to do.
+#[cfg(unix)]
+fn check_private(file: &fs::File) -> Result<(), String> {
+    let mode = file
+        .metadata()
+        .map_err(|e| format!("{DEVICE_KEY}: {e}"))?
+        .permissions()
+        .mode();
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "{DEVICE_KEY}: readable by others (mode {:o}); chmod 600 it",
+            mode & 0o777
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_private(path: &Path) -> Result<(), String> {
+    match cpfs_platform_adapters::private_files::is_private(path) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "{DEVICE_KEY}: readable by other accounts; keep it where only you can read it"
+        )),
+        Err(e) => Err(format!("{DEVICE_KEY}: {e}")),
+    }
+}
+
+/// Creates the key file, readable by this user only; never an existing one.
+#[cfg(unix)]
+fn create_key_file(path: &Path) -> Result<fs::File, String> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    options.open(path).map_err(|e| format!("{DEVICE_KEY}: {e}"))
+}
+
+#[cfg(windows)]
+fn create_key_file(path: &Path) -> Result<fs::File, String> {
+    cpfs_platform_adapters::private_files::create_private_file(path)
+        .map_err(|e| format!("{DEVICE_KEY}: {e}"))
+}
+
+/// Makes a new name in `dir` survive a crash (Windows: NTFS journals its metadata).
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(windows)]
+fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Reads the device key, or creates it once (`create_new`: an existing file is never replaced).
@@ -52,17 +123,10 @@ pub fn load_or_create_identity(dir: &Path) -> Result<Identity, String> {
     let path = dir.join(DEVICE_KEY);
     match fs::File::open(&path) {
         Ok(mut file) => {
-            let mode = file
-                .metadata()
-                .map_err(|e| format!("{DEVICE_KEY}: {e}"))?
-                .permissions()
-                .mode();
-            if mode & 0o077 != 0 {
-                return Err(format!(
-                    "{DEVICE_KEY}: readable by others (mode {:o}); chmod 600 it",
-                    mode & 0o777
-                ));
-            }
+            #[cfg(unix)]
+            check_private(&file)?;
+            #[cfg(windows)]
+            check_private(&path)?;
             Identity::read_secrets(&mut file).map_err(|_| {
                 format!(
                     "{DEVICE_KEY}: not a complete key (a crash while it was created?); \
@@ -72,15 +136,11 @@ pub fn load_or_create_identity(dir: &Path) -> Result<Identity, String> {
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
             let identity = Identity::generate().map_err(|e| format!("key: {e}"))?;
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true).mode(0o600);
-            let mut file = options
-                .open(&path)
-                .map_err(|e| format!("{DEVICE_KEY}: {e}"))?;
+            let mut file = create_key_file(&path)?;
             file.write_all(&*identity.export_secrets())
                 .and_then(|()| file.sync_all())
                 // The new name must survive a crash too.
-                .and_then(|()| fs::File::open(dir)?.sync_all())
+                .and_then(|()| sync_dir(dir))
                 .map_err(|e| format!("{DEVICE_KEY}: {e}"))?;
             Ok(identity)
         }
@@ -205,7 +265,7 @@ type Client = DepotClient<HttpClient>;
 
 /// Marks `item_root` as the root of the configured item: a user action, once per device.
 pub fn init_root(config: &AgentConfig) -> Result<(), String> {
-    GuardedRoot::<Linux>::init(
+    GuardedRoot::<Here>::init(
         &config.item_root,
         std::slice::from_ref(&config.item_root),
         config.item,
@@ -221,7 +281,7 @@ pub struct Agent {
     clock: Arc<dyn Clock>,
     fleet: Fleet,
     control: Client,
-    member: Member<Client, LinuxDisk>,
+    member: Member<Client, GuardedDisk<Here>>,
     store: Store,
     hub: Option<(Hub<Client>, Store)>,
     /// The trust list the hub was built for and the keys were wrapped under.
@@ -414,7 +474,7 @@ impl Agent {
             .await
             .map_err(|e| failed("item key", e))?;
         save_epoch(&mut store, config.item, epoch).map_err(|e| failed("index", e))?;
-        let guarded = GuardedRoot::<Linux>::open(
+        let guarded = GuardedRoot::<Here>::open(
             &config.item_root,
             std::slice::from_ref(&config.item_root),
             config.item,
@@ -431,7 +491,7 @@ impl Agent {
         );
         let member = Member::open(
             link,
-            LinuxDisk::new(guarded, bin, config.kind),
+            GuardedDisk::<Here>::new(guarded, bin, config.kind),
             identity.public().device_id(),
             config.kind,
             &store,
