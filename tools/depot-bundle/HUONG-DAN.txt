@@ -1,0 +1,40 @@
+THU DEPOT THAT (H8) - CHI DU LIEU GIA
+=====================================
+
+Goi nay chay depot (kho object cua du an) tren may Windows o nha, mo ra Internet
+bang Cloudflare quick tunnel, de may cong ty thu qua proxy that. Moi thu chi la
+du lieu gia; khong dong bo thu muc that nao.
+
+Can co: cloudflared da cai (lan truoc da dung duoc).
+
+1. Giai nen goi vao mot thu muc moi, vi du C:\cpfs-depot-test
+   Kiem SHA256: certutil -hashfile cpfs-depot.exe SHA256  (so voi SHA256SUMS)
+
+2. Mo PowerShell thu nhat, chay tunnel (giu cua so nay mo):
+     cloudflared tunnel --protocol http2 --url http://127.0.0.1:8787
+   Chep ten mien no in ra, dang  xxxx-xxxx-xxxx.trycloudflare.com
+
+3. Mo depot.conf bang Notepad, sua MOT dong:
+     host = xxxx-xxxx-xxxx.trycloudflare.com
+   (dung ten vua chep, chu thuong, khong co https:// va khong co dau / cuoi)
+   Cac dong khac de nguyen (root la khoa thu nghiem, khong phai khoa that).
+
+4. Mo PowerShell thu hai trong thu muc do, chay depot (giu cua so nay mo):
+     .\cpfs-depot.exe --config depot.conf
+   No in hai dong:
+     cpfs-depot key (pin on every device): <128 ky tu>
+     cpfs-depot listening on 127.0.0.1:8787
+
+5. Gui lai cho agent qua chat:
+     - ten mien trycloudflare (buoc 2)
+     - dong "cpfs-depot key ..." (buoc 4)
+   Agent se chay thu tu may cong ty qua proxy: bo kiem contract, do do tre,
+   gui va tai 64 MiB du lieu gia, roi xoa phan da ghi.
+
+6. Xong: bam Ctrl-C o ca hai cua so. Co the xoa ca thu muc (chi co du lieu gia).
+
+Luu y:
+- Neu dong lai tunnel thi ten mien doi: phai sua lai host o buoc 3 va chay lai depot.
+- Depot chi nghe tren 127.0.0.1; khong mo cong nao tren router.
+- Cua so depot in moi request mot dong (duong di, ma trang thai, kich thuoc, thoi gian),
+  khong co ten file.
