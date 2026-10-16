@@ -36,16 +36,18 @@ pub fn arbitrate(
         })?;
         return Ok(hub.events);
     }
+    // Moves still to come; a proposal already processed only gets its verdict again.
     for proposal in &batch.proposals {
-        if matches!(proposal.op, Op::Move { .. }) {
+        if matches!(proposal.op, Op::Move { .. }) && hub.state.processed(&proposal.id).is_none() {
             *hub.leaving.entry(proposal.entry).or_default() += 1;
         }
     }
     for proposal in &batch.proposals {
         if matches!(proposal.op, Op::Move { .. })
+            && hub.state.processed(&proposal.id).is_none()
             && let Some(left) = hub.leaving.get_mut(&proposal.entry)
         {
-            *left -= 1;
+            *left = left.saturating_sub(1);
         }
         hub.proposal(batch, proposal)?;
     }
@@ -134,17 +136,13 @@ impl Hub<'_> {
         content.chain(exist).filter(|by| *by != p).collect()
     }
 
-    /// Renames by the hub for a collision come after the entry's name version and are nobody's
-    /// choice: they do not compete with a user's move.
+    /// Renames by the hub for a collision are nobody's choice: they never compete with a user's
+    /// move, also after a later move of the entry (D49).
     fn name_rivals(&self, p: DeviceId, prop: &Proposal) -> Vec<DeviceId> {
-        let version = self
-            .state
-            .entry(&prop.entry)
-            .map_or(0, |e| e.ver_name.seq.get());
         self.state.history(&prop.entry).map_or_else(Vec::new, |h| {
             h.name
                 .iter()
-                .filter(|c| c.seq.get() > prop.base_name && c.seq.get() <= version && c.by != p)
+                .filter(|c| c.seq.get() > prop.base_name && !c.forced && c.by != p)
                 .map(|c| c.by)
                 .collect()
         })

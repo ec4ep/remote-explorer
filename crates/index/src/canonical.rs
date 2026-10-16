@@ -379,6 +379,7 @@ impl Canonical {
                 name: new.name.clone(),
                 parent: new.parent,
                 by: new.ver_name.by,
+                forced: old.is_some_and(|o| o.ver_name == new.ver_name),
             });
         }
         if exist_changed {

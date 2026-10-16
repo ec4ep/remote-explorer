@@ -75,6 +75,10 @@ CREATE TABLE marks (item BLOB NOT NULL, name TEXT NOT NULL, value BLOB NOT NULL,
     "
 CREATE INDEX last_by_entry ON last_by (item, entry);
 ",
+    // D49: renames the hub made for a collision are told apart from names someone chose.
+    "
+ALTER TABLE history_name ADD COLUMN forced INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -255,7 +259,7 @@ impl<'t> EntryWriter<'t> {
                 clear("last_by")?,
             ],
             content: tx.prepare("INSERT INTO history_content VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?,
-            name: tx.prepare("INSERT INTO history_name VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?,
+            name: tx.prepare("INSERT INTO history_name VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?,
             exist: tx.prepare("INSERT INTO history_exist VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?,
             created: tx.prepare("INSERT OR REPLACE INTO created_as VALUES (?1, ?2, ?3)")?,
             last_by: tx.prepare("INSERT INTO last_by VALUES (?1, ?2, ?3, ?4, ?5)")?,
@@ -305,7 +309,8 @@ impl<'t> EntryWriter<'t> {
                 int(h.seq.get())?,
                 h.name.as_str(),
                 h.parent.map(|p| p.as_bytes().to_vec()),
-                h.by.as_bytes()
+                h.by.as_bytes(),
+                h.forced
             ])?;
         }
         for (pos, h) in history.exist.iter().enumerate() {
@@ -547,10 +552,11 @@ impl Store {
                 r.get::<_, String>(4)?,
                 r.get::<_, Option<Vec<u8>>>(5)?,
                 r.get::<_, Vec<u8>>(6)?,
+                r.get::<_, bool>(7)?,
             ))
         })?;
         for row in rows {
-            let (entry, s, n, parent, by) = row?;
+            let (entry, s, n, parent, by, forced) = row?;
             let h = histories
                 .get_mut(&entry_id(entry)?)
                 .ok_or(StoreError::Corrupt)?;
@@ -559,6 +565,7 @@ impl Store {
                 name: name(n)?,
                 parent: parent.map(entry_id).transpose()?,
                 by: device(by)?,
+                forced,
             });
         }
         let mut stmt = self.conn.prepare(&history("history_exist"))?;

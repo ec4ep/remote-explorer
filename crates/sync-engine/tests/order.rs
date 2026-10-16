@@ -11,7 +11,7 @@ use cpfs_index::{
 use cpfs_path_model::{Name, NameKey};
 use cpfs_sync_engine::{Members, arbitrate};
 use proptest::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const DEVICES: [(u8, DeviceKind); 3] = [
     (1, DeviceKind::Ubuntu),
@@ -420,6 +420,115 @@ proptest! {
             prop_assert_eq!(original, &trees[0].1, "plan {:?}", plan);
             if !joined {
                 prop_assert_eq!(exact, &trees[0].0, "plan {:?}", plan);
+            }
+        }
+    }
+}
+
+/// Targets of the moves in `name_batches`: the original names, and two fresh ones.
+const TARGETS: [&str; 5] = ["f0", "f1", "f2", "x", "y"];
+
+/// One device's batch of moves: (file, target), valid on its own disk (distinct targets, none
+/// held by a file it leaves in place), in the given order.
+fn arb_device_moves() -> impl Strategy<Value = Vec<(u8, usize)>> {
+    (
+        prop::collection::btree_map(0..FILES, 0..TARGETS.len(), 0..=FILES as usize),
+        any::<bool>(),
+    )
+        .prop_filter("a batch one disk can hold", |(moves, _)| {
+            let targets: BTreeSet<usize> = moves.values().copied().collect();
+            targets.len() == moves.len()
+                && moves.iter().all(|(f, t)| *t != usize::from(*f))
+                && targets
+                    .iter()
+                    .all(|t| *t >= FILES as usize || moves.contains_key(&(*t as u8)))
+        })
+        .prop_map(|(moves, reversed)| {
+            let mut moves: Vec<(u8, usize)> = moves.into_iter().collect();
+            if reversed {
+                moves.reverse();
+            }
+            moves
+        })
+}
+
+fn name_batches(plan: &[Vec<(u8, usize)>; 3], head: u64) -> Vec<Batch> {
+    plan.iter()
+        .zip(DEVICES)
+        .map(|(moves, (dev, _))| Batch {
+            id: BatchId::from_bytes([dev + 100; 16]),
+            device: device(dev),
+            applied_seq: head,
+            proposals: moves
+                .iter()
+                .map(|(f, t)| {
+                    let created = u64::from(*f) + 1;
+                    Proposal {
+                        id: ProposalId::from_bytes([dev * 16 + f + 128; 32]),
+                        entry: EntryId::from_bytes([*f; 16]),
+                        op: Op::Move {
+                            parent: None,
+                            name: Name::parse(TARGETS[*t]).unwrap(),
+                        },
+                        base_content: created,
+                        base_exist: created,
+                        base_name: created,
+                    }
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Each original file's name, conflict suffixes taken off.
+fn names_after(plan: &[Vec<(u8, usize)>; 3], order: &[usize]) -> BTreeMap<u8, String> {
+    let mut state = base();
+    let all = name_batches(plan, state.head());
+    for &i in order {
+        arbitrate(&mut state, &all[i], &members(), time()).unwrap();
+        assert_eq!(state.verify(), Ok(()));
+    }
+    (0..FILES)
+        .map(|f| {
+            let name = state
+                .entry(&EntryId::from_bytes([f; 16]))
+                .unwrap()
+                .name
+                .clone();
+            let base = name
+                .as_str()
+                .split(".conflict-")
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            (f, base)
+        })
+        .collect()
+}
+
+proptest! {
+    /// D49: names that trade places in a batch (swaps, cycles, chains, in any proposal order),
+    /// against concurrent moves of the other devices, end the same in every arrival order; a
+    /// device moving alone gets exactly the names it chose.
+    #[test]
+    fn moves_in_batches_end_the_same_in_every_order(
+        plan in [arb_device_moves(), arb_device_moves(), arb_device_moves()]
+    ) {
+        let first = names_after(&plan, &ORDERS[0]);
+        for order in &ORDERS[1..] {
+            prop_assert_eq!(&names_after(&plan, order), &first, "plan {:?} order {:?}", plan, order);
+        }
+        for (d, moves) in plan.iter().enumerate() {
+            if plan.iter().enumerate().all(|(o, m)| o == d || m.is_empty()) {
+                let mut alone = [vec![], vec![], vec![]];
+                alone[d].clone_from(moves);
+                let mut state = base();
+                let all = name_batches(&alone, state.head());
+                arbitrate(&mut state, &all[d], &members(), time()).unwrap();
+                for (f, t) in moves {
+                    let got = state.entry(&EntryId::from_bytes([*f; 16])).unwrap().name.clone();
+                    prop_assert_eq!(got.as_str(), TARGETS[*t], "plan {:?}", plan);
+                }
             }
         }
     }

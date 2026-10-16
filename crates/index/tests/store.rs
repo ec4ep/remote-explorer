@@ -129,7 +129,7 @@ fn sample() -> (Canonical, Vec<Vec<Event>>) {
 fn saved_state_reloads_identically_across_items_and_reopens() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     let (mut c, batches) = sample();
     store.save(item(1), &c, &batches[0]).unwrap();
     commit(&mut store, item(1), &mut c, &batches[1]);
@@ -224,12 +224,12 @@ fn a_version_one_index_is_upgraded_after_a_backup() {
     raw.execute_batch(
         "DROP TABLE synced; DROP TABLE file_ids; DROP TABLE outbox; DROP TABLE cursors;
          DROP TABLE intents; DROP TABLE log; DROP TABLE marks; DROP INDEX last_by_entry;
-         PRAGMA user_version = 1;",
+         ALTER TABLE history_name DROP COLUMN forced; PRAGMA user_version = 1;",
     )
     .unwrap();
     drop(raw);
     let store = Store::open(dir.path()).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     assert!(store.load(item(1)).unwrap() == c);
     assert!(dir.path().join(format!("{DB_FILE}.bak-1")).exists());
 }

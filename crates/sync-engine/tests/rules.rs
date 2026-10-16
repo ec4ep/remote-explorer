@@ -998,3 +998,79 @@ fn a_collision_rename_by_the_hub_is_no_rival_for_a_later_move() {
     assert_eq!(reject_code(&w), None);
     assert_eq!(hub.state.entry(&id(5)).unwrap().name.as_str(), "m.txt");
 }
+
+/// The step-aside of a swap stays nobody's choice after the swap's own moves land: who wins a
+/// concurrent rename does not depend on arrival order (I4b, code review of D49).
+#[test]
+fn a_swap_and_a_concurrent_rename_end_the_same_in_both_orders() {
+    let mv = |n: &str| Op::Move {
+        parent: None,
+        name: name(n),
+    };
+    let mut ends = Vec::new();
+    for android_first in [true, false] {
+        let mut hub = Hub::new();
+        hub.create_file(U, id(1), None, "a", 1);
+        hub.create_file(U, id(2), None, "b", 2);
+        let base = hub.state.head();
+        let swap = vec![
+            hub.proposal(id(2), mv("a"), base),
+            hub.proposal(id(1), mv("b"), base),
+        ];
+        let rename = vec![hub.proposal(id(1), mv("c"), base)];
+        if android_first {
+            hub.send(A, base, swap);
+            hub.send(W, base, rename);
+        } else {
+            hub.send(W, base, rename);
+            hub.send(A, base, swap);
+        }
+        ends.push(hub.live());
+    }
+    assert_eq!(ends[0], ends[1]);
+    // Windows outranks Android for X's name.
+    assert!(ends[0].contains(&("c".into(), Some(1))), "{:?}", ends[0]);
+}
+
+/// A create collision's rename of the holder is not a rival either, after a later real move.
+#[test]
+fn a_collision_rename_stays_no_rival_after_a_later_move() {
+    let mut hub = Hub::new();
+    hub.create_file(A, id(5), None, "n.txt", 5);
+    let p = hub.proposal(
+        id(6),
+        Op::Create {
+            parent: None,
+            name: name("n.txt"),
+            kind: EntryKind::File,
+            content: Some(content(6)),
+            unseen: vec![],
+        },
+        0,
+    );
+    hub.send(U, 0, vec![p]);
+    // Android itself renames its file afterwards (a real choice, after the hub's rename).
+    let head = hub.state.head();
+    hub.one(
+        A,
+        id(5),
+        Op::Move {
+            parent: None,
+            name: name("k.txt"),
+        },
+        head,
+    );
+    // Windows saw only the first create: Android's later move is its rival, the hub's rename
+    // is not, and Windows outranks Android.
+    let w = hub.one(
+        W,
+        id(5),
+        Op::Move {
+            parent: None,
+            name: name("m.txt"),
+        },
+        1,
+    );
+    assert_eq!(reject_code(&w), None);
+    assert_eq!(hub.state.entry(&id(5)).unwrap().name.as_str(), "m.txt");
+}

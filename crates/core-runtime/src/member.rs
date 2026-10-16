@@ -204,6 +204,8 @@ pub struct Member<C, D: Disk> {
     view: BTreeMap<FileId, Node>,
     /// The view by place: parent, then exact name.
     places: BTreeMap<Option<FileId>, BTreeMap<String, FileId>>,
+    /// On a disk that ignores case (Windows, Android): the view by parent, then name key.
+    keyed: BTreeMap<Option<FileId>, BTreeMap<NameKey, BTreeSet<FileId>>>,
     /// Content hash of each file, with the size and mtime it was computed for.
     hashes: BTreeMap<FileId, (u64, i128, Sha256)>,
     /// Entries moved aside to free a place, with the place they still logically have.
@@ -252,6 +254,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
             flying: BTreeMap::new(),
             view: BTreeMap::new(),
             places: BTreeMap::new(),
+            keyed: BTreeMap::new(),
             hashes: BTreeMap::new(),
             staged: BTreeMap::new(),
             unknown: BTreeSet::new(),
@@ -521,19 +524,18 @@ impl<C: Channel, D: Disk> Member<C, D> {
         let scan = self.disk.scan().map_err(disk_error)?;
         self.view = scan.nodes.clone();
         self.unknown = scan.unknown.clone();
-        self.places.clear();
-        for (id, n) in &self.view {
-            self.places
-                .entry(n.parent)
-                .or_default()
-                .insert(n.name.as_str().to_owned(), *id);
-        }
         // The working files of this member's transfers are not leftovers.
         let left = scan
             .leftovers
             .iter()
             .filter(|tag| !self.kept.contains_key(*tag))
             .count();
+        self.places.clear();
+        self.keyed.clear();
+        let nodes: Vec<(FileId, Node)> = self.view.iter().map(|(id, n)| (*id, n.clone())).collect();
+        for (id, n) in &nodes {
+            self.place_in(*id, n);
+        }
         if left > 0 {
             self.findings
                 .insert(format!("{left} version(s) left under a temp name"));
@@ -737,10 +739,28 @@ impl<C: Channel, D: Disk> Member<C, D> {
         if self.kind == DeviceKind::Ubuntu {
             return None;
         }
-        let key = NameKey::of(name);
-        self.places.get(&parent)?.iter().find_map(|(n, o)| {
-            (other(o) && Name::parse(n).is_ok_and(|n| NameKey::of(&n) == key)).then_some(*o)
-        })
+        self.keyed
+            .get(&parent)?
+            .get(&NameKey::of(name))?
+            .iter()
+            .copied()
+            .find(other)
+    }
+
+    /// Indexes `id` at the place of `node`.
+    fn place_in(&mut self, id: FileId, node: &Node) {
+        self.places
+            .entry(node.parent)
+            .or_default()
+            .insert(node.name.as_str().to_owned(), id);
+        if self.kind != DeviceKind::Ubuntu {
+            self.keyed
+                .entry(node.parent)
+                .or_default()
+                .entry(NameKey::of(&node.name))
+                .or_default()
+                .insert(id);
+        }
     }
 
     fn children_of(&self, parent: Option<FileId>) -> Vec<FileId> {
@@ -762,13 +782,11 @@ impl<C: Channel, D: Disk> Member<C, D> {
 
     /// The view and its index by place change together.
     fn view_insert(&mut self, id: FileId, node: Node) {
-        self.places
-            .entry(node.parent)
-            .or_default()
-            .insert(node.name.as_str().to_owned(), id);
-        if let Some(old) = self.view.insert(id, node) {
+        // The old place first: it may be the same one.
+        if let Some(old) = self.view.insert(id, node.clone()) {
             self.unplace(id, &old);
         }
+        self.place_in(id, &node);
     }
 
     fn view_remove(&mut self, id: FileId) -> Option<Node> {
@@ -782,6 +800,15 @@ impl<C: Channel, D: Disk> Member<C, D> {
             && m.get(node.name.as_str()) == Some(&id)
         {
             m.remove(node.name.as_str());
+        }
+        if let Some(m) = self.keyed.get_mut(&node.parent) {
+            let key = NameKey::of(&node.name);
+            if let Some(ids) = m.get_mut(&key) {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    m.remove(&key);
+                }
+            }
         }
     }
 
@@ -1657,8 +1684,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
         if on_disk != expect {
             return;
         }
-        // A directory goes only once it is empty: its children went first, and one still there
-        // holds a version the user changed (proposed as such) or is not deleted (ADR-003 §2).
+        // A directory goes only once the scan shows nothing in it: its children went first, and
+        // one still there holds a version the user changed (proposed as such) or is not deleted
+        // (ADR-003 §2). What the scan leaves out (ignored names, temp files) keeps it until the
+        // disk's own check lets it go, which is reported.
         let inside = self.subtree(id);
         if inside.len() > 1 {
             return;

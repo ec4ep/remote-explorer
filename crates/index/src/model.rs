@@ -169,6 +169,9 @@ pub struct NameChange {
     pub name: Name,
     pub parent: Option<EntryId>,
     pub by: DeviceId,
+    /// Renamed by the hub for a collision (`rename_for_collision`): `by` is still the author
+    /// of the name it replaced, and nobody chose this one (D49).
+    pub forced: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
