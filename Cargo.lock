@@ -171,6 +171,10 @@ dependencies = [
  "cpfs-core-runtime",
  "cpfs-core-types",
  "cpfs-depot",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

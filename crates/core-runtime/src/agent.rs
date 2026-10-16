@@ -148,6 +148,71 @@ pub fn load_or_create_identity(dir: &Path) -> Result<Identity, String> {
     }
 }
 
+/// The local UI's access token in the state directory (SPEC-control-api CA1).
+pub const UI_TOKEN: &str = "ui.token";
+
+/// The local UI's access token: 32 random bytes as hex, created once in a file private to this
+/// user like the device key; one others can read is refused.
+pub fn load_or_create_ui_token(dir: &Path) -> Result<String, String> {
+    private_dir(dir)?;
+    let path = dir.join(UI_TOKEN);
+    let valid = |t: &str| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit());
+    match fs::File::open(&path) {
+        Ok(mut file) => {
+            #[cfg(unix)]
+            check_private(&file).map_err(|e| e.replace(DEVICE_KEY, UI_TOKEN))?;
+            #[cfg(windows)]
+            check_private(&path).map_err(|e| e.replace(DEVICE_KEY, UI_TOKEN))?;
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut file, &mut text)
+                .map_err(|e| format!("{UI_TOKEN}: {e}"))?;
+            let token = text.trim();
+            if valid(token) {
+                Ok(token.to_owned())
+            } else {
+                Err(format!(
+                    "{UI_TOKEN}: not a token; remove it to create a new one"
+                ))
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes).map_err(|_| format!("{UI_TOKEN}: no randomness"))?;
+            let token = cpfs_channel::proto::hex(&bytes);
+            let mut file = create_key_file(&path).map_err(|e| e.replace(DEVICE_KEY, UI_TOKEN))?;
+            file.write_all(token.as_bytes())
+                .and_then(|()| file.sync_all())
+                .and_then(|()| sync_dir(dir))
+                .map_err(|e| format!("{UI_TOKEN}: {e}"))?;
+            Ok(token)
+        }
+        Err(e) => Err(format!("{UI_TOKEN}: {e}")),
+    }
+}
+
+/// A member of the trust list, as the local UI shows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MemberView {
+    pub device: DeviceId,
+    pub kind: DeviceKind,
+    pub active: bool,
+}
+
+/// What the local UI shows about this agent; taken after each round (SPEC-control-api CA2).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentStatus {
+    pub device: DeviceId,
+    pub kind: DeviceKind,
+    pub root: bool,
+    pub trust_version: u64,
+    pub members: Vec<MemberView>,
+    pub depot_host: String,
+    pub item: SyncItemId,
+    pub item_root: std::path::PathBuf,
+    pub pending: usize,
+    pub findings: Vec<String>,
+}
+
 /// This device's public identity as 128 hex digits: what the owner gives the root to admit it.
 pub fn public_hex(public: &PublicIdentity) -> String {
     let mut keys = public.signing_key().to_vec();
@@ -517,6 +582,32 @@ impl Agent {
             agent.refresh_hub().await.map_err(|e| failed("hub", e))?;
         }
         Ok(agent)
+    }
+
+    /// What the local UI shows; cheap, nothing is read from disk or the depot.
+    pub fn status(&self) -> AgentStatus {
+        AgentStatus {
+            device: self.device_id(),
+            kind: self.config.kind,
+            root: self.is_root(),
+            trust_version: self.fleet.trust().version(),
+            members: self
+                .fleet
+                .trust()
+                .members()
+                .iter()
+                .map(|m| MemberView {
+                    device: m.public.device_id(),
+                    kind: m.kind,
+                    active: m.status == MemberStatus::Active,
+                })
+                .collect(),
+            depot_host: self.config.depot_host.as_str().to_owned(),
+            item: self.config.item,
+            item_root: self.config.item_root.clone(),
+            pending: self.member.pending(),
+            findings: self.member.findings.iter().cloned().collect(),
+        }
     }
 
     /// The newest trust list this device applied.

@@ -9,8 +9,9 @@ use cpfs_channel::{
     proto::{ObjectName, Signer, Verifier},
 };
 use cpfs_core_runtime::{
-    Agent, DEVICE_KEY, Fleet, fetch_item_key, follow_trust, init_root, load_or_create_identity,
-    parse_agent_config, public_hex, publish_item_key,
+    Agent, DEVICE_KEY, Fleet, UI_TOKEN, fetch_item_key, follow_trust, init_root,
+    load_or_create_identity, load_or_create_ui_token, parse_agent_config, public_hex,
+    publish_item_key,
 };
 use cpfs_core_types::{Clock, DeviceKind, FakeClock, MonoTime, SyncItemId, WallTime};
 use cpfs_depot::{Depot, Gate, Limits, Store as DepotStore, serve};
@@ -237,4 +238,40 @@ fn device_keys_others_can_read_or_cut_short_are_refused() {
         .unwrap();
     let error = load_or_create_identity(&short).err().unwrap();
     assert!(error.contains("not a complete key"), "{error}");
+}
+
+/// The local UI's token: created once, private like the device key, the same on every start;
+/// one others can read, or one that is not a token, is refused (SPEC-control-api CA1).
+#[test]
+fn the_ui_token_is_private_and_stable() {
+    let base = tempfile::tempdir().unwrap();
+    let dir = base.path().join("state");
+    let token = load_or_create_ui_token(&dir).unwrap();
+    assert_eq!(token.len(), 64);
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&dir.join(UI_TOKEN)), 0o600);
+    assert_eq!(load_or_create_ui_token(&dir).unwrap(), token);
+    assert_ne!(
+        load_or_create_ui_token(&base.path().join("other")).unwrap(),
+        token
+    );
+    fs::set_permissions(dir.join(UI_TOKEN), fs::Permissions::from_mode(0o640)).unwrap();
+    let error = load_or_create_ui_token(&dir).err().unwrap();
+    assert!(
+        error.contains("readable by others") && error.contains(UI_TOKEN),
+        "{error}"
+    );
+    let bad = base.path().join("bad");
+    fs::create_dir(&bad).unwrap();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    options
+        .open(bad.join(UI_TOKEN))
+        .unwrap()
+        .write_all(b"not hex")
+        .unwrap();
+    let error = load_or_create_ui_token(&bad).err().unwrap();
+    assert!(error.contains("not a token"), "{error}");
 }

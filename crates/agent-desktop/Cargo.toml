@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "The sync agent of the Ubuntu machine (and later Windows): reads its configuration file and runs rounds."
+description = "The sync agent of the desktop machines: reads its configuration file, runs rounds and serves the local UI on 127.0.0.1."
 
 [[bin]]
 name = "cpfs-agent"
@@ -13,7 +13,11 @@ path = "src/main.rs"
 [dependencies]
 cpfs-core-types.workspace = true
 cpfs-core-runtime.workspace = true
-tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "signal", "macros"] }
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "signal", "macros", "sync"] }
+hyper = { version = "=1.11.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
+http-body-util = "=0.1.4"
+serde_json = "=1.0.151"
 
 [lints]
 workspace = true

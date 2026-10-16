@@ -3,7 +3,9 @@
 //! - `show-key`: this device's public key (128 hex) and device id, to give to the root;
 //! - `init-root`: marks `item_root` as the root of the item (once, a user action);
 //! - `once`: one round; `run`: rounds every `interval_secs` until Ctrl-C;
-//! - `admit <key hex> <ubuntu|windows|android>`, `revoke <device id>`: on the root only.
+//! - `admit <key hex> <ubuntu|windows|android>`, `revoke <device id>`: on the root only;
+//! - `ui`: the address of the local UI with its access token (SPEC-control-api CA1); `run`
+//!   serves that UI on 127.0.0.1 next to its rounds.
 //!
 //! The configuration comes only from the file named on the command line (proxy included, D17);
 //! nothing is read from the environment. Each round logs one line: no file name, no path.
@@ -18,13 +20,17 @@ macro_rules! say_err {
 }
 
 const USAGE: &str = "usage: cpfs-agent --config <file> \
-    show-key | init-root | once | run | admit <key hex> <ubuntu|windows|android> | revoke <device id>";
+    show-key | init-root | once | run | ui | admit <key hex> <ubuntu|windows|android> | revoke <device id>";
+
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+mod ui;
 
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 mod agent {
+    use super::ui::{self, Shared, Ui};
     use cpfs_core_runtime::{
-        Agent, AgentConfig, RuntimeError, init_root, load_or_create_identity, parse_agent_config,
-        parse_state_dir, public_hex,
+        Agent, AgentConfig, RuntimeError, init_root, load_or_create_identity,
+        load_or_create_ui_token, parse_agent_config, parse_state_dir, public_hex,
     };
     use cpfs_core_types::{Classify, Clock, DeviceId, DeviceKind, ErrorClass, SystemClock};
     use std::{io::Write, sync::Arc, time::Duration};
@@ -35,6 +41,7 @@ mod agent {
         InitRoot,
         Once,
         Run,
+        Ui,
         Admit(String, DeviceKind),
         Revoke(DeviceId),
     }
@@ -55,6 +62,7 @@ mod agent {
             [c] if c == "init-root" => Command::InitRoot,
             [c] if c == "once" => Command::Once,
             [c] if c == "run" => Command::Run,
+            [c] if c == "ui" => Command::Ui,
             [c, key, k] if c == "admit" => Command::Admit(key.clone(), kind(k)?),
             [c, id] if c == "revoke" => Command::Revoke(
                 DeviceId::parse(id).map_err(|_| "device id: 52 base32 characters".to_owned())?,
@@ -93,6 +101,11 @@ mod agent {
                 Ok(())
             }
             Command::InitRoot => init_root(&config(path)?),
+            Command::Ui => {
+                let config = config(path)?;
+                say!("{}", ui_address(&config)?);
+                Ok(())
+            }
             command => {
                 let config = config(path)?;
                 let runtime = tokio::runtime::Builder::new_current_thread()
@@ -104,14 +117,71 @@ mod agent {
         }
     }
 
+    /// The local UI's address with its access token, for a browser on this machine.
+    pub fn ui_address(config: &AgentConfig) -> Result<String, String> {
+        let token = load_or_create_ui_token(&config.state_dir)?;
+        Ok(format!(
+            "http://127.0.0.1:{}/#token={token}",
+            config.ui_port
+        ))
+    }
+
+    /// Returns when the system asks the process to end (SIGTERM, as `systemctl stop` sends);
+    /// never elsewhere, where Ctrl-C and the UI's stop request remain.
+    async fn terminated() {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            if let Ok(mut term) = signal(SignalKind::terminate()) {
+                term.recv().await;
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    }
+
+    /// The local UI on 127.0.0.1; without it (port taken, no token) the agent still syncs.
+    async fn start_ui(config: &AgentConfig, shared: &Arc<Shared>) {
+        let token = match load_or_create_ui_token(&config.state_dir) {
+            Ok(t) => t,
+            Err(e) => {
+                say_err!("ui: {e}; the local UI is off");
+                return;
+            }
+        };
+        let listener = match tokio::net::TcpListener::bind(("127.0.0.1", config.ui_port)).await {
+            Ok(l) => l,
+            Err(e) => {
+                say_err!("ui: 127.0.0.1:{} {e}; the local UI is off", config.ui_port);
+                return;
+            }
+        };
+        let ui = Arc::new(Ui {
+            token,
+            port: config.ui_port,
+        });
+        say!("ui: http://127.0.0.1:{}/", config.ui_port);
+        tokio::spawn(ui::serve(ui, shared.clone(), listener));
+    }
+
     async fn run(config: AgentConfig, command: Command) -> Result<(), String> {
         if let Command::Run = command {
             let interval = config.interval;
+            let shared = Arc::new(Shared::default());
+            start_ui(&config, &shared).await;
             let start = || Agent::start(config.clone(), clock());
             return tokio::select! {
-                result = serve(start, interval, None) => result,
+                result = serve(start, interval, None, &shared) => result,
                 _ = tokio::signal::ctrl_c() => {
                     say!("stopped");
+                    Ok(())
+                }
+                () = terminated() => {
+                    say!("stopped");
+                    Ok(())
+                }
+                () = shared.stopped() => {
+                    say!("stopped by the local UI");
                     Ok(())
                 }
             };
@@ -137,7 +207,9 @@ mod agent {
                 "revoked: trust list {}",
                 agent.revoke(*device).await.map_err(|e| e.to_string())?
             )),
-            Command::ShowKey | Command::InitRoot | Command::Run => Err(super::USAGE.into()),
+            Command::ShowKey | Command::InitRoot | Command::Run | Command::Ui => {
+                Err(super::USAGE.into())
+            }
         }
     }
 
@@ -147,6 +219,7 @@ mod agent {
         mut start: F,
         interval: Duration,
         limit: Option<usize>,
+        shared: &Shared,
     ) -> Result<(), String>
     where
         F: FnMut() -> Fut,
@@ -158,6 +231,7 @@ mod agent {
                 Ok(a) => a,
                 Err(e) => {
                     say_err!("start: {e}");
+                    shared.start_failed(e);
                     rounds += 1;
                     tokio::time::sleep(interval).await;
                     continue;
@@ -172,6 +246,10 @@ mod agent {
                     .as_ref()
                     .is_err_and(|e| e.class() != ErrorClass::Retryable);
                 let line = report(&agent, &round);
+                shared.round(
+                    agent.status(),
+                    round.as_ref().err().map(|e| e.code().to_owned()),
+                );
                 if round.is_ok() {
                     say!("{line}");
                 } else {
@@ -248,6 +326,10 @@ mod tests {
             Ok((_, Command::Once))
         ));
         assert!(matches!(
+            parse(&args("--config a.conf ui")),
+            Ok((_, Command::Ui))
+        ));
+        assert!(matches!(
             parse(&args("--config a.conf admit 00 android")),
             Ok((_, Command::Admit(_, cpfs_core_types::DeviceKind::Android)))
         ));
@@ -263,12 +345,14 @@ mod tests {
             "--config a.conf admit 00 macos",
             "--config a.conf revoke nope",
             "--config a.conf run extra",
+            "--config a.conf ui now",
         ] {
             assert!(parse(&args(bad)).is_err(), "{bad}");
         }
     }
 
-    use super::agent::{execute, serve, show_key};
+    use super::agent::{execute, serve, show_key, ui_address};
+    use super::ui::Shared;
     use cpfs_core_runtime::{
         Agent, init_root, load_or_create_identity, loopback_route, parse_agent_config, public_hex,
     };
@@ -377,6 +461,14 @@ mod tests {
         ))
         .unwrap();
         init_root(&root_config).unwrap();
+        // The local UI's address: this port, and the same private token every time.
+        let address = ui_address(&root_config).unwrap();
+        let token = address
+            .strip_prefix(&format!("http://127.0.0.1:{}/#token=", root_config.ui_port))
+            .unwrap()
+            .to_owned();
+        assert_eq!(token.len(), 64);
+        assert_eq!(ui_address(&root_config).unwrap(), address);
         init_root(&phone_config).unwrap();
         let route = || loopback_route(port).unwrap();
         let mut root = Agent::start_with(root_config.clone(), route(), clock())
@@ -417,18 +509,32 @@ mod tests {
             .await
             .unwrap();
         let phone_start = || Agent::start_with(phone_config.clone(), route(), clock());
-        serve(phone_start, Duration::ZERO, Some(3)).await.unwrap();
+        let shared = Shared::default();
+        serve(phone_start, Duration::ZERO, Some(3), &shared)
+            .await
+            .unwrap();
         execute(&mut root, &super::agent::Command::Once)
             .await
             .unwrap();
-        serve(phone_start, Duration::ZERO, Some(3)).await.unwrap();
+        serve(phone_start, Duration::ZERO, Some(3), &shared)
+            .await
+            .unwrap();
+        // The local UI sees what the rounds left: this device, admitted next to the root.
+        let status = shared.status().unwrap();
+        assert_eq!(status.kind, DeviceKind::Android);
+        assert!(!status.root);
+        assert_eq!(status.members.len(), 2);
+        assert_eq!(status.pending, 0);
         assert_eq!(
             fs::read_to_string(phone_config.item_root.join("note.txt")).unwrap(),
             "hello"
         );
         // A start that fails is retried, counted as a round.
         let bad = || async { Err::<Agent, String>("not yet".into()) };
-        serve(bad, Duration::ZERO, Some(2)).await.unwrap();
+        let failing = Shared::default();
+        serve(bad, Duration::ZERO, Some(2), &failing).await.unwrap();
+        assert_eq!(failing.start_error().as_deref(), Some("not yet"));
+        assert!(failing.status().is_none());
 
         let phone = Agent::start_with(phone_config, route(), clock())
             .await

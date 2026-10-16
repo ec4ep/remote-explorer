@@ -38,6 +38,7 @@ Mỗi dòng ghi lệnh cho ra kết luận. Dòng nào có số mà không có l
 | C12 | Android unit test | 0 test fail | `(cd android && ./gradlew --no-daemon testDebugUnitTest)` | cuối task có chạm `android/`, CI | bộ test | SPEC.md §6.5 |
 | C13 | Property test sâu | 0 fail với PROPTEST_CASES=10000 | `PROPTEST_CASES=10000 cargo test --workspace --all-features --release` | CI | bộ test | SPEC.md §3 |
 | C14 | Build đa nền tảng | 0 lỗi biên dịch cho Windows (`x86_64-pc-windows-gnu`) và Android (`aarch64-linux-android`) | `tools/cross-windows.sh check`; `cargo ndk -t arm64-v8a check --workspace` trên máy 26.04 | CI | ngoài | N5 |
+| C16 | Test script Web UI | 0 test fail | `node --test crates/agent-desktop/ui/` | edit có chạm `crates/agent-desktop/ui/`, cuối task, CI | bộ test | SPEC-control-api CA5: giao diện cục bộ không có thư viện ngoài, các hàm thuần được test riêng |
 | C15 | Ca đối chứng của chính các kiểm tra | Mọi ca ra đúng kết quả: ca dương bị bắt, ca âm không bị báo. 0 log chứa token giả | `tools/selftest-constraints.sh` | cuối task có đổi file policy (§7), CI | dự án | SPEC.md §6.1: mọi bộ đếm "phải bằng 0" cần một ca đối chứng dương chứng minh nó đếm được |
 
 **Một kiểm tra C1–C15 fail thì agent phải sửa cho qua trước khi được báo xong task hay commit** (D19). Các kiểm tra chạy theo giai đoạn ở §4, không có giai đoạn chỉ cảnh báo. Không commit khi `tools/check.sh task` còn fail, không dùng `--no-verify`, không sửa bài test cho khớp với code sai. Nếu không sửa được thì báo chủ dự án, kèm đề xuất một dòng ngoại lệ ở §6.
@@ -108,7 +109,7 @@ Guard đọc file này **ở base**, nên một mục mới chỉ có hiệu l�
 | Giai đoạn | Khi nào | Lệnh | Gồm | Ngân sách |
 |---|---|---|---|---|
 | Khi edit | Sau mỗi lần sửa file, trước khi sửa tiếp | `tools/check.sh fast` | C10 trên phần thay đổi (chạy trước tiên), C1, C2, C3 trên crate đã đổi | tối đa 15 s khi cache ấm |
-| Cuối task | Trước khi báo xong, và trước mỗi commit | `tools/check.sh task` | C1–C10 (C3 trên cả workspace). C11–C12 khi task chạm `android/`. C15 khi task đổi file policy | tối đa 90 s (D20) |
+| Cuối task | Trước khi báo xong, và trước mỗi commit | `tools/check.sh task` | C1–C10 (C3 trên cả workspace), C16. C11–C12 khi task chạm `android/`. C15 khi task đổi file policy | tối đa 90 s (D20) |
 | CI / checkpoint | Chạy tay trên máy tiếp quản ở mỗi checkpoint của Phase 2 và 3; tạm chưa có CI tự động (D21) | `tools/check.sh checkpoint` | Toàn bộ C1–C15, với C10 trên cả lịch sử | không giới hạn |
 
 Đo ngày 2026-10-02 trên host `test`, cache ấm. Workspace demo 5 crate: `fast` 1.7–1.9 s, `task` 4.7–4.9 s, `checkpoint` 7.4 s (chưa tính C15). Repo thật, chưa có workspace: `fast` 2.3 s; `task` 2.4 s, hoặc 39 s khi phần thay đổi có file policy (C15 chạy); `checkpoint` 42 s. Riêng `tools/selftest-constraints.sh` chạy khoảng 38 s.

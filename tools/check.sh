@@ -132,6 +132,16 @@ elif [ "$stage" != fast ]; then
   skip "C11-C12: no android/ project yet, or the change does not touch it"
 fi
 
+# C16: the local Web UI's script (SPEC-control-api CA5): node --test, no package to install.
+if [ -d crates/agent-desktop/ui ] && { [ "$stage" != fast ] || touches '^crates/agent-desktop/ui/'; }; then
+  step "C16 Web UI script tests (node --test)"
+  if command -v node >/dev/null; then
+    run C16 node --test crates/agent-desktop/ui/
+  else
+    skip "C16: node is not installed"
+  fi
+fi
+
 if [ "$stage" = checkpoint ]; then
   step "C10 secrets, whole history"
   run C10 gitleaks git --redact -v --no-color --no-banner --log-level warn .

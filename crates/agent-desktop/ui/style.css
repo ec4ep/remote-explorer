@@ -1,0 +1,63 @@
+:root {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --text: #1d2330;
+  --muted: #677085;
+  --accent: #2f6fde;
+  --warn: #b45309;
+  --line: #dde1e8;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15181e;
+    --panel: #1d2129;
+    --text: #e4e7ee;
+    --muted: #9aa3b5;
+    --accent: #6ea2ff;
+    --warn: #f0a33a;
+    --line: #2d333e;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, "Segoe UI", Ubuntu, sans-serif;
+}
+
+header {
+  padding: 16px 24px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+h1 { margin: 0; font-size: 20px; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+
+#state { margin: 4px 0 0; color: var(--muted); }
+
+main {
+  display: grid;
+  gap: 16px;
+  padding: 16px 24px;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+}
+
+section {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.card { padding: 8px 0; border-top: 1px solid var(--line); }
+.card:first-child { border-top: 0; }
+.path { font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
+.muted { color: var(--muted); }
+.warn { color: var(--warn); }
+ul { margin: 0; padding-left: 18px; }

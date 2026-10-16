@@ -18,6 +18,8 @@
 //! # Linux only (Windows and Android keep their trash in the root)
 //! home_trash = /home/me/.local/share/Trash
 //! interval_secs = 30
+//! # the local UI and its API, on 127.0.0.1 only (SPEC-control-api CA1)
+//! ui_port = 47390
 //! ```
 use cpfs_channel::{
     Connector, Host, NetConfig, NetProfile, ProxyAddr, TlsRoots,
@@ -40,9 +42,14 @@ pub struct AgentConfig {
     pub item_root: PathBuf,
     pub home_trash: PathBuf,
     pub interval: Duration,
+    /// Port of the local UI and its API, on 127.0.0.1 only.
+    pub ui_port: u16,
 }
 
-const KEYS: [&str; 11] = [
+/// The local UI's port when the configuration names none.
+pub const UI_PORT: u16 = 47390;
+
+const KEYS: [&str; 12] = [
     "kind",
     "state_dir",
     "depot_host",
@@ -54,6 +61,7 @@ const KEYS: [&str; 11] = [
     "item_root",
     "home_trash",
     "interval_secs",
+    "ui_port",
 ];
 
 pub(crate) fn public(text: &str, key: &str) -> Result<PublicIdentity, String> {
@@ -137,6 +145,17 @@ pub fn parse_agent_config(text: &str) -> Result<AgentConfig, String> {
         })
         .transpose()?
         .unwrap_or(30);
+    let ui_port = values
+        .get("ui_port")
+        .map(|p| {
+            number(p)
+                .ok()
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p != 0)
+                .ok_or("ui_port: 1-65535".to_owned())
+        })
+        .transpose()?
+        .unwrap_or(UI_PORT);
     let config = AgentConfig {
         kind,
         state_dir: PathBuf::from(get("state_dir")?),
@@ -155,6 +174,7 @@ pub fn parse_agent_config(text: &str) -> Result<AgentConfig, String> {
             (None, DeviceKind::Windows | DeviceKind::Android) => PathBuf::new(),
         },
         interval: Duration::from_secs(interval),
+        ui_port,
     };
     // Checked now, before anything starts: a company machine without its proxy, or one that
     // tries the loopback route, is a configuration error (D17).
@@ -237,6 +257,7 @@ mod tests {
             parse_agent_config(&text("ubuntu", "proxy = http://proxy.example.com:80\n")).unwrap();
         assert_eq!(c.kind, DeviceKind::Ubuntu);
         assert_eq!(c.interval, Duration::from_secs(30));
+        assert_eq!(c.ui_port, UI_PORT);
         assert_eq!(c.state_dir, PathBuf::from("/var/x#1"));
         assert_eq!(c.root, Identity::from_secrets([3; 32], [4; 32]).public());
         assert!(c.connector().is_ok());
@@ -307,6 +328,8 @@ mod tests {
             (text("macos", ""), "kind"),
             (text("windows", "loopback_port = 0\n"), "loopback_port"),
             (text("windows", "interval_secs = 1\n"), "interval_secs"),
+            (text("windows", "ui_port = 0\n"), "ui_port"),
+            (text("windows", "ui_port = 70000\n"), "ui_port"),
             (text("windows", "proxy = proxy.example.com:80\n"), "proxy"),
             (text("windows", "kind = windows\n"), "twice"),
             (text("windows", "token = x\n"), "unknown"),
