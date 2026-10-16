@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 1c8ebfaaabe2b9f88feab3402dc8027a4ed8daf0e1f7236c671a85909823ec9e # shrinks to steps = [Fault(0, 1, false), Create(0, 3, false), Create(0, 0, true)]
+cc 4e217bb9c265e0260664f5d52d5d9de242901ef380b619f094b00fa667d337c6 # shrinks to steps = [Create(1, 3, false), Create(1, 0, false), Sync(1), Swap(1, 1, 4), Fault(1, 4, false, 0)]
+cc 0e0bc55ab00b6fb704c48b4d152246080d062076213bf60057b3b87d6b2b2e48 # shrinks to steps = [Create(1, 3, true), Create(1, 7, false), Sync(1), Hub, Sync(0), Delete(0, 3), Edit(1, 7)]

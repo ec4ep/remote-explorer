@@ -94,3 +94,10 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 
 `crates/sim-harness/tests/runtime_random.rs` (S-OQ7, D48): chuỗi ngẫu nhiên trên Ubuntu (tên phân biệt hoa thường) và Windows (không phân biệt) với `Member`, `Hub`, `Link` thật trên đĩa giả, kèm tiêm lỗi depot (trước/sau khi có hiệu lực, 7 loại thao tác) và crash (dừng rồi mở lại từ index, đĩa giữ nguyên): I2 sau mỗi bước, I1 khi đã yên. 5 000 trường hợp (release) qua; đột biến "bỏ nạp lại sau vòng lỗi" bị bắt ngay (0,4 s). Chạy tay thêm với 3 thiết bị (thêm Android) và chuỗi tới 48 bước: 3 000 trường hợp qua (2026-10-16).
 
+**Mở rộng 2026-10-16 (R7c):** thêm bước đổi chỗ hai tên qua tên tạm (`Swap`); lỗi tiêm gồm `Network`, `Unavailable`, `RateLimited`, `Server` và `StorageFull` (depot đầy cần người dùng dọn, sau đó sync chạy tiếp); test thứ hai chạy cố định 3 thiết bị (Ubuntu, Windows, Android), chuỗi tới 48 bước, cùng số ca như mọi property test (256 ở `task`, 10 000 ở `checkpoint`; không hạ số ca theo floor guard). Mô phỏng tìm ra và đã sửa:
+- đổi tên vòng trong một batch thành tên conflict, từ Windows/Android còn thua hẳn (D49);
+- trên đĩa không phân biệt hoa thường, hai tên đổi chỗ kèm đổi hoa/thường (`a.txt`↔`d` thành `D`/`A.txt`) làm máy nhận lặp vô hạn: chỗ đích bị giữ bởi tên cùng khóa mà tra cứu đúng chữ không thấy, nên không dời tạm được. Nay tra theo `NameKey` khi đĩa không phân biệt hoa thường;
+- thư mục bị xóa trong khi file bên trong được sửa ở máy khác: máy sửa báo nhầm `disk.not_empty` cho người dùng (kết quả cuối vẫn đúng). Nay thư mục chỉ được xóa khi đã rỗng trên đĩa, còn thì chờ.
+
+Sau khi sửa: 40 000 ca 2 thiết bị và 10 000 ca 3 thiết bị × 48 bước (release, 6 phút) qua; chuỗi tối giản của hai lỗi sau được ghim thành test tất định trong `tests/runtime_renames.rs` và trong file regression của proptest.
+

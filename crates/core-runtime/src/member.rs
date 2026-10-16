@@ -727,6 +727,22 @@ impl<C: Channel, D: Disk> Member<C, D> {
         self.places.get(&parent).and_then(|m| m.get(name)).copied()
     }
 
+    /// What holds the place `name` in `parent` on this disk, other than `id`: the same name, or
+    /// on a disk that ignores case (Windows, Android) a name of the same key.
+    fn occupant(&self, parent: Option<FileId>, name: &Name, id: Option<FileId>) -> Option<FileId> {
+        let other = |o: &FileId| Some(*o) != id;
+        if let Some(o) = self.lookup(parent, name.as_str()).filter(other) {
+            return Some(o);
+        }
+        if self.kind == DeviceKind::Ubuntu {
+            return None;
+        }
+        let key = NameKey::of(name);
+        self.places.get(&parent)?.iter().find_map(|(n, o)| {
+            (other(o) && Name::parse(n).is_ok_and(|n| NameKey::of(&n) == key)).then_some(*o)
+        })
+    }
+
     fn children_of(&self, parent: Option<FileId>) -> Vec<FileId> {
         self.places
             .get(&parent)
@@ -1551,8 +1567,8 @@ impl<C: Channel, D: Disk> Member<C, D> {
         let Some(parent) = self.dir_file(state.parent) else {
             return;
         };
-        if self.lookup(parent, state.name.as_str()).is_some() {
-            self.evict(parent, state.name.as_str());
+        if let Some(occupant) = self.occupant(parent, &state.name, None) {
+            self.evict(parent, occupant);
         }
         let size = data.as_ref().map(|(_, size)| *size);
         let created = match data {
@@ -1598,12 +1614,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
         }
     }
 
-    /// Frees `parent/name` when an entry sits there that the canonical state moved elsewhere or
-    /// deleted: it goes to a temporary name until its own step runs (ADR-003 §5.2).
-    fn evict(&mut self, parent: Option<FileId>, name: &str) {
-        let Some(occupant) = self.lookup(parent, name) else {
-            return;
-        };
+    /// Frees the place `occupant` holds in `parent` when the canonical state moved its entry
+    /// elsewhere or deleted it: it goes to a temporary name until its own step runs (ADR-003
+    /// §5.2).
+    fn evict(&mut self, parent: Option<FileId>, occupant: FileId) {
         let Some(entry) = self.entry_of.get(&occupant).copied() else {
             return;
         };
@@ -1643,16 +1657,10 @@ impl<C: Channel, D: Disk> Member<C, D> {
         if on_disk != expect {
             return;
         }
-        // A directory goes only when everything in it is deleted canonically (ADR-003 §2).
+        // A directory goes only once it is empty: its children went first, and one still there
+        // holds a version the user changed (proposed as such) or is not deleted (ADR-003 §2).
         let inside = self.subtree(id);
-        let all_deleted = inside.iter().skip(1).all(|i| {
-            self.entry_of.get(i).is_some_and(|e| {
-                self.replica
-                    .entry(e)
-                    .is_some_and(|s| s.status != Status::Live)
-            })
-        });
-        if !all_deleted {
+        if inside.len() > 1 {
             return;
         }
         if let Err(e) = self.disk.trash(id, expect, now) {
@@ -1703,8 +1711,8 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 else {
                     return Ok(());
                 };
-                if self.lookup(dir, name.as_str()).is_some_and(|o| o != id) {
-                    self.evict(dir, name.as_str());
+                if let Some(occupant) = self.occupant(dir, &name, Some(id)) {
+                    self.evict(dir, occupant);
                 }
                 if self.rename(id, dir, name) {
                     self.staged.remove(&id);

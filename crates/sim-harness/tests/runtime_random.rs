@@ -23,6 +23,15 @@ const OPS: [Op; 7] = [
     Op::List,
     Op::Delete,
 ];
+/// Failures a depot or the way to it can give: transient ones, and a full depot (the user frees
+/// space and sync goes on).
+const ERRORS: [ChannelError; 5] = [
+    ChannelError::Network,
+    ChannelError::Unavailable,
+    ChannelError::RateLimited,
+    ChannelError::Server,
+    ChannelError::StorageFull,
+];
 
 #[derive(Clone, Debug)]
 enum Step {
@@ -34,13 +43,14 @@ enum Step {
     Swap(usize, usize, usize),
     Sync(usize),
     Hub,
-    /// The next `OPS[op]` of a device fails before (`false`) or after (`true`) it takes effect.
-    Fault(usize, usize, bool),
+    /// The next `OPS[op]` of a device fails with `ERRORS[e]` before (`false`) or after (`true`)
+    /// it takes effect.
+    Fault(usize, usize, bool, usize),
     Crash(usize),
 }
 
-fn step() -> impl Strategy<Value = Step> {
-    let dev = 0..2usize;
+fn step(devices: usize) -> impl Strategy<Value = Step> {
+    let dev = 0..devices;
     let path = 0..PATHS.len();
     prop_oneof![
         3 => (dev.clone(), path.clone(), any::<bool>()).prop_map(|(d, p, dir)| Step::Create(d, p, dir)),
@@ -50,7 +60,8 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (dev.clone(), path.clone(), path.clone()).prop_map(|(d, p, q)| Step::Swap(d, p, q)),
         3 => dev.clone().prop_map(Step::Sync),
         2 => Just(Step::Hub),
-        1 => (dev.clone(), 0..OPS.len(), any::<bool>()).prop_map(|(d, o, after)| Step::Fault(d, o, after)),
+        1 => (dev.clone(), 0..OPS.len(), any::<bool>(), 0..ERRORS.len())
+            .prop_map(|(d, o, after, e)| Step::Fault(d, o, after, e)),
         1 => dev.prop_map(Step::Crash),
     ]
 }
@@ -91,9 +102,8 @@ fn swap(world: &mut RuntimeWorld, d: usize, p: &str, q: &str) {
     }
 }
 
-fn run(steps: &[Step]) -> Result<(), TestCaseError> {
-    let mut world = RuntimeWorld::new(&[DeviceKind::Ubuntu, DeviceKind::Windows])
-        .map_err(TestCaseError::fail)?;
+fn run(kinds: &[DeviceKind], steps: &[Step]) -> Result<(), TestCaseError> {
+    let mut world = RuntimeWorld::new(kinds).map_err(TestCaseError::fail)?;
     for (i, step) in steps.iter().enumerate() {
         // Every version written by a user is distinct, so I2 can follow each one.
         let tag = 100 + u32::try_from(i).unwrap_or(0);
@@ -141,11 +151,11 @@ fn run(steps: &[Step]) -> Result<(), TestCaseError> {
             Step::Hub => {
                 world.hub().map_err(TestCaseError::fail)?;
             }
-            Step::Fault(d, o, after) => {
+            Step::Fault(d, o, after, e) => {
                 let fault = if *after {
-                    Fault::After(ChannelError::Network)
+                    Fault::After(ERRORS[*e])
                 } else {
-                    Fault::Before(ChannelError::Network)
+                    Fault::Before(ERRORS[*e])
                 };
                 world.fault(*d, OPS[*o], fault);
             }
@@ -162,9 +172,18 @@ fn run(steps: &[Step]) -> Result<(), TestCaseError> {
 proptest! {
     #[test]
     fn random_runs_of_the_real_runtime_converge_and_lose_nothing(
-        steps in prop::collection::vec(step(), 1..24)
+        steps in prop::collection::vec(step(2), 1..24)
     ) {
-        run(&steps)?;
+        run(&[DeviceKind::Ubuntu, DeviceKind::Windows], &steps)?;
+    }
+}
+
+proptest! {
+    #[test]
+    fn long_runs_on_three_devices_converge_and_lose_nothing(
+        steps in prop::collection::vec(step(3), 1..48)
+    ) {
+        run(&[DeviceKind::Ubuntu, DeviceKind::Windows, DeviceKind::Android], &steps)?;
     }
 }
 

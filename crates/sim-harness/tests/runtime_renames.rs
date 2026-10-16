@@ -156,3 +156,79 @@ fn opposite_swaps_settle_with_both_versions() {
     data.sort_unstable();
     assert_eq!(data, [1, 2, 3], "{after:?}");
 }
+
+fn case_swap(kinds: &[DeviceKind], fault: bool) -> Result<usize, String> {
+    use cpfs_channel::{
+        ChannelError,
+        memory::{Fault, Op},
+    };
+    let mut w = world(kinds);
+    create(&mut w, 1, "d", Some(1));
+    create(&mut w, 1, "a.txt", Some(2));
+    w.sync(1).unwrap();
+    // Windows: A.txt is a.txt and D is d there.
+    rename(&mut w, 1, "A.txt", "swap-t");
+    rename(&mut w, 1, "D", "A.txt");
+    rename(&mut w, 1, "swap-t", "D");
+    if fault {
+        w.fault(1, Op::Get, Fault::Before(ChannelError::Network));
+    }
+    let rounds = w.settle(40)?;
+    let violations = w.violations();
+    assert!(violations.is_empty(), "{violations:?}");
+    Ok(rounds)
+}
+
+#[test]
+fn a_swap_with_case_changes_settles() {
+    for kinds in [
+        &[DeviceKind::Ubuntu, DeviceKind::Windows][..],
+        &[DeviceKind::Ubuntu, DeviceKind::Windows, DeviceKind::Android][..],
+    ] {
+        for fault in [false, true] {
+            let r = case_swap(kinds, fault);
+            assert!(r.is_ok(), "{} devices, fault {fault}: {r:?}", kinds.len());
+        }
+    }
+}
+
+fn delete_dir_against_edit(kinds: &[DeviceKind]) -> Vec<String> {
+    let mut w = world(kinds);
+    create(&mut w, 1, "d", None);
+    create(&mut w, 1, "d/b.txt", Some(1));
+    w.sync(1).unwrap();
+    w.hub().unwrap();
+    w.sync(0).unwrap();
+    assert!(w.user(0, &UserOp::Delete { path: "d".into() }));
+    assert!(w.user(
+        1,
+        &UserOp::Edit {
+            path: "d/b.txt".into(),
+            data: 2
+        }
+    ));
+    let after = settled(&mut w);
+    after
+        .into_iter()
+        .map(|(p, d)| format!("{p}={d:?}"))
+        .collect()
+}
+
+/// Ubuntu trashes a folder while Windows edits a file in it: the delete wins (priority), the
+/// edit stays as a conflict copy in the folder brought back for it, and nobody is told about a
+/// folder that could not be removed while it still held that edit.
+#[test]
+fn a_folder_deleted_while_a_file_in_it_is_edited() {
+    for kinds in [
+        &[DeviceKind::Ubuntu, DeviceKind::Windows][..],
+        &[DeviceKind::Ubuntu, DeviceKind::Windows, DeviceKind::Android][..],
+    ] {
+        let after = delete_dir_against_edit(kinds);
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert_eq!(after[0], "d=None");
+        assert!(
+            after[1].starts_with("d/b.conflict-windows-") && after[1].ends_with("=Some(2)"),
+            "{after:?}"
+        );
+    }
+}

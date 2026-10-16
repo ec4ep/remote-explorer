@@ -435,7 +435,10 @@ impl RuntimeWorld {
     }
 }
 
-/// Depot and network failures are what the faults inject: the next rounds redo the work.
+/// Depot and network failures are what the faults inject: the next rounds redo the work. A full
+/// depot needs the user, who frees space; the run goes on as after that.
 fn tolerated(e: &RuntimeError) -> bool {
-    e.class() == ErrorClass::Retryable || matches!(e, RuntimeError::Transfer(_))
+    e.class() == ErrorClass::Retryable
+        || matches!(e, RuntimeError::Transfer(_))
+        || e.code() == "channel.storage_full"
 }
