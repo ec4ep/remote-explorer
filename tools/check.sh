@@ -132,6 +132,25 @@ elif [ "$stage" != fast ]; then
   skip "C11-C12: no android/ project yet, or the change does not touch it"
 fi
 
+# C17: the Windows shell (SPEC-control-api CA4): locked restore, no warning, no vulnerable package.
+# The vulnerability list comes from nuget.org, through the official proxy on this machine.
+if [ -d apps/windows-shell ] && { [ "$stage" = checkpoint ] || { [ "$stage" = task ] && touches '^apps/windows-shell/'; }; }; then
+  step "C17 Windows shell (.NET build, NuGet vulnerabilities)"
+  dotnet_root=${DOTNET_ROOT:-$HOME/.dotnet}
+  if [ -x "$dotnet_root/dotnet" ]; then
+    run C17 env DOTNET_ROOT="$dotnet_root" PATH="$dotnet_root:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
+      HTTPS_PROXY="${CPFS_DEV_PROXY:-http://proxy.hcm.fpt.vn:80}" bash -c '
+        cd apps/windows-shell &&
+        dotnet restore --locked-mode >/dev/null &&
+        dotnet build -c Release --no-restore -warnaserror -nologo -v q &&
+        out=$(dotnet list package --vulnerable --include-transitive) &&
+        echo "$out" | tail -2 &&
+        ! echo "$out" | grep -q "has the following vulnerable packages"'
+  else
+    failed+=(C17); echo "FAIL: apps/windows-shell needs checking but no .NET SDK in $dotnet_root"
+  fi
+fi
+
 # C16: the local Web UI's script (SPEC-control-api CA5): node --test, no package to install.
 if [ -d crates/agent-desktop/ui ] && { [ "$stage" != fast ] || touches '^crates/agent-desktop/ui/'; }; then
   step "C16 Web UI script tests (node --test)"

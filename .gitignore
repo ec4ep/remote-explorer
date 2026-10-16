@@ -17,3 +17,5 @@ android/.gradle/
 *.keystore
 .env
 .env.*
+apps/windows-shell/bin/
+apps/windows-shell/obj/

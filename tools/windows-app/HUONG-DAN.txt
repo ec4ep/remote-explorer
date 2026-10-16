@@ -1,0 +1,23 @@
+APP cpfs TREN WINDOWS (giao dien giong ban Ubuntu)
+
+Goi nay co:
+  cpfs.exe        : app cua so (bo giao dien web cua agent), bieu tuong o khay he thong
+  cpfs-agent.exe  : agent dong bo (app tu chay no, khong can mo rieng)
+  cpfs-depot.exe  : depot (chi can neu may nay chay depot)
+
+CACH DUNG VOI THU MUC CHAY THU (C:\cpfs-pilot) DA CO:
+1. Tat agent cu neu con chay (Ctrl-C o cua so agent).
+2. Chep cpfs.exe va cpfs-agent.exe vao C:\cpfs-pilot (ghi de cpfs-agent.exe cu).
+   agent.conf trong C:\cpfs-pilot giu nguyen.
+3. Depot va cloudflared van chay nhu truoc (neu muon dong bo that).
+4. Mo C:\cpfs-pilot\cpfs.exe
+   - App tu chay agent (an, khong co cua so den), roi mo giao dien.
+   - Dong cua so: app chi an xuong khay he thong, agent van dong bo.
+   - Muon tat han: chuot phai bieu tuong o khay -> Thoat.
+   - Nhat ky cua agent: C:\cpfs-pilot\cpfs-agent.log (chi so dem, khong co ten file).
+
+Neu bao thieu WebView2 Runtime: Windows 11 co san; neu khong, cai
+"Microsoft Edge WebView2 Runtime" tu trang cua Microsoft.
+
+Giao dien chi mo tren 127.0.0.1 (chinh may nay), can ma truy cap rieng
+do agent tao trong state_dir; may khac tren mang khong vao duoc.
