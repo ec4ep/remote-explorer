@@ -102,9 +102,11 @@ for (const line of (tracked + '\n' + untracked).split('\n')) {
 
 const findings = [];
 // What is printed is masked, not what is matched: a line with `gitleaks:allow` is not shown at all,
-// and any long run of letters mixed with digits (a token, a key) is replaced.
+// and any long run that may be a token or a key is replaced: letters mixed with digits, or letters
+// alone once the run is 32 characters or more (a random token may hold no digit at all).
 const shown = (text) => /gitleaks:allow/.test(text) ? '(line not shown: it carries gitleaks:allow)'
-  : text.trim().slice(0, 120).replace(/[A-Za-z0-9+/=_-]{20,}/g, (m) => /\d/.test(m) && /[A-Za-z]/.test(m) ? '<masked>' : m);
+  : text.trim().slice(0, 120).replace(/[A-Za-z0-9+/=_-]{20,}/g,
+    (m) => /[A-Za-z]/.test(m) && (/\d/.test(m) || m.length >= 32) ? '<masked>' : m);
 const flag = (rule, f, at, text) => {
   const where = at ? `${f}:${at.base ? 'base ' : ''}${at.line}` : f;
   if (findings.some((x) => x.rule === rule && x.where === where)) return;

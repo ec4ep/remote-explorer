@@ -322,6 +322,10 @@ control() {
 
 TOKEN=$(python3 -c 'import secrets, string; a = string.ascii_letters + string.digits; print("ghp_" + "".join(secrets.choice(a) for _ in range(36)))')
 export TOKEN
+# A token with no digit at all: the guard masked only runs mixing letters and digits until
+# 2026-10-16 (about 0.2% of random tokens leaked into G30's log).
+TOKEN_ALPHA=$(python3 -c 'import secrets, string; print("ghp_" + "".join(secrets.choice(string.ascii_letters) for _ in range(36)))')
+export TOKEN_ALPHA
 
 # Floor guard (C1).
 control G0  0 guard "clean baseline" 'true'
@@ -355,6 +359,7 @@ control G27 1 guard "hard-coded proptest case count" 'printf "\nfn _config() -> 
 control G28 1 guard "policy file deleted" 'git rm -q deny.toml'
 control G29 1 guard "rustflags cap lints in .cargo/config.toml" 'mkdir -p .cargo && printf "[build]\nrustflags = [\"--cap-lints\", \"allow\"]\n" > .cargo/config.toml'
 control G30 1 guard "token on a flagged line is masked in the report" 'printf "\npub const T: &str = \"%s\"; // TODO rotate\n" "$TOKEN" >> crates/channel/src/lib.rs'
+control G33 1 guard "letters-only token on a flagged line is masked in the report" 'printf "\npub const T: &str = \"%s\"; // TODO rotate\n" "$TOKEN_ALPHA" >> crates/channel/src/lib.rs'
 control G31 0 guard "crate renamed, a deep line reworded (negative; crashed before 2026-10-15)" 'git mv crates/channel crates/transport && sed -i "s|crates/channel|crates/transport|" Cargo.toml && sed -i "s/^name = \"cpfs-channel\"/name = \"cpfs-transport\"/; s/^workspace = true$/workspace = true # from the workspace/" crates/transport/Cargo.toml'
 control G32 1 guard "renamed crate drops [lints] workspace = true" 'git mv crates/channel crates/transport && sed -i "s|crates/channel|crates/transport|" Cargo.toml && sed -i "/^\[lints\]/,\$d" crates/transport/Cargo.toml'
 
@@ -413,7 +418,7 @@ control T1  0 stage "tools/check.sh task on a tested change (negative)" 'printf 
 reset
 
 printf '%s\n' "${results[@]}"
-leaks=$(grep -rlF "$TOKEN" "$OUT" | wc -l)
+leaks=$( (grep -rlF "$TOKEN" "$OUT"; grep -rlF "$TOKEN_ALPHA" "$OUT") | wc -l)
 echo "logs containing the fake token: $leaks (must be 0)"
 if [ "$failures" -ne 0 ] || [ "$leaks" -ne 0 ]; then
   echo "selftest: FAILED ($failures control(s), $leaks log(s) with the token). Logs: $OUT"
