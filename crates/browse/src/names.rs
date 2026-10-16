@@ -38,6 +38,11 @@ pub fn result_prefix(target: DeviceId, asker: DeviceId) -> Result<Prefix, Channe
     Prefix::parse(&format!("dev/{target}/opres/{asker}/"))
 }
 
+/// Every result `target` wrote, for any device.
+pub fn answered_prefix(target: DeviceId) -> Result<Prefix, ChannelError> {
+    Prefix::parse(&format!("dev/{target}/opres/"))
+}
+
 pub fn summary_name(device: DeviceId, n: u64) -> Result<ObjectName, ChannelError> {
     ObjectName::parse(&format!("dev/{device}/browse/s-{n:016x}"))
 }

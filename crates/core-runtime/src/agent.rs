@@ -7,9 +7,9 @@
 //! - The trust root is the hub of every item (D5'); it creates the item key once and wraps it to
 //!   itself too, so a restart takes it back from the depot like any member.
 use crate::{
-    AgentConfig, Fleet, GuardedDisk, HEAD_EVERY, Hub, Link, Member, RuntimeError, fetch_fleet_key,
-    fetch_item_key, follow_heads, follow_trust, publish_fleet_key, publish_head, publish_item_key,
-    publish_trust_list,
+    AgentConfig, Fleet, GuardedDisk, HEAD_EVERY, Hub, Link, Member, Remote, RuntimeError,
+    fetch_fleet_key, fetch_item_key, follow_heads, follow_trust, publish_fleet_key, publish_head,
+    publish_item_key, publish_trust_list, remote::Round,
 };
 use cpfs_channel::{
     Connector, DepotClient, HttpClient,
@@ -37,9 +37,9 @@ use std::{
 
 /// The path profile of this platform's disks.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-type Here = cpfs_path_model::Linux;
+pub(crate) type Here = cpfs_path_model::Linux;
 #[cfg(windows)]
-type Here = cpfs_path_model::Windows;
+pub(crate) type Here = cpfs_path_model::Windows;
 
 /// The device key in the state directory.
 pub const DEVICE_KEY: &str = "device.key";
@@ -49,7 +49,7 @@ const TERM: u64 = 1;
 
 /// The state directory, private to this user (0700): it holds the device key and the index.
 #[cfg(unix)]
-fn private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn private_dir(dir: &Path) -> Result<(), String> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -59,7 +59,7 @@ fn private_dir(dir: &Path) -> Result<(), String> {
 
 /// The state directory, private to this user (owner and SYSTEM only, D51).
 #[cfg(windows)]
-fn private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn private_dir(dir: &Path) -> Result<(), String> {
     cpfs_platform_adapters::private_files::create_private_dir(dir)
         .map_err(|e| format!("state_dir: {e} (it must be private to this user)"))
 }
@@ -416,6 +416,8 @@ pub struct Agent {
     fleet_trust: u64,
     /// The latest wall-clock time seen, Unix ms (saved when it moves on by a minute).
     clock_max: i64,
+    /// Shares and remote operations (ADR-010), shared with the local UI.
+    remote: Arc<Remote>,
 }
 
 impl Agent {
@@ -648,6 +650,11 @@ impl Agent {
             &store,
         )
         .map_err(|e| failed("member", e))?;
+        let remote = Remote::open(
+            &config.state_dir,
+            identity.public().device_id(),
+            &[(config.item_root.clone(), config.item)],
+        )?;
         let mut agent = Self {
             config,
             connector,
@@ -665,6 +672,7 @@ impl Agent {
             fleet_floor: fleet_floor.max(fleet_epoch),
             fleet_trust,
             clock_max,
+            remote: Arc::new(remote),
         };
         agent.note_clock().map_err(|e| failed("clock", e))?;
         if agent.is_root() {
@@ -711,6 +719,47 @@ impl Agent {
     /// The newest fleet key epoch this device holds (0: none yet).
     pub fn fleet_epoch(&self) -> u64 {
         self.fleet_epoch
+    }
+
+    /// Shares and remote operations, for the local UI to read and queue.
+    pub fn remote(&self) -> Arc<Remote> {
+        self.remote.clone()
+    }
+
+    /// One round of the remote features (ADR-010), apart from the sync round and more often
+    /// while something is going on. Nothing happens before this device holds a fleet key, or
+    /// while its trust list is not fresh (a revocation may be withheld, ADR-005 §2). Returns
+    /// whether to come back soon.
+    pub async fn remote_round(&mut self) -> Result<bool, RuntimeError> {
+        let clock = self.clock.clone();
+        let me = self.device_id();
+        if self.fleet_epoch == 0
+            || self
+                .fleet
+                .trust()
+                .active(me, &crate::bootstrap::ClockRef(&*clock))
+                .is_err()
+        {
+            return Ok(false);
+        }
+        let others = self
+            .fleet
+            .trust()
+            .members()
+            .iter()
+            .filter(|m| m.status == MemberStatus::Active && m.public.device_id() != me)
+            .map(|m| m.public.device_id())
+            .collect();
+        let at = Round {
+            channel: &self.control,
+            identity: &self.identity,
+            keyring: &self.fleet,
+            epoch: self.fleet_epoch,
+            others,
+            now_ms: clock.wall().map_err(|_| RuntimeError::Clock)?.unix_ms(),
+            mono: clock.mono(),
+        };
+        self.remote.round(&at).await
     }
 
     /// What the local UI shows; cheap, nothing is read from disk or the depot.

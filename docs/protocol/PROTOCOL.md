@@ -363,7 +363,7 @@ Mã có dạng `<nhóm>.<tên>` (CT7). Chỉ được thêm, không được đ�
 | `checkpoint` | 16 MiB mỗi phần, tối đa 4 096 phần |
 | `snapshot` | 64 MiB; bản tóm tắt share 8 MiB, tối đa 64 share |
 | `remote_op` | 1 MiB |
-| `remote_op_result` | 8 MiB; danh sách tối đa 20 000 mục và 7 MiB, quá thì cắt và báo `bị_cắt` |
+| `remote_op_result` | 8 MiB; danh sách tối đa 20 000 mục và 3,5 MiB, quá thì cắt và báo `bị_cắt` (object đã niêm phong phải dưới 4 MiB, giới hạn của một object nhỏ trên depot) |
 | `name`, path | PM1, PM2 |
 | Đoạn STREAM | 64 KiB bản rõ |
 | Chunk upload, khúc download | Bắt đầu từ 1 MiB, tăng tới 16 MiB theo throughput đo được; bội số của 256 KiB (ADR-004 §1) |

@@ -14,6 +14,8 @@ mod fleet;
 mod hub;
 mod link;
 mod member;
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+mod remote;
 
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub use agent::{
@@ -39,3 +41,7 @@ pub use link::{
     BATCH_POS, BATCH_PROPOSALS, Link, Outgoing, Pulled, SEG_NAME, SEG_PREV, SENT, Sealed,
 };
 pub use member::Member;
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+pub use remote::{
+    BUSY_FOR, Cached, LIST_LIFETIME_MS, OpState, OpView, Remote, RemoteStatus, SUMMARY_EVERY,
+};

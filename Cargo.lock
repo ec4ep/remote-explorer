@@ -213,6 +213,7 @@ dependencies = [
 name = "cpfs-core-runtime"
 version = "0.1.0"
 dependencies = [
+ "cpfs-browse",
  "cpfs-channel",
  "cpfs-core-types",
  "cpfs-depot",

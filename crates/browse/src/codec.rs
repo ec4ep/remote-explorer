@@ -11,8 +11,9 @@ use cpfs_core_types::{DeviceId, SyncItemId};
 const VERSION: u8 = 1;
 /// Entries in one listing (ADR-010 §2).
 pub const MAX_ENTRIES: usize = 20_000;
-/// A listing stops before its body passes this, well below the 8 MiB of a result envelope.
-pub const MAX_LISTING_BYTES: usize = 7 * 1024 * 1024;
+/// A listing stops before its body passes this: the sealed result must stay below the 4 MiB of
+/// a small object on the depot (`MAX_SMALL_OBJECT`), which is published in one request.
+pub const MAX_LISTING_BYTES: usize = 3 * 1024 * 1024 + 512 * 1024;
 /// Shares of one device, shared or kept unshared.
 pub const MAX_SHARES: usize = 64;
 pub const MAX_LABEL: usize = 256;

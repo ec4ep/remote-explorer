@@ -310,7 +310,8 @@ fn a_listing_keeps_what_one_answer_holds() {
         outcome: Outcome::Listed(long),
     };
     let bytes = encode_result(&result).unwrap();
-    assert!(bytes.len() < 8 * 1024 * 1024);
+    // Sealed (under 300 bytes more), it still fits one small object on the depot.
+    assert!(bytes.len() + 300 < cpfs_channel::proto::MAX_SMALL_OBJECT);
     assert_eq!(decode_result(&bytes).unwrap(), result);
 
     // A name that cannot be sent is left out, the rest stays.

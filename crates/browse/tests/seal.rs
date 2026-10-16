@@ -3,8 +3,9 @@
 //! their author, an active member, with a fleet key and trust list the receiver holds.
 use cpfs_browse::{
     BrowseError, Listed, OpId, OpKind, OpResult, Outcome, Perms, Place, RemoteOp, ShareInfo,
-    Summary, op_name, op_prefix, open_op, open_result, open_summary, place, result_name,
-    result_prefix, seal_op, seal_result, seal_summary, sent_prefix, summary_name, summary_prefix,
+    Summary, answered_prefix, op_name, op_prefix, open_op, open_result, open_summary, place,
+    result_name, result_prefix, seal_op, seal_result, seal_summary, sent_prefix, summary_name,
+    summary_prefix,
 };
 use cpfs_channel::proto::ObjectName;
 use cpfs_core_types::{DeviceId, SyncItemId};
@@ -239,6 +240,8 @@ fn names_say_who_wrote_what_for_whom() {
     assert_eq!(place(&sent), Some(Place::Op { from: a, to: b, id }));
     let answer = result_name(b, a, id).unwrap();
     assert!(answer.starts_with(&result_prefix(b, a).unwrap()));
+    assert!(answer.starts_with(&answered_prefix(b).unwrap()));
+    assert!(!answer.starts_with(&answered_prefix(a).unwrap()));
     assert_eq!(
         place(&answer),
         Some(Place::Result {

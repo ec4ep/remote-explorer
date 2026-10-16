@@ -13,6 +13,7 @@ cpfs-channel.workspace = true
 cpfs-index.workspace = true
 cpfs-sync-engine.workspace = true
 cpfs-transfer.workspace = true
+cpfs-browse.workspace = true
 cpfs-path-model.workspace = true
 cpfs-platform-adapters.workspace = true
 getrandom = "=0.4.3"
