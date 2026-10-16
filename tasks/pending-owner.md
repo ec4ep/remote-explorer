@@ -30,6 +30,14 @@ Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39
 | `deny.toml`: dòng `wrappers = []` của `cpfs-agent-desktop`, `cpfs-core-ffi` | **Đã xác nhận 2026-10-15** (worktree tạm, không commit): tạo crate `cpfs-agent-desktop` thì `cargo deny check bans` báo `crate 'cpfs-agent-desktop' is explicitly banned` ở chính dòng đó. Đề xuất xóa hai dòng lúc tạo crate (binary/cdylib vốn không ai phụ thuộc vào được). Đây là việc duy nhất còn chặn binary agent: mọi thứ khác (cấu hình, khởi động, kết nạp, thu hồi) đã có trong `core-runtime::Agent`, binary chỉ còn đọc file cấu hình và gọi `round()` | Sửa `deny.toml` |
 | H8: chạy depot thật qua Internet với dữ liệu giả | Chạy `cpfs-depot` trên máy Windows sau tunnel, máy công ty gửi vài object giả (byte ngẫu nhiên đã mã hóa, không phải file thật) để đo độ trễ/thông lượng thật | CLAUDE.md: upload ra Internet để test cần đồng ý từng lần |
 
+## Cần chủ dự án duyệt (2026-10-16)
+
+> **2026-10-16: chủ dự án duyệt bảng lint riêng của `platform-adapters` (D52).** Commit riêng; code Windows commit sau đó.
+
+| Mục | Đề xuất của agent | Vì sao cần duyệt |
+|---|---|---|
+| Bảng lint riêng của `platform-adapters` (W1, D51) | Thay `[lints] workspace = true` bằng một bảng y hệt bảng workspace, chỉ khác `unsafe_code = "deny"` thay cho `"forbid"`, đúng như CONSTRAINTS §2 đã viết cho crate này. Mỗi lời gọi Win32/NT có `#[allow(unsafe_code, reason = …)]` và chú thích `// SAFETY:`. Code lớp path Windows nằm trong working tree, chưa commit; phần dời code Linux đã commit `91b6697` | Floor guard báo `rule-removed` cho dòng `workspace = true`, nên phải được duyệt và commit riêng |
+
 ## Việc chủ dự án cần tự làm khi tới lúc
 
 | Việc | Cho | Khi nào |

@@ -16,5 +16,22 @@ getrandom = "=0.4.3"
 [dev-dependencies]
 tempfile = "=3.27.0"
 
-[lints]
-workspace = true
+# The workspace table, except `unsafe_code`: denied, not forbidden, so each Win32/NT call site
+# carries its own `allow` with a reason and a `// SAFETY:` comment (CONSTRAINTS §2).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+let_underscore_must_use = "deny"
+unused_result_ok = "deny"
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"
+disallowed_methods = "deny"
