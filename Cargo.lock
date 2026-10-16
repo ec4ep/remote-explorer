@@ -294,11 +294,16 @@ dependencies = [
 name = "cpfs-sim-harness"
 version = "0.1.0"
 dependencies = [
+ "cpfs-channel",
+ "cpfs-core-runtime",
  "cpfs-core-types",
+ "cpfs-identity-crypto",
  "cpfs-index",
  "cpfs-path-model",
  "cpfs-sync-engine",
  "proptest",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

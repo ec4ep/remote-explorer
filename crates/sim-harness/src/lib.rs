@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod fs;
+pub mod runtime;
 
 use cpfs_core_types::{CivilDateTime, DeviceId, DeviceKind};
 use cpfs_index::{
@@ -692,6 +693,30 @@ pub enum UserOp {
     Rename { path: String, to: String },
 }
 
+/// Applies a user operation to a disk; `false` when the disk refused it (the user sees an error).
+pub fn apply(fs: &mut FakeFs, op: &UserOp) -> bool {
+    match op {
+        UserOp::Create { path, data } => {
+            let (dir, name) = split(path);
+            fs.resolve(dir)
+                .is_some_and(|parent| fs.create(parent, name, *data).is_ok())
+        }
+        UserOp::Edit { path, data } => fs
+            .resolve(path)
+            .is_some_and(|inode| fs.write(inode, *data).is_ok()),
+        UserOp::Delete { path } => fs
+            .resolve(path)
+            .is_some_and(|inode| fs.trash(inode).is_ok()),
+        UserOp::Rename { path, to } => {
+            let (dir, name) = split(to);
+            match (fs.resolve(path), fs.resolve(dir)) {
+                (Some(inode), Some(parent)) => fs.rename(inode, parent, name).is_ok(),
+                _ => false,
+            }
+        }
+    }
+}
+
 fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
@@ -721,29 +746,9 @@ impl World {
 
     /// Applies a user operation; `false` when the disk refused it (the user sees an error).
     pub fn user(&mut self, device: usize, op: &UserOp) -> bool {
-        let Some(d) = self.devices.get_mut(device) else {
-            return false;
-        };
-        let fs = &mut d.fs;
-        match op {
-            UserOp::Create { path, data } => {
-                let (dir, name) = split(path);
-                fs.resolve(dir)
-                    .is_some_and(|parent| fs.create(parent, name, *data).is_ok())
-            }
-            UserOp::Edit { path, data } => fs
-                .resolve(path)
-                .is_some_and(|inode| fs.write(inode, *data).is_ok()),
-            UserOp::Delete { path } => fs
-                .resolve(path)
-                .is_some_and(|inode| fs.trash(inode).is_ok()),
-            UserOp::Rename { path, to } => {
-                let (dir, name) = split(to);
-                match (fs.resolve(path), fs.resolve(dir)) {
-                    (Some(inode), Some(parent)) => fs.rename(inode, parent, name).is_ok(),
-                    _ => false,
-                }
-            }
+        match self.devices.get_mut(device) {
+            Some(d) => apply(&mut d.fs, op),
+            None => false,
         }
     }
 

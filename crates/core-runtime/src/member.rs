@@ -217,6 +217,11 @@ impl<C: Channel, D: Disk> Member<C, D> {
         &mut self.disk
     }
 
+    /// The disk back, as after the process stopped (simulated crashes keep the disk).
+    pub fn into_disk(self) -> D {
+        self.disk
+    }
+
     /// One round. Returns whether anything happened or is still waiting on the hub. After an
     /// error the member's memory is restored from the store, so the next round redoes what was
     /// not committed.

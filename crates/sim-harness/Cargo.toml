@@ -7,10 +7,16 @@ publish.workspace = true
 description = "Deterministic simulation of members and a hub (SPEC.md §6.3); used by tests only."
 
 [dependencies]
-cpfs-core-types.workspace = true
+cpfs-core-types = { workspace = true, features = ["testing"] }
 cpfs-path-model.workspace = true
 cpfs-index.workspace = true
 cpfs-sync-engine.workspace = true
+# S-OQ7 (D48): the real runtime on the fake disk, the in-memory depot and real keys.
+cpfs-core-runtime.workspace = true
+cpfs-channel = { workspace = true, features = ["testing"] }
+cpfs-identity-crypto.workspace = true
+tokio = { version = "=1.53.1", default-features = false, features = ["rt"] }
+tempfile = "=3.27.0"
 
 [dev-dependencies]
 proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
