@@ -92,5 +92,5 @@ D22/D25: `core-runtime` nối `index` (trạng thái bền), `sync-engine` (phâ
 
 `tests/end_to_end.rs` (R7b): ba phiên bản của một file và một file đã xóa: sau 23 h depot vẫn giữ cả bốn blob (kể cả qua một lần hub khởi động lại), sau 25 h chỉ còn bản hiện tại và blob của file đã xóa; một máy hỏi blob đã mất thì chờ, không báo lỗi; hai máy vẫn giống nhau (đối chứng: bỏ kiểm `blob_refs` → test fail).
 
-`crates/sim-harness/tests/runtime_random.rs` (S-OQ7, D48): chuỗi ngẫu nhiên trên Ubuntu (tên phân biệt hoa thường) và Windows (không phân biệt) với `Member`, `Hub`, `Link` thật trên đĩa giả, kèm tiêm lỗi depot (trước/sau khi có hiệu lực, 7 loại thao tác) và crash (dừng rồi mở lại từ index, đĩa giữ nguyên): I2 sau mỗi bước, I1 khi đã yên. 5 000 trường hợp (release) qua; đột biến "bỏ nạp lại sau vòng lỗi" bị bắt ngay (0,4 s).
+`crates/sim-harness/tests/runtime_random.rs` (S-OQ7, D48): chuỗi ngẫu nhiên trên Ubuntu (tên phân biệt hoa thường) và Windows (không phân biệt) với `Member`, `Hub`, `Link` thật trên đĩa giả, kèm tiêm lỗi depot (trước/sau khi có hiệu lực, 7 loại thao tác) và crash (dừng rồi mở lại từ index, đĩa giữ nguyên): I2 sau mỗi bước, I1 khi đã yên. 5 000 trường hợp (release) qua; đột biến "bỏ nạp lại sau vòng lỗi" bị bắt ngay (0,4 s). Chạy tay thêm với 3 thiết bị (thêm Android) và chuỗi tới 48 bước: 3 000 trường hợp qua (2026-10-16).
 
