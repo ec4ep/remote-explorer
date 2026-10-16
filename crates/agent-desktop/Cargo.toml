@@ -1,0 +1,25 @@
+[package]
+name = "cpfs-agent-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The sync agent of the Ubuntu machine (and later Windows): reads its configuration file and runs rounds."
+
+[[bin]]
+name = "cpfs-agent"
+path = "src/main.rs"
+
+[dependencies]
+cpfs-core-types.workspace = true
+cpfs-core-runtime.workspace = true
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "signal", "macros"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+cpfs-core-types = { workspace = true, features = ["testing"] }
+cpfs-depot = { workspace = true, features = ["testing"] }
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "signal", "macros", "sync"] }
+tempfile = "=3.27.0"

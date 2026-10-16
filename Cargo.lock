@@ -165,6 +165,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
+name = "cpfs-agent-desktop"
+version = "0.1.0"
+dependencies = [
+ "cpfs-core-runtime",
+ "cpfs-core-types",
+ "cpfs-depot",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "cpfs-channel"
 version = "0.1.0"
 dependencies = [

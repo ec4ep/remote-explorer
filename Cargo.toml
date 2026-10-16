@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core-types", "crates/path-model", "crates/identity-crypto", "crates/channel", "crates/index", "crates/sync-engine", "crates/platform-adapters", "crates/sim-harness", "crates/depot", "crates/transfer", "crates/core-runtime"]
+members = ["crates/core-types", "crates/path-model", "crates/identity-crypto", "crates/channel", "crates/index", "crates/sync-engine", "crates/platform-adapters", "crates/sim-harness", "crates/depot", "crates/transfer", "crates/core-runtime", "crates/agent-desktop"]
 exclude = ["spikes"]
 resolver = "3"
 

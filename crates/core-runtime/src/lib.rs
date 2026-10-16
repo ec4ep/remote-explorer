@@ -21,7 +21,7 @@ pub use bootstrap::{
     HEAD_EVERY, fetch_item_key, follow_heads, follow_trust, publish_head, publish_item_key,
     publish_trust_list,
 };
-pub use config::{AgentConfig, parse_agent_config};
+pub use config::{AgentConfig, loopback_route, parse_agent_config, parse_state_dir};
 pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_INLINE, Node, Scan, sha256, sha256_of};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use disk::{LinuxDisk, LinuxScratch};

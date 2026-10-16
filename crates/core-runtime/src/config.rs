@@ -55,7 +55,7 @@ const KEYS: [&str; 11] = [
     "interval_secs",
 ];
 
-fn public(text: &str, key: &str) -> Result<PublicIdentity, String> {
+pub(crate) fn public(text: &str, key: &str) -> Result<PublicIdentity, String> {
     let bytes: [u8; 64] =
         hex_array(text).map_err(|_| format!("{key}: 128 lowercase hex digits"))?;
     let (signing, exchange) = bytes.split_at(32);
@@ -64,6 +64,27 @@ fn public(text: &str, key: &str) -> Result<PublicIdentity, String> {
         exchange.try_into().map_err(|_| key.to_owned())?,
     )
     .map_err(|_| format!("{key}: not a valid public identity"))
+}
+
+/// Only `state_dir`, from a file that may not be complete yet: a new device shows its key before
+/// the root's key is known (the root itself first of all).
+pub fn parse_state_dir(text: &str) -> Result<PathBuf, String> {
+    let mut found = None;
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "state_dir"
+        {
+            if found.is_some() {
+                return Err(format!("line {}: state_dir given twice", i + 1));
+            }
+            found = Some(PathBuf::from(value.trim()));
+        }
+    }
+    found.ok_or("missing state_dir".to_owned())
 }
 
 pub fn parse_agent_config(text: &str) -> Result<AgentConfig, String> {
@@ -133,6 +154,13 @@ pub fn parse_agent_config(text: &str) -> Result<AgentConfig, String> {
     // tries the loopback route, is a configuration error (D17).
     config.connector_checked()?;
     Ok(config)
+}
+
+/// The route to a depot on `127.0.0.1:port`, for the machine that runs it and for tests that hand
+/// it to `Agent::start_with`.
+pub fn loopback_route(port: u16) -> Result<Connector, String> {
+    let open = NetConfig::new(NetProfile::Open, None).map_err(|e| format!("route: {e}"))?;
+    Connector::loopback(&open, port).map_err(|e| format!("route: {e}"))
 }
 
 impl AgentConfig {
@@ -222,6 +250,22 @@ mod tests {
                 .connector()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn a_loopback_route_needs_a_port() {
+        assert!(loopback_route(8787).is_ok());
+        assert!(loopback_route(0).is_err());
+    }
+
+    #[test]
+    fn the_state_dir_alone_is_enough_to_show_a_key() {
+        assert_eq!(
+            parse_state_dir("kind = ubuntu\n# no root yet\nstate_dir = /var/x\n"),
+            Ok(PathBuf::from("/var/x"))
+        );
+        assert!(parse_state_dir("kind = ubuntu\n").is_err());
+        assert!(parse_state_dir("state_dir = /a\nstate_dir = /b\n").is_err());
     }
 
     #[test]

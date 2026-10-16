@@ -464,6 +464,16 @@ impl Agent {
         self.fleet.trust().version()
     }
 
+    pub fn device_id(&self) -> DeviceId {
+        self.identity.public().device_id()
+    }
+
+    /// `admit` with the device's public key as `public_hex` shows it on that device.
+    pub async fn admit_hex(&mut self, hex: &str, kind: DeviceKind) -> Result<u64, String> {
+        let public = crate::config::public(hex, "device key")?;
+        self.admit(public, kind).await.map_err(|e| e.to_string())
+    }
+
     pub fn device(&self) -> PublicIdentity {
         self.identity.public()
     }
