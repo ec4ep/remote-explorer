@@ -18,7 +18,7 @@ mod probe {
     use cpfs_channel::{
         Channel, ChannelError, Connector, DepotClient, Host, HttpClient, NetConfig, NetProfile,
         Opened, ProxyAddr, TlsRoots, contract,
-        proto::{ByteRange, Digest, ObjectName, Signer, Verifier, hex, hex_array},
+        proto::{ByteRange, Digest, ObjectName, Prefix, Signer, Verifier, hex, hex_array},
     };
     use cpfs_core_types::{Clock, DeviceId, DeviceKind, SystemClock};
     use cpfs_identity_crypto::{
@@ -41,6 +41,34 @@ mod probe {
     const NAMES: [&str; 3] = ["root", "a", "b"];
     const BIG: usize = 64 * 1024 * 1024;
     const CHUNK: usize = 8 * 1024 * 1024;
+    /// Download ranges: small enough for a slow way back (each request has its own timeout).
+    const RANGE: usize = 1024 * 1024;
+    const MIB: f64 = 1024.0 * 1024.0;
+
+    /// Deletes what earlier H8 runs left under `dev/<device>/h8-…` (fake data only), each by the
+    /// device that wrote it. Returns how many objects went.
+    async fn sweep<C: Channel>(clients: &[(&C, DeviceId)]) -> Result<usize, String> {
+        let mut gone = 0;
+        for (client, id) in clients {
+            let prefix = Prefix::parse(&format!("dev/{id}/h8-")).map_err(|e| e.to_string())?;
+            let mut after: Option<ObjectName> = None;
+            loop {
+                let page = client
+                    .list(&prefix, after.as_ref())
+                    .await
+                    .map_err(|e| format!("list: {e}"))?;
+                let Some(last) = page.last() else { break };
+                after = Some(last.name.clone());
+                for entry in &page {
+                    match client.delete(&entry.name, entry.digest).await {
+                        Ok(()) | Err(ChannelError::NotFound) => gone += 1,
+                        Err(e) => say!("  could not delete one object: {e}"),
+                    }
+                }
+            }
+        }
+        Ok(gone)
+    }
 
     fn key(dir: &Path, name: &str) -> Result<Identity, String> {
         let path = dir.join(format!("{name}.key"));
@@ -142,6 +170,12 @@ mod probe {
             )
         };
         let (root, a, b) = (client(&ids[0]), client(&ids[1]), client(&ids[2]));
+        let device_ids: Vec<DeviceId> = ids.iter().map(|i| i.public().device_id()).collect();
+        let everyone = [
+            (&root, device_ids[0]),
+            (&a, device_ids[1]),
+            (&b, device_ids[2]),
+        ];
 
         // The two members are admitted by the test root (the same bytes on a second run).
         let mut members: Vec<Member> = ids
@@ -178,7 +212,10 @@ mod probe {
         let mut run_id = [0u8; 4];
         getrandom::fill(&mut run_id).map_err(|e| e.to_string())?;
         let run_id = hex(&run_id);
-        let device_ids: Vec<DeviceId> = ids.iter().map(|i| i.public().device_id()).collect();
+        match sweep(&everyone).await {
+            Ok(n) => say!("left from earlier runs, deleted: {n} object(s)"),
+            Err(e) => say!("sweep of earlier runs: {e}"),
+        }
         let names = |who: contract::Who, suffix: &str| {
             let id = match who {
                 contract::Who::Root => device_ids[0],
@@ -240,38 +277,79 @@ mod probe {
             Opened::Present(_) => return Err("big: already there".into()),
         };
         for (i, chunk) in data.chunks(CHUNK).enumerate() {
+            let c = clock.mono();
             a.put_chunk(session, (i * CHUNK) as u64, chunk)
                 .await
                 .map_err(|e| format!("chunk {i}: {e}"))?;
+            let s = clock.mono().since(c).unwrap_or_default().as_secs_f64();
+            say!(
+                "  up {} MiB: {:.1} s ({:.0} KiB/s)",
+                ((i + 1) * CHUNK) >> 20,
+                s,
+                CHUNK as f64 / 1024.0 / s
+            );
         }
         a.commit_upload(session).await.map_err(|e| e.to_string())?;
         let up = clock.mono().since(t).unwrap_or_default();
+        say!(
+            "64 MiB up: {:.1} s ({:.2} MiB/s)",
+            up.as_secs_f64(),
+            BIG as f64 / MIB / up.as_secs_f64()
+        );
+        let fetched = download(&b, &name, clock.as_ref()).await;
+        match &fetched {
+            Ok((back, down)) => say!(
+                "64 MiB down: {:.1} s ({:.2} MiB/s), same bytes: {}",
+                down.as_secs_f64(),
+                BIG as f64 / MIB / down.as_secs_f64(),
+                *back == data
+            ),
+            Err(e) => say!("64 MiB down: stopped: {e}"),
+        }
+        match sweep(&everyone).await {
+            Ok(n) => say!("cleaned up: {n} object(s) of this run"),
+            Err(e) => say!("clean-up: {e}"),
+        }
+        fetched.map(drop).and(verdict)
+    }
+
+    /// Ranges of `RANGE` bytes, each tried up to 3 times; progress every 8 MiB.
+    async fn download<C: Channel>(
+        b: &C,
+        name: &ObjectName,
+        clock: &dyn Clock,
+    ) -> Result<(Vec<u8>, Duration), String> {
         let t = clock.mono();
+        let mut lap = clock.mono();
         let mut back = Vec::with_capacity(BIG);
         while back.len() < BIG {
             let start = back.len() as u64;
-            let end = (start + CHUNK as u64).min(BIG as u64) - 1;
+            let end = (start + RANGE as u64).min(BIG as u64) - 1;
             let range = ByteRange::new(start, end).map_err(|e| e.to_string())?;
-            back.extend(
-                b.get(&name, Some(range))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .bytes,
-            );
+            let mut tries = 0;
+            let bytes = loop {
+                match b.get(name, Some(range)).await {
+                    Ok(f) => break f.bytes,
+                    Err(e) if tries < 3 => {
+                        tries += 1;
+                        say!("  range at {} MiB: {e}, again", start >> 20);
+                    }
+                    Err(e) => return Err(format!("range at {} MiB: {e}", start >> 20)),
+                }
+            };
+            back.extend(bytes);
+            if back.len() % CHUNK == 0 {
+                let s = clock.mono().since(lap).unwrap_or_default().as_secs_f64();
+                lap = clock.mono();
+                say!(
+                    "  down {} MiB: {:.1} s ({:.0} KiB/s)",
+                    back.len() >> 20,
+                    s,
+                    CHUNK as f64 / 1024.0 / s
+                );
+            }
         }
-        let down = clock.mono().since(t).unwrap_or_default();
-        let mib = (BIG as f64) / (1024.0 * 1024.0);
-        say!(
-            "64 MiB: up {:.1} s ({:.1} MiB/s), down {:.1} s ({:.1} MiB/s), same bytes: {}",
-            up.as_secs_f64(),
-            mib / up.as_secs_f64(),
-            down.as_secs_f64(),
-            mib / down.as_secs_f64(),
-            back == data
-        );
-        a.delete(&name, digest).await.map_err(|e| e.to_string())?;
-        say!("cleaned up the objects of this run");
-        verdict
+        Ok((back, clock.mono().since(t).unwrap_or_default()))
     }
 
     pub fn main() -> ExitCode {

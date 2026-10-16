@@ -42,7 +42,7 @@
 - [x] H0 — D42: depot trên Windows + Cloudflare Tunnel thay Google Drive; `drive-channel` → `channel` (giữ `net`, `pace`, thêm `ChannelError`), xóa client Google, FakeDrive, publish/upload kiểu Drive và spike Oracle/Drive (−6 488 dòng); floor guard theo được file đổi tên và crash → exit 2 (G31/G32); `cargo clean` giải phóng 10,6 GiB.
 - [x] H1–H6 — Kênh depot (SPEC-channel): kiểu giao thức (`2821960`), trait + depot trong bộ nhớ + contract (`3d688db`), kho SQLite (`fc73805` deny đã duyệt, `1f9e560`), server + xác thực + client (`bcffef2`), review `security-auditor` 2 High + 6 Medium + Low đã sửa (`e719119`, trừ M6 → H7). Đường thật: máy công ty → proxy → Cloudflare quick tunnel (HTTP/2) → máy Windows: 200, kể cả bằng client Rust.
 - [x] H7 — Depot ký phản hồi (M6 của review): khóa riêng của depot, client ghim qua `Verifier`; đối chứng 2/2.
-- [ ] H8 — Chạy depot thật trên Windows sau tunnel và chạy contract suite từ máy công ty (cần chủ dự án đồng ý gửi dữ liệu giả qua Internet).
+- [ ] H8 — Depot thật trên Windows sau quick tunnel, từ máy công ty qua proxy: contract suite PASS (31,9 s), request nhỏ trung vị ~480 ms; upload ~320 KiB/s, download ~60 KiB/s (lần 1 dừng vì range 8 MiB quá timeout). Còn: đo lại với depot bản mới (`cpfs-depot-test.zip` sau `6696989`), tìm nút thắt chiều tải về.
 - [ ] R3 — sim-harness mở rộng: Drive giả (trễ, giao trùng, gộp), crash giữa bước, offline/mất index; I3/I7/I8 trên chuỗi ngẫu nhiên.
 - [x] S2 — Codec nhị phân có giới hạn cho `Proposal`/`Batch` (property round-trip, byte ngẫu nhiên không panic); migration v2 (expand-only, backup `VACUUM INTO`): `synced` (lớp b), `file_ids`, `outbox` (byte đóng băng, giữ thứ tự), `cursors`, `intents`; `commit_member` một transaction cho sự kiện + lớp (b) + outbox + con trỏ; `load_member`; journal ý định. Ghi chú gốc của task: lớp (b) `local_files`, outbox (byte đóng băng, ID sinh sẵn, `UploadState`), `drive_state` (page token cùng transaction), journal ý định.
 
@@ -58,11 +58,30 @@
 - [x] S-OQ7 — Mô phỏng ngẫu nhiên với runtime thật (`sim-harness::runtime`) `1ca3384`; floor-guard che token chỉ gồm chữ `8e8c74b` (D48).
 - [x] R7a — Heartbeat + thu hồi + xoay khóa (D46) `7754479`; review `security-auditor` 2 High + 1 Medium + Low đã sửa `7bd6d87`, `72318da` (đối chứng bị bắt).
 - [x] R7b — Dọn blob đã bị thay trên depot sau 24 h (D47) `855461b`; transfer lớn tiếp tục giữa các vòng `6e42806`.
-- [ ] R7c — Còn lại: vòng tròn đổi tên (a↔b) ở hub, tiếp tục tải lớn qua restart tiến trình, `Disk` cho Windows (chờ `windows-probe`).
+- [x] R7c — Đổi tên vòng (a↔b, vòng 3) ở hub (D49 `d661514`, sửa sau code review `8f7a0f2`: cờ `forced`, migration 5, property thứ tự cho batch đổi tên); transfer lớn qua restart tiến trình (D50 `47d3e9b`, sửa sau review bảo mật `6696989`); mô phỏng 3 máy × 48 bước tìm và sửa 2 lỗi member (`edfda7d`).
+- [ ] W1 — Lớp `Disk` Windows theo D51 (`docs/discovery/04-windows-probe.md`): thùng rác app, kiểm tên dài khi tên có thể trùng 8.3, `fs.busy`, đọc lại tên vừa tạo; rồi bản Windows của `cpfs-agent`.
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
 ## Ghi chú phiên
+
+### Session note — 2026-10-16 (chiều) — đổi tên vòng, restart, mô phỏng sâu, review, H8, Windows
+
+- **Xong:**
+  - D49: đổi tên vòng ở hub.
+  - D50: file nháp và phiên upload qua restart; depot trả lại phiên, bỏ phiên cũ cùng tên, bỏ phiên lâu nhất khi đủ 16.
+  - Sửa 2 lỗi member mà mô phỏng 3 máy tìm ra.
+  - Runbook triển khai: `docs/runbook-trien-khai.md`.
+  - Lock của depot trên Windows (lỗi 5) `3a8b387`.
+  - Review bảo mật D50 (1 Medium + 3 Low + 2 Info) và code review D49 (2 Important + 1 Required + 3 Suggestion) đã sửa hết, trừ gợi ý cho thư mục chỉ còn tên bị bỏ qua (chỉ sửa chú thích).
+  - D51 và `docs/discovery/04-windows-probe.md` từ kết quả Windows.
+- **Verify:** `check.sh task` qua trước mỗi commit code. Riêng `539ac4f` (chỉ thêm runbook) bị commit khi lần chạy check lỗi C2/C5 do file test tạm của agent review: lỗi quy trình, đã báo chủ dự án. Mô phỏng: 40 000 ca 2 máy + 10 000 ca 3 máy × 48 bước qua (release). Order property batch đổi tên: 20 000 ca qua.
+- **Còn mở:**
+  - Test cho nhánh niêm phong lại khi epoch đổi (cần fleet riêng cho từng máy trong test).
+  - Thư mục chỉ còn tên bị bỏ qua thì không xóa được (đã có từ trước, có báo).
+  - H8 chiều tải về chậm.
+  - `checkpoint` cuối phiên.
+
 
 ### Session note — 2026-10-16 (tiếp) — chủ dự án duyệt, binary agent, mô phỏng runtime thật
 
