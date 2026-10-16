@@ -24,6 +24,8 @@ pub use bootstrap::{
 pub use config::{AgentConfig, loopback_route, parse_agent_config, parse_state_dir};
 pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_INLINE, Node, Scan, sha256, sha256_of};
 #[cfg(any(target_os = "linux", target_os = "android"))]
+pub use disk::{GuardedDisk, GuardedScratch};
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use disk::{LinuxDisk, LinuxScratch};
 pub use error::RuntimeError;
 pub use fleet::Fleet;

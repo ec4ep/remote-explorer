@@ -199,14 +199,18 @@ pub fn sha256_of(input: &mut impl Read) -> std::io::Result<Sha256> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub use linux::{LinuxDisk, LinuxScratch};
-
+pub use guarded::{GuardedDisk, GuardedScratch};
 #[cfg(any(target_os = "linux", target_os = "android"))]
-mod linux {
+pub use guarded::{LinuxDisk, LinuxScratch};
+
+/// A sync root reached only through the bounded path layer, for target profile `P`: the same
+/// code for every target the path layer supports (Linux and Android so far).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod guarded {
     use super::*;
     use cpfs_core_types::DeviceKind;
     use cpfs_path_model::{
-        Linux, NameKey, Problem, RelPath, RootLength, ValidPath, conflict_name, validate,
+        NameKey, Problem, Profile, RelPath, RootLength, ValidPath, conflict_name, validate,
     };
     use cpfs_platform_adapters::guarded_fs::{
         Displaced, Failure, GuardError, GuardedRoot, Ident, Kind, Meta, Rollback, Scratch, TrashBin,
@@ -229,7 +233,11 @@ mod linux {
     }
 
     /// A working file of the bounded path layer, used through its own handle.
-    pub struct LinuxScratch(Scratch);
+    pub struct GuardedScratch(Scratch);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub type LinuxScratch = GuardedScratch;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub type LinuxDisk = GuardedDisk<cpfs_path_model::Linux>;
 
     /// The temp name, then the device and inode numbers (big-endian).
     fn tag_of(name: &str, ident: Ident) -> Vec<u8> {
@@ -239,12 +247,12 @@ mod linux {
         tag
     }
 
-    impl Read for LinuxScratch {
+    impl Read for GuardedScratch {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             self.0.file().read(buf)
         }
     }
-    impl Write for LinuxScratch {
+    impl Write for GuardedScratch {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             self.0.file().write(buf)
         }
@@ -252,15 +260,14 @@ mod linux {
             self.0.file().flush()
         }
     }
-    impl Seek for LinuxScratch {
+    impl Seek for GuardedScratch {
         fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
             self.0.file().seek(pos)
         }
     }
 
-    /// A sync root on Linux, reached only through the bounded path layer.
-    pub struct LinuxDisk {
-        root: GuardedRoot<Linux>,
+    pub struct GuardedDisk<P: Profile> {
+        root: GuardedRoot<P>,
         bin: TrashBin,
         kind: DeviceKind,
         scan: Scan,
@@ -268,8 +275,8 @@ mod linux {
         metas: BTreeMap<FileId, Meta>,
     }
 
-    impl LinuxDisk {
-        pub fn new(root: GuardedRoot<Linux>, bin: TrashBin, kind: DeviceKind) -> Self {
+    impl<P: Profile> GuardedDisk<P> {
+        pub fn new(root: GuardedRoot<P>, bin: TrashBin, kind: DeviceKind) -> Self {
             Self {
                 root,
                 bin,
@@ -280,21 +287,17 @@ mod linux {
             }
         }
 
-        fn valid(path: RelPath) -> Result<ValidPath<Linux>, DiskError> {
-            validate::<Linux>(path, RootLength::ZERO)
+        fn valid(path: RelPath) -> Result<ValidPath<P>, DiskError> {
+            validate::<P>(path, RootLength::ZERO)
                 .into_valid()
                 .map_err(|_| DiskError::Name)
         }
 
-        fn path(&self, id: FileId) -> Result<ValidPath<Linux>, DiskError> {
+        fn path(&self, id: FileId) -> Result<ValidPath<P>, DiskError> {
             Self::valid(self.paths.get(&id).ok_or(DiskError::Unknown)?.clone())
         }
 
-        fn child(
-            &self,
-            parent: Option<FileId>,
-            name: &Name,
-        ) -> Result<ValidPath<Linux>, DiskError> {
+        fn child(&self, parent: Option<FileId>, name: &Name) -> Result<ValidPath<P>, DiskError> {
             let path = match parent {
                 None => RelPath::from_names([name.clone()]),
                 Some(p) => self
@@ -306,18 +309,14 @@ mod linux {
             Self::valid(path.map_err(|_| DiskError::Name)?)
         }
 
-        fn sibling(
-            &self,
-            path: &ValidPath<Linux>,
-            name: &str,
-        ) -> Result<ValidPath<Linux>, DiskError> {
+        fn sibling(&self, path: &ValidPath<P>, name: &str) -> Result<ValidPath<P>, DiskError> {
             let mut names: Vec<Name> = path.relative().names().cloned().collect();
             names.pop();
             names.push(Name::parse(name).map_err(|_| DiskError::Name)?);
             Self::valid(RelPath::from_names(names).map_err(|_| DiskError::Name)?)
         }
 
-        fn parent_dir(path: &ValidPath<Linux>) -> Result<Option<ValidPath<Linux>>, DiskError> {
+        fn parent_dir(path: &ValidPath<P>) -> Result<Option<ValidPath<P>>, DiskError> {
             let names: Vec<Name> = path.relative().names().cloned().collect();
             match names.split_last() {
                 Some((_, [])) | None => Ok(None),
@@ -332,7 +331,7 @@ mod linux {
         fn keep(
             &self,
             held: Displaced,
-            path: &ValidPath<Linux>,
+            path: &ValidPath<P>,
             now: CivilDateTime,
         ) -> Result<(), DiskError> {
             let leaf = path
@@ -360,8 +359,8 @@ mod linux {
         }
     }
 
-    impl Disk for LinuxDisk {
-        type Scratch = LinuxScratch;
+    impl<P: Profile> Disk for GuardedDisk<P> {
+        type Scratch = GuardedScratch;
         type Reader = File;
 
         fn scan(&mut self) -> Result<&Scan, DiskError> {
@@ -399,7 +398,7 @@ mod linux {
                         Some(d) => d.join(name.clone()),
                     };
                     let Ok(path) = path else { continue };
-                    let verdict = validate::<Linux>(path.clone(), RootLength::ZERO);
+                    let verdict = validate::<P>(path.clone(), RootLength::ZERO);
                     if verdict.errors().contains(&Problem::Ignored) {
                         continue;
                     }
@@ -453,21 +452,21 @@ mod linux {
             self.root.open_read(&self.path(id)?).map_err(fs)
         }
 
-        fn scratch(&mut self) -> Result<LinuxScratch, DiskError> {
-            self.root.scratch().map(LinuxScratch).map_err(fs)
+        fn scratch(&mut self) -> Result<GuardedScratch, DiskError> {
+            self.root.scratch().map(GuardedScratch).map_err(fs)
         }
 
-        fn drop_scratch(&mut self, scratch: LinuxScratch) -> Result<(), DiskError> {
+        fn drop_scratch(&mut self, scratch: GuardedScratch) -> Result<(), DiskError> {
             self.root
                 .drop_scratch(scratch.0)
                 .map_err(|(e, _left)| fs(e))
         }
 
-        fn scratch_tag(&self, scratch: &LinuxScratch) -> Vec<u8> {
+        fn scratch_tag(&self, scratch: &GuardedScratch) -> Vec<u8> {
             tag_of(scratch.0.temp_name(), scratch.0.ident())
         }
 
-        fn reopen_scratch(&mut self, tag: &[u8]) -> Result<Option<LinuxScratch>, DiskError> {
+        fn reopen_scratch(&mut self, tag: &[u8]) -> Result<Option<GuardedScratch>, DiskError> {
             let unknown = DiskError::Fs("fs.scratch_tag", ErrorClass::Rejected);
             let split = tag.len().checked_sub(16).ok_or(unknown)?;
             let (name, numbers) = tag.split_at(split);
@@ -479,7 +478,7 @@ mod linux {
             };
             self.root
                 .reopen_scratch(name, ident)
-                .map(|s| s.map(LinuxScratch))
+                .map(|s| s.map(GuardedScratch))
                 .map_err(fs)
         }
 
