@@ -59,7 +59,12 @@
 - [x] R7a — Heartbeat + thu hồi + xoay khóa (D46) `7754479`; review `security-auditor` 2 High + 1 Medium + Low đã sửa `7bd6d87`, `72318da` (đối chứng bị bắt).
 - [x] R7b — Dọn blob đã bị thay trên depot sau 24 h (D47) `855461b`; transfer lớn tiếp tục giữa các vòng `6e42806`.
 - [x] R7c — Đổi tên vòng (a↔b, vòng 3) ở hub (D49 `d661514`, sửa sau code review `8f7a0f2`: cờ `forced`, migration 5, property thứ tự cho batch đổi tên); transfer lớn qua restart tiến trình (D50 `47d3e9b`, sửa sau review bảo mật `6696989`); mô phỏng 3 máy × 48 bước tìm và sửa 2 lỗi member (`edfda7d`).
-- [ ] W1 — Lớp `Disk` Windows theo D51 (`docs/discovery/04-windows-probe.md`): thùng rác app, kiểm tên dài khi tên có thể trùng 8.3, `fs.busy`, đọc lại tên vừa tạo; rồi bản Windows của `cpfs-agent`.
+- [x] W1 — Lớp path và `Disk` Windows theo D51 (`2a53dcc`, bảng lint D52 `95bf542`), review bảo mật 0 Critical/High đã sửa; test trên máy chủ dự án lần 1: 11/15 qua, 4 fail ở hàm `cmd` của test (sửa `6563f43`, chờ chạy lại).
+- [x] P1 — **Chạy thử đồng bộ thật Ubuntu ↔ Windows (2026-10-16)**, thư mục thử, file giả, depot trên Windows sau quick tunnel, agent Ubuntu qua proxy công ty, agent Windows qua loopback. Chủ dự án xác nhận "ok hết":
+  - Windows → Ubuntu: tạo thư mục, tạo file, copy, sửa, xóa;
+  - Ubuntu → Windows: tạo file 3 MB, sửa, đổi tên, xóa thư mục (vào `.cpfs-trash`);
+  - 0 finding.
+  - Lỗi quy trình của agent: cấu hình pilot Ubuntu trỏ `home_trash` vào thùng rác thật, và dùng `gio trash` để giả lập xóa. Kết quả là 3 mục giả vào thùng rác thật (chủ dự án tự dọn). Đã đổi sang `~/cpfs-pilot/Trash`.
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
