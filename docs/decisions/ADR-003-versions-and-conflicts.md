@@ -143,6 +143,7 @@ Nếu thay vào đó Android xóa và Windows sửa, thì W thắng: file vẫn 
   - Không mất dữ liệu, vì nội dung không đổi.
 - Entry đã bị xóa: **xóa thắng** (Q2), `move.deleted`. `P` xử lý file của mình như mọi lệnh xóa: dời chỗ rồi kiểm (mục 7). File cục bộ có sửa chưa gửi thì **không** bị bỏ vào thùng rác; bản sửa đó đi theo luật 5.1.
 - Tạo vòng: `move.cycle`.
+- *(D49, 2026-10-16)* Tên đích đang thuộc một entry mà **cùng batch** còn một lệnh `move` sau đó (người dùng đổi chỗ a↔b hay xoay vòng tên): hub ghi `rename_for_collision` dời tạm entry đó sang tên conflict, entry đang xét nhận đúng tên yêu cầu, và lệnh `move` sau đưa entry kia về tên của nó. Đổi tên `rename_for_collision` không phải lựa chọn của ai nên không tính vào `S` của lệnh `move` sau.
 
 **Trùng tên giữa hai entry khác nhau.** Không gian tên chuẩn không có hai entry `live` trùng `NameKey` trong cùng một thư mục. Hub xét theo thứ tự:
 1. **Tạo đồng thời.** Entry kia được tạo sau `applied_seq` của batch, hoặc nằm trong danh sách `unseen` của đề xuất:

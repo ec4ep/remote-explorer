@@ -849,7 +849,8 @@ impl<C: Channel, D: Disk> Member<C, D> {
 
     /// A move into a name that another proposal of the same batch frees (a move away or a
     /// delete) goes after it, so a chain of renames (b→c, then a→b) arrives as the user made it.
-    /// A cycle (a↔b) keeps its order: the hub gives one side a conflict name and nothing is lost.
+    /// A cycle (a↔b) keeps its order: the hub steps each holder that moves later in the batch
+    /// aside, so every name ends where the user put it (D49).
     fn order_moves(&self, proposals: Vec<Proposal>) -> Vec<Proposal> {
         let freeing: BTreeSet<EntryId> = proposals
             .iter()

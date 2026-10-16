@@ -8,7 +8,7 @@ use cpfs_index::{
 };
 use cpfs_path_model::{Name, NameKey, conflict_name};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Applies `batch` to `state` and returns the events, already applied. On `Err` the state
 /// is partially updated and must be discarded (the caller works inside a transaction).
@@ -24,6 +24,7 @@ pub fn arbitrate(
         time: hub_time,
         events: Vec::new(),
         joined: BTreeSet::new(),
+        leaving: BTreeMap::new(),
     };
     if members.kind(&batch.device).is_none() {
         let (id, device) = (batch.id, batch.device);
@@ -36,6 +37,16 @@ pub fn arbitrate(
         return Ok(hub.events);
     }
     for proposal in &batch.proposals {
+        if matches!(proposal.op, Op::Move { .. }) {
+            *hub.leaving.entry(proposal.entry).or_default() += 1;
+        }
+    }
+    for proposal in &batch.proposals {
+        if matches!(proposal.op, Op::Move { .. })
+            && let Some(left) = hub.leaving.get_mut(&proposal.entry)
+        {
+            *left -= 1;
+        }
         hub.proposal(batch, proposal)?;
     }
     Ok(hub.events)
@@ -48,6 +59,8 @@ struct Hub<'a> {
     events: Vec<Event>,
     /// Entries this batch's sender was merged or joined into: from then on it knows them.
     joined: BTreeSet<EntryId>,
+    /// Moves of each entry still to come in this batch.
+    leaving: BTreeMap<EntryId, usize>,
 }
 
 impl Hub<'_> {
@@ -121,11 +134,17 @@ impl Hub<'_> {
         content.chain(exist).filter(|by| *by != p).collect()
     }
 
+    /// Renames by the hub for a collision come after the entry's name version and are nobody's
+    /// choice: they do not compete with a user's move.
     fn name_rivals(&self, p: DeviceId, prop: &Proposal) -> Vec<DeviceId> {
+        let version = self
+            .state
+            .entry(&prop.entry)
+            .map_or(0, |e| e.ver_name.seq.get());
         self.state.history(&prop.entry).map_or_else(Vec::new, |h| {
             h.name
                 .iter()
-                .filter(|c| c.seq.get() > prop.base_name && c.by != p)
+                .filter(|c| c.seq.get() > prop.base_name && c.seq.get() <= version && c.by != p)
                 .map(|c| c.by)
                 .collect()
         })
@@ -469,8 +488,38 @@ impl Hub<'_> {
         if self.is_ancestor_or_self(p.entry, parent) {
             return self.reject(p, RejectCode::MoveCycle, None);
         }
-        let holder = self.state.live_named(parent, name);
-        let renamed = holder.is_some_and(|h| h != p.entry);
+        let holder = self
+            .state
+            .live_named(parent, name)
+            .filter(|h| *h != p.entry);
+        let mut renamed = holder.is_some();
+        // The holder moves away later in this batch (names that trade places, a↔b or a cycle):
+        // it steps aside under a conflict name, keeping its name version, and its own move then
+        // gives it the name the sender chose. Should that move fail, the holder keeps the conflict
+        // name, as the mover would have.
+        if let Some(h) = holder
+            && self.leaving.get(&h).is_some_and(|n| *n > 0)
+        {
+            let existing = self
+                .state
+                .entry(&h)
+                .cloned()
+                .ok_or(EngineError::Model(cpfs_index::ModelError::Invariant))?;
+            let aside = self.free_name(
+                existing.parent,
+                &existing.name,
+                self.kind(existing.ver_name.by),
+            )?;
+            self.emit(|seq| Event::RenameForCollision {
+                seq,
+                entry: h,
+                state: EntryState {
+                    name: aside,
+                    ..existing
+                },
+            })?;
+            renamed = false;
+        }
         let name = if renamed {
             self.free_name(parent, name, self.kind(by))?
         } else {

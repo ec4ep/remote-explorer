@@ -30,6 +30,8 @@ enum Step {
     Edit(usize, usize),
     Delete(usize, usize),
     Rename(usize, usize, usize),
+    /// Two names trade places through a temporary name, in one round (R7c).
+    Swap(usize, usize, usize),
     Sync(usize),
     Hub,
     /// The next `OPS[op]` of a device fails before (`false`) or after (`true`) it takes effect.
@@ -45,6 +47,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (dev.clone(), path.clone()).prop_map(|(d, p)| Step::Edit(d, p)),
         1 => (dev.clone(), path.clone()).prop_map(|(d, p)| Step::Delete(d, p)),
         1 => (dev.clone(), path.clone(), path.clone()).prop_map(|(d, p, q)| Step::Rename(d, p, q)),
+        1 => (dev.clone(), path.clone(), path.clone()).prop_map(|(d, p, q)| Step::Swap(d, p, q)),
         3 => dev.clone().prop_map(Step::Sync),
         2 => Just(Step::Hub),
         1 => (dev.clone(), 0..OPS.len(), any::<bool>()).prop_map(|(d, o, after)| Step::Fault(d, o, after)),
@@ -60,6 +63,32 @@ fn check(world: &mut RuntimeWorld, when: &str) -> Result<(), TestCaseError> {
         .collect();
     prop_assert!(lost.is_empty(), "{when}: {lost:?}");
     Ok(())
+}
+
+fn rename(world: &mut RuntimeWorld, d: usize, path: &str, to: &str) -> bool {
+    world.user(
+        d,
+        &UserOp::Rename {
+            path: path.into(),
+            to: to.into(),
+        },
+    )
+}
+
+/// p → t, q → p, t → q; undone as far as it got when a step is refused.
+fn swap(world: &mut RuntimeWorld, d: usize, p: &str, q: &str) {
+    const T: &str = "swap-t";
+    if !rename(world, d, p, T) {
+        return;
+    }
+    if !rename(world, d, q, p) {
+        rename(world, d, T, p);
+        return;
+    }
+    if !rename(world, d, T, q) {
+        rename(world, d, p, q);
+        rename(world, d, T, p);
+    }
 }
 
 fn run(steps: &[Step]) -> Result<(), TestCaseError> {
@@ -105,6 +134,7 @@ fn run(steps: &[Step]) -> Result<(), TestCaseError> {
                     },
                 );
             }
+            Step::Swap(d, p, q) => swap(&mut world, *d, PATHS[*p], PATHS[*q]),
             Step::Sync(d) => {
                 world.sync(*d).map_err(TestCaseError::fail)?;
             }

@@ -860,3 +860,141 @@ fn a_sender_merged_into_a_directory_knows_it_for_the_rest_of_the_batch() {
         "{events:?}"
     );
 }
+
+#[test]
+fn names_that_trade_places_in_one_batch_keep_the_names_the_sender_chose() {
+    let mut hub = Hub::new();
+    hub.create_file(U, id(1), None, "a", 1);
+    hub.create_file(U, id(2), None, "b", 2);
+    hub.create_file(U, id(3), None, "c", 3);
+    let mv = |n: &str| Op::Move {
+        parent: None,
+        name: name(n),
+    };
+    // Windows swaps a and b (through a temporary name the hub never saw).
+    let head = hub.state.head();
+    let swap = vec![
+        hub.proposal(id(1), mv("b"), head),
+        hub.proposal(id(2), mv("a"), head),
+    ];
+    let events = hub.send(W, head, swap);
+    assert_eq!(reject_code(&events), None);
+    assert!(
+        events.iter().all(|e| !matches!(
+            e,
+            Event::Accept {
+                renamed_for_collision: true,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert_eq!(
+        hub.live(),
+        [
+            ("a".into(), Some(2)),
+            ("b".into(), Some(1)),
+            ("c".into(), Some(3))
+        ]
+    );
+    // A cycle of three from Android, after Ubuntu's own rename of c.
+    let head = hub.state.head();
+    let cycle = vec![
+        hub.proposal(id(1), mv("c"), head),
+        hub.proposal(id(3), mv("a"), head),
+        hub.proposal(id(2), mv("b"), head),
+    ];
+    assert_eq!(reject_code(&hub.send(A, head, cycle)), None);
+    assert_eq!(
+        hub.live(),
+        [
+            ("a".into(), Some(3)),
+            ("b".into(), Some(2)),
+            ("c".into(), Some(1))
+        ]
+    );
+}
+
+#[test]
+fn a_holder_whose_own_move_fails_keeps_the_conflict_name() {
+    let mut hub = Hub::new();
+    hub.create_file(U, id(1), None, "a", 1);
+    hub.create_file(U, id(2), None, "b", 2);
+    let head = hub.state.head();
+    // Ubuntu renames b first; Android's swap was made from the older state.
+    hub.one(
+        U,
+        id(2),
+        Op::Move {
+            parent: None,
+            name: name("b2"),
+        },
+        head,
+    );
+    hub.one(
+        U,
+        id(2),
+        Op::Move {
+            parent: None,
+            name: name("b"),
+        },
+        hub.state.head(),
+    );
+    let swap = vec![
+        hub.proposal(
+            id(1),
+            Op::Move {
+                parent: None,
+                name: name("b"),
+            },
+            head,
+        ),
+        hub.proposal(
+            id(2),
+            Op::Move {
+                parent: None,
+                name: name("a"),
+            },
+            head,
+        ),
+    ];
+    let events = hub.send(A, head, swap);
+    assert_eq!(reject_code(&events), Some(RejectCode::NameLost));
+    // Both versions are still there; b's holder stepped aside under a conflict name.
+    let live = hub.live();
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(live.contains(&("b".into(), Some(1))), "{live:?}");
+    assert!(live[1].0.starts_with("b.conflict-ubuntu-"), "{live:?}");
+    assert_eq!(live[1].1, Some(2), "{live:?}");
+}
+
+#[test]
+fn a_collision_rename_by_the_hub_is_no_rival_for_a_later_move() {
+    let mut hub = Hub::new();
+    // Android's n.txt is renamed by the hub for Ubuntu's concurrent create.
+    hub.create_file(A, id(5), None, "n.txt", 5);
+    let p = hub.proposal(
+        id(6),
+        Op::Create {
+            parent: None,
+            name: name("n.txt"),
+            kind: EntryKind::File,
+            content: Some(content(6)),
+            unseen: vec![],
+        },
+        0,
+    );
+    hub.send(U, 0, vec![p]);
+    // Windows, which saw only Android's create, renames the file: nobody chose the hub's name.
+    let w = hub.one(
+        W,
+        id(5),
+        Op::Move {
+            parent: None,
+            name: name("m.txt"),
+        },
+        1,
+    );
+    assert_eq!(reject_code(&w), None);
+    assert_eq!(hub.state.entry(&id(5)).unwrap().name.as_str(), "m.txt");
+}
