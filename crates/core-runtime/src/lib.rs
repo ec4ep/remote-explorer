@@ -16,6 +16,10 @@ mod link;
 mod member;
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 mod remote;
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+mod share_ops;
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+mod xfer;
 
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub use agent::{
@@ -45,10 +49,12 @@ pub use member::Member;
 /// `core-runtime` depends on `browse`).
 pub mod browse {
     pub use cpfs_browse::{
-        Entry, EntryKind, Listed, OpId, OpKind, Perms, Share, ShareId, ShareInfo, Summary,
+        BlobRef, Entry, EntryKind, Listed, MAX_TRANSFER, OpId, OpKind, Perms, RemoteOp, Share,
+        ShareId, ShareInfo, Stamp, Summary,
     };
 }
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub use remote::{
-    BUSY_FOR, Cached, LIST_LIFETIME_MS, OpState, OpView, Remote, RemoteStatus, SUMMARY_EVERY,
+    Audit, BUSY_FOR, Cached, LIST_LIFETIME_MS, OpState, OpView, PART, Remote, RemoteSetup,
+    RemoteStatus, SUMMARY_EVERY, TRANSFER_BUDGET, TRANSFER_LIFETIME_MS,
 };

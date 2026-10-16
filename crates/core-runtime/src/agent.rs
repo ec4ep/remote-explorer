@@ -7,9 +7,9 @@
 //! - The trust root is the hub of every item (D5'); it creates the item key once and wraps it to
 //!   itself too, so a restart takes it back from the depot like any member.
 use crate::{
-    AgentConfig, Fleet, GuardedDisk, HEAD_EVERY, Hub, Link, Member, Remote, RuntimeError,
-    fetch_fleet_key, fetch_item_key, follow_heads, follow_trust, publish_fleet_key, publish_head,
-    publish_item_key, publish_trust_list, remote::Round,
+    AgentConfig, Fleet, GuardedDisk, HEAD_EVERY, Hub, Link, Member, Remote, RemoteSetup,
+    RuntimeError, fetch_fleet_key, fetch_item_key, follow_heads, follow_trust, publish_fleet_key,
+    publish_head, publish_item_key, publish_trust_list, remote::Round,
 };
 use cpfs_channel::{
     Connector, DepotClient, HttpClient,
@@ -338,6 +338,19 @@ async fn newest_fleet_epoch(
     Ok(epoch)
 }
 
+/// The fleet keys of every epoch up to `floor`, then the newest one beyond it.
+async fn take_fleet_keys(
+    control: &Client,
+    identity: &Identity,
+    fleet: &mut Fleet,
+    floor: u64,
+) -> Result<u64, RuntimeError> {
+    for older in 1..=floor {
+        fetch_fleet_key(control, identity, fleet, older).await?;
+    }
+    newest_fleet_epoch(control, identity, fleet, floor).await
+}
+
 /// The newest epoch whose item key this device holds or can take from the depot.
 async fn newest_epoch(
     control: &Client,
@@ -416,8 +429,12 @@ pub struct Agent {
     fleet_trust: u64,
     /// The latest wall-clock time seen, Unix ms (saved when it moves on by a minute).
     clock_max: i64,
-    /// Shares and remote operations (ADR-010), shared with the local UI.
-    remote: Arc<Remote>,
+    /// Shares and remote operations (ADR-010), shared with the local UI; `None` when their
+    /// state could not be opened (`remote_error`), the device syncs all the same.
+    remote: Option<Arc<Remote>>,
+    remote_error: Option<String>,
+    /// Why the last attempt to take the newest fleet key failed, if it did.
+    fleet_error: Option<&'static str>,
 }
 
 impl Agent {
@@ -600,28 +617,28 @@ impl Agent {
             .await
             .map_err(|e| failed("item key", e))?;
         save_epoch(&mut store, config.item, epoch).map_err(|e| failed("index", e))?;
-        // The fleet key (ADR-010 §4) serves only the remote features: without it the device still
-        // syncs, but it never uses an epoch below the one it held (the floor), and the root never
-        // makes a second key.
+        // The fleet key (ADR-010 §4) serves only the remote features: without it, or when its
+        // wraps do not open, the device still syncs and the remote features wait. It never uses
+        // an epoch below the one it held (the floor), and the root never makes a second key for
+        // an epoch.
         let fleet_floor = number_mark(saved.marks.get(FLEET_EPOCH_MARK))?.unwrap_or(0);
-        for older in 1..=fleet_floor {
-            fetch_fleet_key(&control, &identity, &mut fleet, older)
-                .await
-                .map_err(|e| failed("fleet key", e))?;
-        }
-        let newest = newest_fleet_epoch(&control, &identity, &mut fleet, fleet_floor)
-            .await
-            .map_err(|e| failed("fleet key", e))?;
-        let mut fleet_epoch = usable_fleet_epoch(newest, fleet_floor, &fleet);
+        let mut fleet_epoch =
+            match take_fleet_keys(&control, &identity, &mut fleet, fleet_floor).await {
+                Ok(newest) => usable_fleet_epoch(newest, fleet_floor, &fleet),
+                Err(_) => 0,
+            };
         if is_root && fleet_epoch == 0 && !saved.marks.contains_key(FLEET_CREATED_MARK) {
             let key = EpochKey::generate(config.root.device_id(), Scope::Fleet, 1)
                 .map_err(|e| format!("fleet key: {e}"))?;
             fleet.add_key(Scope::Fleet, 1, key);
-            publish_fleet_key(&control, &identity, &fleet, 1, &identity.public())
-                .await
-                .map_err(|e| failed("fleet key", e))?;
-            fleet_epoch = 1;
-            save_fleet(&mut store, config.item, 1, true).map_err(|e| failed("index", e))?;
+            // A wrap of epoch 1 already there, unreadable to the root: never a second key.
+            match publish_fleet_key(&control, &identity, &fleet, 1, &identity.public()).await {
+                Ok(true) => {
+                    fleet_epoch = 1;
+                    save_fleet(&mut store, config.item, 1, true).map_err(|e| failed("index", e))?;
+                }
+                Ok(false) | Err(_) => fleet.remove_key(Scope::Fleet, 1),
+            }
         } else if fleet_epoch > fleet_floor {
             save_fleet(&mut store, config.item, fleet_epoch, false)
                 .map_err(|e| failed("index", e))?;
@@ -650,11 +667,15 @@ impl Agent {
             &store,
         )
         .map_err(|e| failed("member", e))?;
-        let remote = Remote::open(
-            &config.state_dir,
-            identity.public().device_id(),
-            &[(config.item_root.clone(), config.item)],
-        )?;
+        // The remote features never keep the device from syncing: without their state they
+        // are off, and the status says why.
+        let remote = Remote::open(RemoteSetup {
+            state_dir: &config.state_dir,
+            me: identity.public().device_id(),
+            roots: &[(config.item_root.clone(), config.item)],
+            trash: &config.home_trash,
+            clock: clock.clone(),
+        });
         let mut agent = Self {
             config,
             connector,
@@ -672,7 +693,9 @@ impl Agent {
             fleet_floor: fleet_floor.max(fleet_epoch),
             fleet_trust,
             clock_max,
-            remote: Arc::new(remote),
+            remote_error: remote.as_ref().err().cloned(),
+            remote: remote.ok().map(Arc::new),
+            fleet_error: None,
         };
         agent.note_clock().map_err(|e| failed("clock", e))?;
         if agent.is_root() {
@@ -721,9 +744,16 @@ impl Agent {
         self.fleet_epoch
     }
 
-    /// Shares and remote operations, for the local UI to read and queue.
-    pub fn remote(&self) -> Arc<Remote> {
+    /// Shares and remote operations, for the local UI to read and queue; `None` when they are
+    /// off (`remote_error`).
+    pub fn remote(&self) -> Option<Arc<Remote>> {
         self.remote.clone()
+    }
+
+    /// Why the remote features are off or waiting, when they are: their state could not be
+    /// opened, or the newest fleet key could not be taken.
+    pub fn remote_error(&self) -> Option<&str> {
+        self.remote_error.as_deref().or(self.fleet_error)
     }
 
     /// One round of the remote features (ADR-010), apart from the sync round and more often
@@ -731,15 +761,23 @@ impl Agent {
     /// while its trust list is not fresh (a revocation may be withheld, ADR-005 §2). Returns
     /// whether to come back soon.
     pub async fn remote_round(&mut self) -> Result<bool, RuntimeError> {
+        let Some(remote) = self.remote.clone() else {
+            return Ok(false);
+        };
         let clock = self.clock.clone();
         let me = self.device_id();
-        if self.fleet_epoch == 0
-            || self
-                .fleet
-                .trust()
-                .active(me, &crate::bootstrap::ClockRef(&*clock))
-                .is_err()
+        // What waits to be sent fails at once, with the reason, rather than wait unseen.
+        if self.fleet_epoch == 0 {
+            remote.idle("op.no_fleet_key");
+            return Ok(false);
+        }
+        if self
+            .fleet
+            .trust()
+            .active(me, &crate::bootstrap::ClockRef(&*clock))
+            .is_err()
         {
+            remote.idle("runtime.trust_stale");
             return Ok(false);
         }
         let others = self
@@ -750,16 +788,19 @@ impl Agent {
             .filter(|m| m.status == MemberStatus::Active && m.public.device_id() != me)
             .map(|m| m.public.device_id())
             .collect();
+        let wall = clock.wall().map_err(|_| RuntimeError::Clock)?;
         let at = Round {
             channel: &self.control,
             identity: &self.identity,
             keyring: &self.fleet,
+            clock: &*clock,
             epoch: self.fleet_epoch,
             others,
-            now_ms: clock.wall().map_err(|_| RuntimeError::Clock)?.unix_ms(),
+            now_ms: wall.unix_ms(),
             mono: clock.mono(),
+            civil: wall.to_local_civil().map_err(|_| RuntimeError::Clock)?,
         };
-        self.remote.round(&at).await
+        remote.round(&at).await
     }
 
     /// What the local UI shows; cheap, nothing is read from disk or the depot.
@@ -923,6 +964,38 @@ impl Agent {
         Ok(n)
     }
 
+    /// At a revocation the fleet key rotates too, in the same order as the item key (ADR-010 §4):
+    /// the revoked device keeps only what was sealed before. It goes on from the newest epoch
+    /// this device ever held, and only while it holds that key: a wrap the depot hides must
+    /// never lead to a second key for an epoch, which would split the fleet. Then the remote
+    /// features wait for the owner, and the revocation itself goes on.
+    async fn rotate_fleet_key(&mut self, keep: &[PublicIdentity]) -> Result<(), RuntimeError> {
+        let floor = self.fleet_floor;
+        if floor > 0 && self.fleet.key(Scope::Fleet, floor).is_none() {
+            self.fleet_epoch = 0;
+            return Ok(());
+        }
+        let current =
+            newest_fleet_epoch(&self.control, &self.identity, &mut self.fleet, floor).await?;
+        let next = current.checked_add(1).ok_or(RuntimeError::MissingKey)?;
+        let key = EpochKey::generate(self.config.root.device_id(), Scope::Fleet, next)?;
+        self.fleet.add_key(Scope::Fleet, next, key);
+        let me = self.identity.public();
+        if !publish_fleet_key(&self.control, &self.identity, &self.fleet, next, &me).await? {
+            // Another key of this epoch is there already, unreadable to this device.
+            self.fleet.remove_key(Scope::Fleet, next);
+            self.fleet_epoch = 0;
+            return Ok(());
+        }
+        self.fleet_epoch = next;
+        self.fleet_floor = next;
+        save_fleet(&mut self.store, self.config.item, next, true)?;
+        for public in keep {
+            publish_fleet_key(&self.control, &self.identity, &self.fleet, next, public).await?;
+        }
+        Ok(())
+    }
+
     /// The root signs a head for its newest list now, and keeps both.
     async fn vouch(&mut self) -> Result<(), RuntimeError> {
         publish_head(&self.control, &self.identity, &mut self.fleet, &*self.clock).await?;
@@ -989,32 +1062,7 @@ impl Agent {
             )
             .await?;
         }
-        // The fleet key rotates too, in the same order (ADR-010 §4): the revoked device keeps
-        // only what was sealed before.
-        let fleet_next = newest_fleet_epoch(
-            &self.control,
-            &self.identity,
-            &mut self.fleet,
-            self.fleet_epoch,
-        )
-        .await?
-            + 1;
-        let fleet_key = EpochKey::generate(self.config.root.device_id(), Scope::Fleet, fleet_next)?;
-        self.fleet.add_key(Scope::Fleet, fleet_next, fleet_key);
-        publish_fleet_key(&self.control, &self.identity, &self.fleet, fleet_next, &me).await?;
-        self.fleet_epoch = fleet_next;
-        self.fleet_floor = fleet_next;
-        save_fleet(&mut self.store, self.config.item, fleet_next, true)?;
-        for public in &keep {
-            publish_fleet_key(
-                &self.control,
-                &self.identity,
-                &self.fleet,
-                fleet_next,
-                public,
-            )
-            .await?;
-        }
+        self.rotate_fleet_key(&keep).await?;
         let members: Vec<TrustMember> = self
             .fleet
             .trust()
@@ -1090,7 +1138,13 @@ impl Agent {
                 save_epoch(&mut self.store, self.config.item, epoch)?;
                 self.member.link_mut().set_epoch(epoch);
             }
-            self.refresh_fleet_key().await?;
+            // A fleet key that cannot be taken now only keeps the remote features on the key
+            // they have (or waiting); the next round tries again.
+            self.fleet_error = self
+                .refresh_fleet_key()
+                .await
+                .err()
+                .map(|e| cpfs_core_types::Classify::code(&e));
         }
         let after = (
             self.fleet.trust().version(),

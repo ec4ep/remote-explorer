@@ -20,12 +20,18 @@ pub use codec::{
 };
 pub use error::BrowseError;
 pub use model::{
-    Entry, EntryKind, Listed, OpId, OpKind, OpResult, Outcome, Perms, RemoteOp, Share, ShareId,
-    ShareInfo, Stamp, Summary,
+    BlobRef, Entry, EntryKind, Listed, OpId, OpKind, OpResult, Outcome, Perms, RemoteOp, Share,
+    ShareId, ShareInfo, Stamp, Summary,
 };
 pub use names::{
     Place, answered_prefix, op_name, op_prefix, place, result_name, result_prefix, sent_prefix,
-    summary_name, summary_prefix,
+    summary_name, summary_prefix, xfer_name, xfer_prefix,
 };
-pub use rules::{CLOCK_SLACK_MS, MAX_LIFETIME_MS, MAX_SEEN, Seen, admit, local_path};
-pub use seal::{open_op, open_result, open_summary, seal_op, seal_result, seal_summary};
+pub use rules::{
+    CLOCK_SLACK_MS, MAX_LIFETIME_MS, MAX_SEEN, MAX_SEEN_PER_DEVICE, MAX_TRANSFER, Seen, admit,
+    local_child, local_path, timely,
+};
+pub use seal::{
+    open_op, open_result, open_summary, open_xfer, seal_op, seal_result, seal_summary, seal_xfer,
+    xfer_claim_len,
+};

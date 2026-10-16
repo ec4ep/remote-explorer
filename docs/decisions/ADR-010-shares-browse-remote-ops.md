@@ -72,12 +72,15 @@
   - path hợp lệ.
 
   Thiếu một điều kiện thì trả mã lỗi, không làm gì.
-- **Xóa từ xa không bao giờ xóa hẳn.** Không có lệnh làm rỗng thùng rác từ xa. Mọi lệnh được ghi vào nhật ký cục bộ của máy đích, không có tên file ở mức `info`. Lịch sử có tên chỉ hiện trong giao diện của chính máy đó.
+- **Xóa từ xa không bao giờ xóa hẳn.** Không có lệnh làm rỗng thùng rác từ xa. Mọi lệnh đọc nội dung hay sửa (trừ lệnh liệt kê) được ghi vào nhật ký cục bộ của máy đích, giữ 200 lệnh gần nhất, không có tên file ở mức `info`. Lịch sử có tên chỉ hiện trong giao diện của chính máy đó (D55).
 - Thao tác từ xa trong một thư mục đồng bộ của máy đích là thay đổi cục bộ bình thường, nên đồng bộ đi tiếp như mọi thay đổi khác.
-- **Dọn depot:**
+- **Dọn depot** (D55):
   - máy gửi xóa lệnh của mình khi đã có kết quả, hoặc khi đã hết hạn;
-  - máy đích xóa kết quả của mình sau 7 ngày;
-  - blob tải lên hay tải về do máy tạo ra nó xóa khi lệnh xong, hoặc sau 7 ngày.
+  - máy đích xóa kết quả của mình khi lệnh không thể chạy lại nữa (hết hạn + 10 phút);
+  - nội dung tải lên do máy gửi xóa khi có kết quả; nội dung tải về do máy đích xóa khi lệnh không thể chạy lại nữa;
+  - một object chỉ rời danh sách "cần xóa" khi đã xóa được, nên lỗi mạng tạm thời không làm rò object.
+- **Ghi nhớ lệnh đã làm** (D55): theo cặp (máy gửi, ID), tối đa 4 096 lệnh mỗi máy và 16 384 lệnh tất cả, hạn ghi nhớ không vượt một ngày tính từ lúc nhận. Lệnh sai địa chỉ hay sai thời hạn không bao giờ chạy và không được ghi nhớ; lệnh đã hết hạn quá 10 phút thì không trả lời.
+- **Giới hạn** (D55): mỗi lần chuyển file tối đa 256 MiB; lệnh liệt kê và lệnh sửa sống 10 phút, lệnh tải về và tải lên sống 6 giờ. Nội dung đi qua depot từng phần, mỗi vòng tối đa 10 giây, để vòng đồng bộ không bị chặn.
 
 ### 4. Khóa fleet
 

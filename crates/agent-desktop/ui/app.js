@@ -2,6 +2,7 @@
 // token taken from the address once and kept for this tab.
 import {
   age,
+  auditLine,
   childPath,
   count,
   crumbs,
@@ -11,7 +12,11 @@ import {
   joinLocal,
   kindLabel,
   listingLine,
+  nameProblem,
+  opLabel,
   opMessage,
+  opPending,
+  opStateLine,
   shareMessage,
   sortEntries,
   stateLine,
@@ -84,12 +89,13 @@ let tab = "overview";
 function show(name) {
   tab = name;
   for (const b of document.querySelectorAll(".tab")) b.classList.toggle("active", b.dataset.tab === name);
-  for (const id of ["overview", "shares", "browse"]) byId(`tab-${id}`).hidden = id !== name;
+  for (const id of ["overview", "shares", "browse", "audit"]) byId(`tab-${id}`).hidden = id !== name;
   if (name === "shares") {
     loadShares();
     pick(picker.path);
   }
   if (name === "browse") loadTree();
+  if (name === "audit") loadAudit();
 }
 
 for (const b of document.querySelectorAll(".tab")) b.addEventListener("click", () => show(b.dataset.tab));
@@ -280,7 +286,11 @@ async function deviceBlock(device) {
     for (const s of summary.shares) {
       const current = view?.device.id === device.id && view?.share === s.id;
       block.append(
-        button(s.label, () => open({ device, share: s.id, label: s.label, dir: "" }), `link share${current ? " current" : ""}`),
+        button(
+          s.label,
+          () => open({ device, share: s.id, label: s.label, modify: s.modify, dir: "" }),
+          `link share${current ? " current" : ""}`,
+        ),
       );
     }
   } catch (e) {
@@ -305,6 +315,16 @@ function renderCrumbs() {
   byId("crumbs").replaceChildren(...parts);
 }
 
+/** The actions on one entry: download a file; rename or delete when the share allows it. */
+function entryActions(entry) {
+  const cell = el("td", undefined, "actions");
+  if (entry.kind === "file") cell.append(button("Tải về", () => downloadEntry(entry), "small"));
+  if (view.modify && (entry.kind === "file" || entry.kind === "dir")) {
+    cell.append(button("Đổi tên", () => renameEntry(entry), "small"), button("Xóa", () => deleteEntry(entry), "small"));
+  }
+  return cell;
+}
+
 function renderEntries(listing) {
   const table = byId("entries");
   const body = table.querySelector("tbody");
@@ -323,7 +343,12 @@ function renderEntries(listing) {
         name.append(el("span", entry.kind === "link" ? `↪ ${entry.name}` : entry.name, entry.kind === "file" ? "" : "muted"));
       }
       const tr = el("tr");
-      tr.append(name, el("td", entry.kind === "file" ? formatSize(entry.size) : "", "num"), el("td", formatTime(entry.mtime_ms), "muted"));
+      tr.append(
+        name,
+        el("td", entry.kind === "file" ? formatSize(entry.size) : "", "num"),
+        el("td", formatTime(entry.mtime_ms), "muted"),
+        entryActions(entry),
+      );
       return tr;
     }),
   );
@@ -335,16 +360,22 @@ async function open(target) {
   view = target;
   const mine = ++generation;
   renderCrumbs();
+  byId("toolbar").hidden = false;
+  byId("new-folder").hidden = !target.modify;
+  byId("upload").hidden = !target.modify;
   const who = `${kindLabel(target.device.kind)} ${target.device.device}`;
   setState(`Đang hỏi ${who}…`);
   let asked;
   try {
     asked = await api(`remote/${target.device.id}/${target.share}/list`, "POST", { dir: target.dir });
   } catch (e) {
+    if (mine !== generation) return;
     renderEntries(null);
     setState(opMessage(codeOf(e)), true);
     return;
   }
+  // The user went elsewhere meanwhile: this answer is for a folder no longer shown.
+  if (mine !== generation) return;
   renderEntries(asked.cached);
   if (asked.cached) setState(`Bản đã lưu lúc ${formatTime(asked.cached.at_ms)} · đang hỏi lại ${who}…`);
   for (let tries = 0; mine === generation; tries += 1) {
@@ -354,9 +385,10 @@ async function open(target) {
     try {
       op = await api(`ops/${asked.op}`);
     } catch (e) {
-      setState(opMessage(codeOf(e)), true);
+      if (mine === generation) setState(opMessage(codeOf(e)), true);
       return;
     }
+    if (mine !== generation) return;
     if (op.state === "listed") {
       renderEntries(op.listing);
       setState(op.listing ? listingLine(op.listing) : "");
@@ -367,6 +399,193 @@ async function open(target) {
       return;
     }
     if (op.state === "sent" && !asked.cached) setState(`Đang chờ ${who} trả lời (máy đó cần đang chạy)…`);
+  }
+}
+
+// ---- Operations on another device's files
+
+/** Operations of this page, newest first: what the activity panel shows. */
+const activity = [];
+
+function renderActivity() {
+  byId("activity-box").hidden = activity.length === 0;
+  byId("activity").replaceChildren(
+    ...activity.slice(0, 20).map((a) => el("li", `${opLabel(a.kind)} ${a.name}: ${a.line}`, a.warn ? "warn" : "")),
+  );
+}
+
+async function shareApi(path, body) {
+  return api(`remote/${view.device.id}/${view.share}/${path}`, "POST", body);
+}
+
+/** Follows an operation until it ends; a download is saved, a change shows in the listing. */
+async function track(op, kind, name, place) {
+  const item = { kind, name, line: "Đang chờ gửi", warn: false };
+  activity.unshift(item);
+  renderActivity();
+  for (let tries = 0; ; tries += 1) {
+    await sleep(tries < 10 ? 1000 : 3000);
+    let state;
+    try {
+      state = await api(`ops/${op}`);
+    } catch (e) {
+      Object.assign(item, { line: opMessage(codeOf(e)), warn: true });
+      break;
+    }
+    item.line = opStateLine(state);
+    item.warn = state.state === "refused" || state.state === "failed";
+    renderActivity();
+    if (state.state === "ready") {
+      try {
+        await saveFile(op, name, state.progress.size);
+        item.line = "Đã lưu (thư mục Tải xuống)";
+      } catch (e) {
+        Object.assign(item, { line: opMessage(codeOf(e)), warn: true });
+      }
+      break;
+    }
+    if (!opPending(state)) {
+      if (state.state === "done" && view && view.device.id === place.device && view.share === place.share) {
+        open({ ...view });
+      }
+      break;
+    }
+  }
+  renderActivity();
+}
+
+/** Reads a downloaded file from the agent part by part and hands it to the browser to save. */
+async function saveFile(op, name, size) {
+  const parts = [];
+  let got = 0;
+  for (let part = 0; part === 0 || got < size; part += 1) {
+    const response = await fetch(`/api/v1/ops/${op}/file?part=${part}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new ApiError(data.error ?? `http.${response.status}`);
+    }
+    const blob = await response.blob();
+    parts.push(blob);
+    got += blob.size;
+    if (blob.size === 0) break;
+  }
+  const url = URL.createObjectURL(new Blob(parts));
+  const link = el("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  await api(`ops/${op}/file`, "DELETE");
+}
+
+function here() {
+  return { device: view.device.id, share: view.share };
+}
+
+async function run(kind, name, body) {
+  const place = here();
+  try {
+    const { op } = await shareApi("ops", body);
+    track(op, kind, name, place);
+  } catch (e) {
+    activity.unshift({ kind, name, line: opMessage(codeOf(e)), warn: true });
+    renderActivity();
+  }
+}
+
+function downloadEntry(entry) {
+  run("download", entry.name, { op: "download", path: childPath(view.dir, entry.name), stamp: entry.stamp });
+}
+
+function renameEntry(entry) {
+  const to = window.prompt(`Đổi tên "${entry.name}" thành:`, entry.name);
+  if (to === null || to === entry.name) return;
+  const problem = nameProblem(to);
+  if (problem) {
+    window.alert(problem);
+    return;
+  }
+  run("rename", entry.name, {
+    op: "rename",
+    path: childPath(view.dir, entry.name),
+    stamp: entry.stamp,
+    to_dir: view.dir,
+    to_name: to,
+  });
+}
+
+function deleteEntry(entry) {
+  const what = entry.kind === "dir" ? "thư mục" : "file";
+  if (!window.confirm(`Chuyển ${what} "${entry.name}" vào thùng rác của máy kia?`)) return;
+  run("delete", entry.name, { op: "delete", path: childPath(view.dir, entry.name), stamp: entry.stamp });
+}
+
+byId("new-folder").addEventListener("click", () => {
+  const name = window.prompt("Tên thư mục mới:", "");
+  if (name === null) return;
+  const problem = nameProblem(name);
+  if (problem) {
+    window.alert(problem);
+    return;
+  }
+  run("mkdir", name, { op: "mkdir", dir: view.dir, name });
+});
+
+/** Bytes of a file sent to the agent at once (its limit for one part). */
+const PART = 4 * 1024 * 1024;
+
+async function uploadFile(file) {
+  const place = here();
+  const item = { kind: "upload", name: file.name, line: "Đang bắt đầu", warn: false };
+  let op;
+  try {
+    ({ op } = await shareApi("upload", { dir: view.dir, name: file.name, size: file.size }));
+    for (let offset = 0; offset < file.size; offset += PART) {
+      const response = await fetch(`/api/v1/ops/${op}/part?offset=${offset}`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}` },
+        body: file.slice(offset, offset + PART),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new ApiError(data.error ?? `http.${response.status}`);
+      }
+    }
+  } catch (e) {
+    Object.assign(item, { line: opMessage(codeOf(e)), warn: true });
+    activity.unshift(item);
+    renderActivity();
+    return;
+  }
+  track(op, "upload", file.name, place);
+}
+
+byId("upload").addEventListener("click", () => byId("upload-files").click());
+byId("upload-files").addEventListener("change", async (event) => {
+  const files = [...event.target.files];
+  event.target.value = "";
+  for (const file of files) await uploadFile(file);
+});
+byId("refresh").addEventListener("click", () => view && open({ ...view }));
+
+// ---- What other devices did here
+
+async function loadAudit() {
+  const list = byId("audit");
+  try {
+    const { audit } = await api("audit");
+    list.replaceChildren(
+      ...(audit.length
+        ? audit.map((entry) => el("li", auditLine(entry), entry.outcome === "done" ? "" : "warn"))
+        : [el("li", "Chưa có máy nào thao tác trên máy này.", "muted")]),
+    );
+  } catch (e) {
+    list.replaceChildren(el("li", opMessage(codeOf(e)), "warn"));
   }
 }
 

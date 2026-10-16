@@ -264,13 +264,15 @@ Body nhị phân, không phải JSON: byte đầu là version `1`; số nguyên 
 | Object | Body |
 |---|---|
 | `snapshot` (tóm tắt share) | `at_ms:i64 \| n:u32 (≤ 64) \| n × (share16 \| label:str ≤ 256 \| quyền:u8)`; quyền: bit 0 sửa, bit 1 gắn, bit khác phải 0. Không bao giờ có đường dẫn trên đĩa |
-| `remote_op` | `id16 \| từ32 \| tới32 \| share16 \| phát_hành_ms:i64 \| hết_hạn_ms:i64 \| loại:u8 \| tham số`. Loại 1 `List`: `dir:str ≤ 32 768` (đường dẫn tương đối trong share, `""` là root) |
-| `remote_op_result` | `id16 \| máy_hỏi32 \| xong_ms:i64 \| kết_quả:u8 \| …`. Kết quả 1 `Listed`: `bị_cắt:u8 \| không_utf8:u32 \| n:u32 (≤ 20 000) \| n × (tên:str ≤ 1 024 \| loại:u8 (1 file, 2 thư mục, 3 symlink, 4 khác) \| dev:u64 \| ino:u64 \| size:u64 \| mtime_ns:i64)`. Kết quả 2 `Error`: `mã:str ≤ 64`, chỉ `[a-z0-9._]` |
+| `remote_op` | `id16 \| từ32 \| tới32 \| share16 \| phát_hành_ms:i64 \| hết_hạn_ms:i64 \| loại:u8 \| tham số`. Đường dẫn là `str ≤ 32 768` tương đối trong share (`""` là root), tên là `str ≤ 1 024`, dấu là `dev:u64 \| ino:u64 \| size:u64 \| mtime_ns:i64`. Loại 1 `List`: `dir`. Loại 2 `Download`: `path \| có_dấu:u8 \| [dấu]`. Loại 3 `Upload`: `dir \| tên \| size:u64 \| sha256:32`. Loại 4 `Mkdir`: `dir \| tên`. Loại 5 `Rename`: `path \| dấu \| to_dir \| to_name`. Loại 6 `Delete`: `path \| dấu` |
+| `remote_op_result` | `id16 \| máy_hỏi32 \| xong_ms:i64 \| kết_quả:u8 \| …`. Kết quả 1 `Listed`: `bị_cắt:u8 \| không_utf8:u32 \| n:u32 (≤ 20 000) \| n × (tên:str ≤ 1 024 \| loại:u8 (1 file, 2 thư mục, 3 symlink, 4 khác) \| dev:u64 \| ino:u64 \| size:u64 \| mtime_ns:i64)`. Kết quả 2 `Error`: `mã:str ≤ 64`, chỉ `[a-z0-9._]`. Kết quả 3 `Done`: `có_mục:u8 \| [mục]` (mục như trong danh sách; không có sau khi xóa). Kết quả 4 `Blob`: `size:u64 \| sha256:32` của nội dung tải về |
 
 - **Domain:** scope fleet, `term = 0`. `object` là `id` của lệnh (với `remote_op` và `remote_op_result`), hoặc `0⁸ ‖ n:u64` (với bản tóm tắt thứ `n`).
 - **Mở một object:** tác giả trong envelope phải là máy mà tên trên depot nêu, và là gốc tin cậy hoặc thành viên **active** của trust list máy nhận đang giữ. `trust_n` không lớn hơn của máy nhận (lớn hơn thì theo trust list trước). Máy nhận phải có khóa fleet của epoch đó. Body phải nói đúng như tên: `id`, `từ`, `tới` hay `máy_hỏi`.
 - **Máy đích chỉ làm khi:** lệnh gửi cho nó; `0 < hết_hạn − phát_hành ≤ 24 h`; `phát_hành ≤ bây_giờ + 10 phút`; chưa hết hạn; `id` chưa từng làm (lưu bền tới khi hết hạn quá 10 phút); share đang được chia sẻ trên chính máy đó; path qua được `RelPath` và profile tên của máy đó (tên `.cpfs*` không bao giờ tới được). Sai một điều thì trả `Error` với mã `op.*` hay `path.*`, không chạm đĩa.
 - **Tên trên depot không bao giờ dùng lại**, kể cả sau khi xóa. Vì vậy mỗi bản tóm tắt lấy số `n` kế tiếp, và bản cũ bị xóa sau khi bản mới đã lên.
+- **Nội dung file** của `Download` và `Upload` nằm ở `dev/<máy tạo>/xfer/<id>`: blob `CPB2` mã hóa bằng khóa fleet, domain scope fleet, `object = id` của lệnh, `trust_n = 0`. Blob không được ký; lệnh `Upload` (ký bởi máy gửi) hay kết quả `Blob` (ký bởi máy đích) nêu size và SHA-256 của bản rõ, và máy nhận kiểm cả hai sau khi giải mã. Tối đa 256 MiB mỗi lần.
+- **Lệnh sửa** (`Upload`, `Mkdir`, `Rename`, `Delete`) cần quyền "sửa" của share. `Rename` và `Delete` chỉ chạy khi mục vẫn đúng dấu người gửi thấy (`op.changed`), không bao giờ ghi đè (`fs.exists`), không bao giờ đổi tên hay xóa chính root của share (`op.share_root`); xóa chỉ đưa vào thùng rác của máy đích.
 
 ## 6. Idempotency, thứ tự, không kẹt
 

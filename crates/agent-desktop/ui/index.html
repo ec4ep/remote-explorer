@@ -15,6 +15,7 @@
       <button type="button" data-tab="overview" class="tab active">Tổng quan</button>
       <button type="button" data-tab="shares" class="tab">Thư mục chia sẻ</button>
       <button type="button" data-tab="browse" class="tab">Duyệt máy khác</button>
+      <button type="button" data-tab="audit" class="tab">Nhật ký</button>
     </nav>
   </header>
 
@@ -64,13 +65,31 @@
       <aside id="tree"></aside>
       <section class="pane">
         <nav id="crumbs" class="crumbs"></nav>
+        <div id="toolbar" class="row" hidden>
+          <button type="button" id="new-folder">Thư mục mới</button>
+          <button type="button" id="upload">Tải lên…</button>
+          <input id="upload-files" type="file" multiple hidden>
+          <button type="button" id="refresh">Tải lại</button>
+        </div>
         <p id="browse-state" class="muted">Chọn một thư mục chia sẻ của máy khác ở bên trái.</p>
         <table id="entries" hidden>
-          <thead><tr><th>Tên</th><th class="num">Kích thước</th><th>Sửa lúc</th></tr></thead>
+          <thead><tr><th>Tên</th><th class="num">Kích thước</th><th>Sửa lúc</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
+        <div id="activity-box" hidden>
+          <h2>Hoạt động</h2>
+          <ul id="activity" class="activity"></ul>
+        </div>
       </section>
     </div>
+  </main>
+
+  <main id="tab-audit" hidden>
+    <section>
+      <h2>Máy khác đã làm gì trên máy này</h2>
+      <p class="muted">Tải về, tải lên, tạo thư mục, đổi tên và xóa vào thùng rác mà máy khác yêu cầu trong các thư mục máy này chia sẻ. Tên file chỉ hiện ở đây, không ghi vào log.</p>
+      <ul id="audit" class="activity"></ul>
+    </section>
   </main>
 </body>
 </html>

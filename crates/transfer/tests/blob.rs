@@ -11,7 +11,7 @@ use cpfs_identity_crypto::{EpochKey, MAX_PLAINTEXT, PublicIdentity, Scope};
 use cpfs_index::{BlobId, Content, Sha256};
 use cpfs_transfer::{
     Context, Keyring, Progress, TransferError, Upload, blob_name, ciphertext_size, digest_of,
-    fetch_blob, open_blob, seal_blob, send_blob,
+    fetch_blob, fetch_blob_until, open_blob, seal_blob, send_blob, send_blob_until,
 };
 use std::{
     io::Cursor,
@@ -440,5 +440,65 @@ async fn a_lying_depot_cannot_keep_a_transfer_going() {
         )
         .await,
         Err(TransferError::Mismatch)
+    );
+}
+
+/// A transfer with a deadline already passed moves one chunk per call and goes on where it
+/// stopped: an upload keeps its session, a download its partial file.
+#[tokio::test(flavor = "current_thread")]
+async fn bounded_transfers_go_on_where_they_stopped() {
+    let depot = MemoryDepot::new(ROOT);
+    let channel = depot.handle(DEVICE);
+    let clock = clock();
+    let past = Some(MonoTime::from_elapsed(Duration::ZERO));
+    let plain = plaintext(3 * 1024 * 1024 + 11);
+    let (cipher, _) = sealed(&plain);
+    let size = cipher.len() as u64;
+    let digest = digest_of(&mut &cipher[..]).unwrap();
+    let name = blob_name(DEVICE, ITEM, BLOB).unwrap();
+    let mut source = Cursor::new(cipher.clone());
+    let mut progress = Progress::default();
+    let mut calls = 0;
+    let created = loop {
+        calls += 1;
+        let step = send_blob_until(
+            &channel,
+            &clock,
+            make_upload(&name, &mut source, size, digest),
+            &mut progress,
+            past,
+        )
+        .await
+        .unwrap();
+        match step {
+            Some(created) => break created,
+            None => assert!(progress.session.is_some()),
+        }
+        assert!(calls < 16, "every call moves the upload on");
+    };
+    assert!(calls > 1);
+    assert!(created.fresh);
+    assert_eq!(progress.session, None);
+    let mut sizer = cpfs_channel::ChunkSizer::default();
+    let mut dest = Cursor::new(Vec::new());
+    let mut calls = 0;
+    let fetched = loop {
+        calls += 1;
+        let step = fetch_blob_until(&channel, &clock, &name, &mut dest, size, &mut sizer, past)
+            .await
+            .unwrap();
+        if let Some(digest) = step {
+            break digest;
+        }
+        assert!(calls < 16, "every call moves the download on");
+    };
+    assert!(calls > 1);
+    assert_eq!(fetched, digest);
+    assert_eq!(dest.get_ref(), &cipher);
+    // Without a deadline both finish in one call.
+    let mut whole = Cursor::new(Vec::new());
+    assert_eq!(
+        fetch_blob_until(&channel, &clock, &name, &mut whole, size, &mut sizer, None).await,
+        Ok(Some(digest))
     );
 }

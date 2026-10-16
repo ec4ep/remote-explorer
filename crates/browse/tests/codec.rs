@@ -2,10 +2,10 @@
 //! Bodies decode to exactly what was encoded, and anything else is refused before it costs
 //! memory: truncated, trailing, unknown version or tag, bad flags, counts above their limits.
 use cpfs_browse::{
-    BrowseError, Entry, EntryKind, Listed, MAX_ENTRIES, MAX_LISTING_BYTES, MAX_NAME, MAX_SHARES,
-    OpId, OpKind, OpResult, Outcome, Perms, RemoteOp, Seen, Share, ShareInfo, Stamp, Summary,
-    decode_op, decode_result, decode_seen, decode_shares, decode_summary, encode_op, encode_result,
-    encode_seen, encode_shares, encode_summary, fit_listing,
+    BlobRef, BrowseError, Entry, EntryKind, Listed, MAX_ENTRIES, MAX_LISTING_BYTES, MAX_NAME,
+    MAX_SHARES, OpId, OpKind, OpResult, Outcome, Perms, RemoteOp, Seen, Share, ShareInfo, Stamp,
+    Summary, decode_op, decode_result, decode_seen, decode_shares, decode_summary, encode_op,
+    encode_result, encode_seen, encode_shares, encode_summary, fit_listing,
 };
 use cpfs_core_types::{DeviceId, SyncItemId};
 use proptest::prelude::*;
@@ -39,6 +39,33 @@ fn entry() -> impl Strategy<Value = Entry> {
         .prop_map(|(name, kind, stamp)| Entry { name, kind, stamp })
 }
 
+fn blob() -> impl Strategy<Value = BlobRef> {
+    (any::<u64>(), any::<[u8; 32]>()).prop_map(|(size, sha256)| BlobRef { size, sha256 })
+}
+
+fn kind() -> impl Strategy<Value = OpKind> {
+    prop_oneof![
+        ".{0,80}".prop_map(|dir| OpKind::List { dir }),
+        (".{0,80}", proptest::option::of(stamp()))
+            .prop_map(|(path, expect)| OpKind::Download { path, expect }),
+        (".{0,80}", ".{0,40}", blob()).prop_map(|(dir, name, blob)| OpKind::Upload {
+            dir,
+            name,
+            blob
+        }),
+        (".{0,80}", ".{0,40}").prop_map(|(dir, name)| OpKind::Mkdir { dir, name }),
+        (".{0,80}", stamp(), ".{0,80}", ".{0,40}").prop_map(|(path, expect, to_dir, to_name)| {
+            OpKind::Rename {
+                path,
+                expect,
+                to_dir,
+                to_name,
+            }
+        }),
+        (".{0,80}", stamp()).prop_map(|(path, expect)| OpKind::Delete { path, expect }),
+    ]
+}
+
 fn op() -> impl Strategy<Value = RemoteOp> {
     (
         any::<[u8; 16]>(),
@@ -47,17 +74,17 @@ fn op() -> impl Strategy<Value = RemoteOp> {
         any::<[u8; 16]>(),
         any::<i64>(),
         any::<i64>(),
-        ".{0,80}",
+        kind(),
     )
         .prop_map(
-            |(id, from, to, share, issued_ms, expires_ms, dir)| RemoteOp {
+            |(id, from, to, share, issued_ms, expires_ms, kind)| RemoteOp {
                 id: OpId::from_bytes(id),
                 from: DeviceId::from_bytes(from),
                 to: DeviceId::from_bytes(to),
                 share: SyncItemId::from_bytes(share),
                 issued_ms,
                 expires_ms,
-                kind: OpKind::List { dir },
+                kind,
             },
         )
 }
@@ -75,6 +102,8 @@ fn outcome() -> impl Strategy<Value = Outcome> {
                 not_utf8
             })),
         "[a-z][a-z0-9._]{0,40}".prop_map(Outcome::Error),
+        proptest::option::of(entry()).prop_map(Outcome::Done),
+        blob().prop_map(Outcome::Blob),
     ]
 }
 
@@ -171,6 +200,64 @@ fn sample_op() -> RemoteOp {
         issued_ms: 1_000,
         expires_ms: 2_000,
         kind: OpKind::List { dir: "a/b".into() },
+    }
+}
+
+#[test]
+fn only_the_operations_that_change_a_share_need_its_modify_permission() {
+    let stamp = Stamp::default();
+    let blob = BlobRef {
+        size: 1,
+        sha256: [0; 32],
+    };
+    let kinds = [
+        (OpKind::List { dir: String::new() }, "list", false),
+        (
+            OpKind::Download {
+                path: "a".into(),
+                expect: None,
+            },
+            "download",
+            false,
+        ),
+        (
+            OpKind::Upload {
+                dir: String::new(),
+                name: "a".into(),
+                blob,
+            },
+            "upload",
+            true,
+        ),
+        (
+            OpKind::Mkdir {
+                dir: String::new(),
+                name: "a".into(),
+            },
+            "mkdir",
+            true,
+        ),
+        (
+            OpKind::Rename {
+                path: "a".into(),
+                expect: stamp,
+                to_dir: String::new(),
+                to_name: "b".into(),
+            },
+            "rename",
+            true,
+        ),
+        (
+            OpKind::Delete {
+                path: "a".into(),
+                expect: stamp,
+            },
+            "delete",
+            true,
+        ),
+    ];
+    for (kind, code, modifies) in kinds {
+        assert_eq!((kind.code(), kind.modifies()), (code, modifies));
     }
 }
 
@@ -336,14 +423,23 @@ fn a_listing_keeps_what_one_answer_holds() {
 #[test]
 fn the_seen_list_round_trips_and_refuses_duplicates() {
     let mut seen = Seen::default();
-    seen.insert(OpId::from_bytes([1; 16]), 10).unwrap();
-    seen.insert(OpId::from_bytes([2; 16]), 20).unwrap();
+    let a = DeviceId::from_bytes([7; 32]);
+    seen.insert(a, OpId::from_bytes([1; 16]), 10, 0).unwrap();
+    seen.insert(a, OpId::from_bytes([2; 16]), 20, 0).unwrap();
+    seen.insert(
+        DeviceId::from_bytes([8; 32]),
+        OpId::from_bytes([1; 16]),
+        30,
+        0,
+    )
+    .unwrap();
     let bytes = encode_seen(&seen).unwrap();
     assert_eq!(decode_seen(&bytes).unwrap(), seen);
-    // The same ID twice is not a list this device wrote.
+    // The same operation twice is not a list this device wrote.
     let mut twice = vec![1];
     twice.extend(2u32.to_be_bytes());
     for _ in 0..2 {
+        twice.extend([7; 32]);
         twice.extend([1; 16]);
         twice.extend(10i64.to_be_bytes());
     }

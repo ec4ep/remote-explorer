@@ -3,7 +3,9 @@
 //! - `dev/<from>/ops/<to>/<id>`: an operation of `from` for `to`;
 //! - `dev/<to>/opres/<from>/<id>`: its result, written by the device that carried it out;
 //! - `dev/<device>/browse/s-<n>`: the device's share summary, `n` counting up (a name is never
-//!   used twice on the depot, so each summary takes the next one and the older ones go).
+//!   used twice on the depot, so each summary takes the next one and the older ones go);
+//! - `dev/<device>/xfer/<id>`: a file's content for operation `id`, put there by `device` (the
+//!   sender of an `Upload`, the target of a `Download`).
 use crate::OpId;
 use cpfs_channel::{
     ChannelError,
@@ -51,6 +53,15 @@ pub fn summary_prefix(device: DeviceId) -> Result<Prefix, ChannelError> {
     Prefix::parse(&format!("dev/{device}/browse/"))
 }
 
+pub fn xfer_name(creator: DeviceId, id: OpId) -> Result<ObjectName, ChannelError> {
+    ObjectName::parse(&format!("dev/{creator}/xfer/{}", id.hex()))
+}
+
+/// Every file content `creator` put on the depot for an operation.
+pub fn xfer_prefix(creator: DeviceId) -> Result<Prefix, ChannelError> {
+    Prefix::parse(&format!("dev/{creator}/xfer/"))
+}
+
 /// What a name on the depot is, when it is one of the names above.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Place {
@@ -67,6 +78,10 @@ pub enum Place {
     Summary {
         device: DeviceId,
         n: u64,
+    },
+    Xfer {
+        creator: DeviceId,
+        id: OpId,
     },
 }
 
@@ -87,6 +102,10 @@ pub fn place(name: &ObjectName) -> Option<Place> {
         ["dev", owner, "browse", summary] => Some(Place::Summary {
             device: device(owner)?,
             n: u64::from_be_bytes(hex_array(summary.strip_prefix("s-")?).ok()?),
+        }),
+        ["dev", creator, "xfer", id] => Some(Place::Xfer {
+            creator: device(creator)?,
+            id: OpId::parse_hex(id)?,
         }),
         _ => None,
     }

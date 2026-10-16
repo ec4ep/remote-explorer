@@ -581,6 +581,17 @@ impl<P: Profile> GuardedRoot<P> {
     /// Entries of the root (`None`) or of a directory under it, by name. Nothing is followed:
     /// a link is listed as one (GW3, GF7).
     pub fn list(&self, dir: Option<&ValidPath<P>>) -> Result<Listing, GuardError> {
+        self.list_up_to(dir, usize::MAX).map(|(listing, _)| listing)
+    }
+
+    /// `list`, reading no further than about `max` entries: a huge directory is cut short, and
+    /// `true` says entries were left unread. The entries kept are the first the directory gives,
+    /// by name.
+    pub fn list_up_to(
+        &self,
+        dir: Option<&ValidPath<P>>,
+        max: usize,
+    ) -> Result<(Listing, bool), GuardError> {
         let handle = match dir {
             None => self.top()?,
             Some(path) => {
@@ -588,7 +599,7 @@ impl<P: Profile> GuardedRoot<P> {
                 self.enter(&parent, leaf)?
             }
         };
-        list_handle(&handle)
+        list_handle_up_to(&handle, max)
     }
 
     pub fn item(&self) -> SyncItemId {
@@ -598,6 +609,11 @@ impl<P: Profile> GuardedRoot<P> {
 
 /// The entries of an open directory, by name, `.` and `..` left out.
 pub(super) fn list_handle(handle: &OwnedHandle) -> Result<Listing, GuardError> {
+    list_handle_up_to(handle, usize::MAX).map(|(listing, _)| listing)
+}
+
+/// `list_handle` that stops reading once it holds `max` entries; `true`: some were left unread.
+fn list_handle_up_to(handle: &OwnedHandle, max: usize) -> Result<(Listing, bool), GuardError> {
     let dev = handle_meta(handle)?.ident.dev;
     let mut listing = Listing::default();
     let mut buffer = vec![0u64; 8192];
@@ -626,9 +642,14 @@ pub(super) fn list_handle(handle: &OwnedHandle) -> Result<Listing, GuardError> {
         }
         class = FileIdBothDirectoryInfo;
         read_entries(bytemuck_bytes(&buffer), dev, &mut listing)?;
+        if listing.entries.len() > max {
+            listing.entries.truncate(max);
+            listing.entries.sort_by(|a, b| a.0.cmp(&b.0));
+            return Ok((listing, true));
+        }
     }
     listing.entries.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(listing)
+    Ok((listing, false))
 }
 
 fn read_u32(bytes: &[u8], at: usize) -> Result<u32, GuardError> {

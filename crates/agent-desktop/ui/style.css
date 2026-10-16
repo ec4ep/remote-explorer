@@ -133,3 +133,10 @@ section {
 .muted { color: var(--muted); }
 .warn { color: var(--warn); }
 ul { margin: 0; padding-left: 18px; }
+
+button.small { padding: 1px 8px; font-size: 13px; margin-left: 4px; }
+td.actions { white-space: nowrap; text-align: right; }
+.activity { list-style: none; padding: 0; }
+.activity li { padding: 4px 0; border-top: 1px solid var(--line); }
+.activity li:first-child { border-top: 0; }
+#activity-box { margin-top: 16px; }

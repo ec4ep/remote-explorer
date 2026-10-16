@@ -107,12 +107,45 @@ pub struct Entry {
     pub stamp: Stamp,
 }
 
-/// What a device asks of another. A path is relative to the share's root, `/`-separated, and
-/// `""` is the root itself; the target checks it against its own name rules (`local_path`).
+/// A file's content on the depot, sealed under the fleet key, as a signed operation or result
+/// names it: the receiver checks the decrypted content against this size and SHA-256. Where it
+/// lies follows from the operation (`xfer_name`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlobRef {
+    pub size: u64,
+    pub sha256: [u8; 32],
+}
+
+/// What a device asks of another (ADR-010 §3). A path is relative to the share's root,
+/// `/`-separated, and `""` is the root itself; a name is one component. The target checks both
+/// against its own name rules (`local_path`, `local_child`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OpKind {
     /// The entries of one directory, one level.
     List { dir: String },
+    /// A file's content, put on the depot by the target; only while the file is still `expect`,
+    /// when given.
+    Download { path: String, expect: Option<Stamp> },
+    /// A new file `name` in `dir`, from content the sender put on the depot; never over an
+    /// existing entry.
+    Upload {
+        dir: String,
+        name: String,
+        blob: BlobRef,
+    },
+    /// A new folder `name` in `dir`.
+    Mkdir { dir: String, name: String },
+    /// Renames or moves an entry within the share, only while it is still `expect`; never over
+    /// an existing entry.
+    Rename {
+        path: String,
+        expect: Stamp,
+        to_dir: String,
+        to_name: String,
+    },
+    /// Moves an entry to the target's trash, only while it is still `expect`; nothing is ever
+    /// deleted for good from another device.
+    Delete { path: String, expect: Stamp },
 }
 
 impl OpKind {
@@ -120,7 +153,20 @@ impl OpKind {
     pub fn code(&self) -> &'static str {
         match self {
             Self::List { .. } => "list",
+            Self::Download { .. } => "download",
+            Self::Upload { .. } => "upload",
+            Self::Mkdir { .. } => "mkdir",
+            Self::Rename { .. } => "rename",
+            Self::Delete { .. } => "delete",
         }
+    }
+
+    /// Whether the share's `modify` permission is needed (ADR-010 §1).
+    pub fn modifies(&self) -> bool {
+        matches!(
+            self,
+            Self::Upload { .. } | Self::Mkdir { .. } | Self::Rename { .. } | Self::Delete { .. }
+        )
     }
 }
 
@@ -151,6 +197,10 @@ pub enum Outcome {
     Listed(Listed),
     /// Nothing was done; the code says why (`op.*`, `path.*`, `fs.*`).
     Error(String),
+    /// Carried out: the entry as it is now (none after a delete).
+    Done(Option<Entry>),
+    /// The file's content is on the depot (`Download`).
+    Blob(BlobRef),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

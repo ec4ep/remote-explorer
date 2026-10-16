@@ -2,10 +2,10 @@
 //! Operations, results and summaries open only where they belong: under their own name, from
 //! their author, an active member, with a fleet key and trust list the receiver holds.
 use cpfs_browse::{
-    BrowseError, Listed, OpId, OpKind, OpResult, Outcome, Perms, Place, RemoteOp, ShareInfo,
-    Summary, answered_prefix, op_name, op_prefix, open_op, open_result, open_summary, place,
-    result_name, result_prefix, seal_op, seal_result, seal_summary, sent_prefix, summary_name,
-    summary_prefix,
+    BlobRef, BrowseError, Listed, OpId, OpKind, OpResult, Outcome, Perms, Place, RemoteOp,
+    ShareInfo, Summary, answered_prefix, op_name, op_prefix, open_op, open_result, open_summary,
+    open_xfer, place, result_name, result_prefix, seal_op, seal_result, seal_summary, seal_xfer,
+    sent_prefix, summary_name, summary_prefix, xfer_claim_len, xfer_name, xfer_prefix,
 };
 use cpfs_channel::proto::ObjectName;
 use cpfs_core_types::{DeviceId, SyncItemId};
@@ -141,11 +141,19 @@ fn only_active_members_with_known_keys_are_heard() {
 
     let sent = op(&f);
     let bytes = seal_op(&f.asker, &f.ring, 2, &sent).unwrap();
-    // The receiver's trust list is older than the sender's: it follows the lists first.
+    // The receiver's trust list is older than the sender's: it follows the lists first. A
+    // claim far beyond any list there could be is refused outright.
     f.ring.trust_n = 2;
     assert_eq!(
         open_op(&bytes, &f.ring, sent.from, sent.to, sent.id),
         Err(BrowseError::TrustBehind)
+    );
+    let mut far = fleet();
+    far.ring.trust_n = 100;
+    let ahead = seal_op(&far.asker, &far.ring, 2, &sent).unwrap();
+    assert_eq!(
+        open_op(&ahead, &f.ring, sent.from, sent.to, sent.id),
+        Err(BrowseError::Mismatch)
     );
     f.ring.trust_n = 3;
     // An epoch whose key the receiver does not hold yet.
@@ -276,4 +284,84 @@ fn names_say_who_wrote_what_for_whom() {
     }
     assert_eq!(OpId::parse_hex(&id.hex()), Some(id));
     assert_eq!(format!("{id:?}"), format!("OpId({})", id.hex()));
+}
+
+#[test]
+fn file_content_opens_only_for_its_operation_and_signed_digest() {
+    let f = fleet();
+    let id = OpId::from_bytes([3; 16]);
+    let content = vec![7u8; 100_000];
+    let mut sealed = Vec::new();
+    let blob = seal_xfer(
+        &mut content.as_slice(),
+        &mut sealed,
+        &f.ring,
+        2,
+        id,
+        100_000,
+    )
+    .unwrap();
+    assert_eq!(blob.size, 100_000);
+    assert!(sealed.len() > xfer_claim_len());
+    let mut out = Vec::new();
+    open_xfer(&mut sealed.as_slice(), &mut out, &f.ring, id, blob).unwrap();
+    assert_eq!(out, content);
+    // Another operation, or a digest the signed operation does not name: refused.
+    assert_eq!(
+        open_xfer(
+            &mut sealed.as_slice(),
+            &mut Vec::new(),
+            &f.ring,
+            OpId::from_bytes([4; 16]),
+            blob
+        ),
+        Err(BrowseError::Mismatch)
+    );
+    let other = BlobRef {
+        sha256: [0; 32],
+        ..blob
+    };
+    assert!(matches!(
+        open_xfer(&mut sealed.as_slice(), &mut Vec::new(), &f.ring, id, other),
+        Err(BrowseError::Crypto(_))
+    ));
+    // Truncated before its header ends.
+    assert_eq!(
+        open_xfer(&mut &sealed[..10], &mut Vec::new(), &f.ring, id, blob),
+        Err(BrowseError::Malformed)
+    );
+    // A key this device does not hold.
+    let mut stranger = fleet();
+    stranger.ring.keys.clear();
+    assert_eq!(
+        seal_xfer(
+            &mut content.as_slice(),
+            &mut Vec::new(),
+            &stranger.ring,
+            2,
+            id,
+            100_000
+        ),
+        Err(BrowseError::MissingKey)
+    );
+    assert_eq!(
+        open_xfer(
+            &mut sealed.as_slice(),
+            &mut Vec::new(),
+            &stranger.ring,
+            id,
+            blob
+        ),
+        Err(BrowseError::MissingKey)
+    );
+    let device = DeviceId::from_bytes([1; 32]);
+    let name = xfer_name(device, id).unwrap();
+    assert!(name.starts_with(&xfer_prefix(device).unwrap()));
+    assert_eq!(
+        place(&name),
+        Some(Place::Xfer {
+            creator: device,
+            id
+        })
+    );
 }

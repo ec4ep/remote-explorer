@@ -119,6 +119,22 @@ fn a_root_needs_the_allowlist_and_its_own_marker() {
     assert!(GuardedRoot::<Windows>::open(&f.root, std::slice::from_ref(&f.root), item(1)).is_ok());
 }
 
+/// A listing can stop early: a huge directory is never read to its end for one answer.
+#[test]
+fn a_listing_reads_no_further_than_asked() {
+    let f = fixture();
+    let root = f.root();
+    for n in 0..9 {
+        put(&f.root.join(format!("f{n}")), "x");
+    }
+    let (some, more) = root.list_up_to(None, 4).unwrap();
+    assert_eq!(some.entries.len(), 4);
+    assert!(more);
+    let (all, more) = root.list_up_to(None, 10).unwrap();
+    assert_eq!((all.entries.len(), more), (10, false));
+    assert_eq!(all, root.list(None).unwrap());
+}
+
 #[test]
 fn a_junction_is_listed_as_a_link_and_never_entered() {
     let f = fixture();

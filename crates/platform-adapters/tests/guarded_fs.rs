@@ -230,6 +230,32 @@ fn a_working_file_is_reopened_only_while_its_name_holds_that_inode() {
     );
 }
 
+/// A listing can stop early: a huge directory is never read to its end for one answer.
+#[test]
+fn a_listing_reads_no_further_than_asked() {
+    let f = fixture();
+    let root = f.root();
+    for n in 0..9 {
+        put(&f.root.join(format!("f{n}")), "x");
+    }
+    // The marker counts as an entry too: ten in all.
+    let (some, more) = root.list_up_to(None, 4).unwrap();
+    assert_eq!(some.entries.len(), 4);
+    assert!(more);
+    let mut names: Vec<&str> = some.entries.iter().map(|(n, _)| n.as_str()).collect();
+    let sorted = {
+        let mut s = names.clone();
+        s.sort_unstable();
+        s
+    };
+    assert_eq!(names, sorted);
+    names.dedup();
+    assert_eq!(names.len(), 4);
+    let (all, more) = root.list_up_to(None, 10).unwrap();
+    assert_eq!((all.entries.len(), more), (10, false));
+    assert_eq!(all, root.list(None).unwrap());
+}
+
 #[test]
 fn roots_need_the_allowlist_and_this_items_marker() {
     let f = fixture();

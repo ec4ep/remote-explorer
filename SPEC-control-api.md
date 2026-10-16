@@ -35,9 +35,14 @@ Mọi phản hồi là JSON. Lỗi trả `{"error": "<mã>"}`, mã theo các b�
 | S2 | `GET /api/v1/remote/{device}/summary` | Bản tóm tắt share mới nhất của máy kia và tuổi của nó |
 | S2 | `POST /api/v1/remote/{device}/{share}/list` `{dir}` | Gửi `List`; trả ngay bản đã lưu (nếu có) và ID lệnh |
 | S2–S3 | `GET /api/v1/ops/{id}` | Trạng thái của một lệnh: chờ / xong / lỗi + kết quả |
-| S3 | `POST /api/v1/remote/{device}/{share}/ops` | `Download`, `Upload`, `Mkdir`, `Rename`, `Delete` (ADR-010 §3) |
+| S3 | `POST /api/v1/remote/{device}/{share}/ops` `{op, path, stamp, dir, name, to_dir, to_name}` | `download`, `mkdir`, `rename`, `delete` (ADR-010 §3); `stamp` là chuỗi mờ `dev:ino:size:mtime_ns` lấy từ danh sách, gửi lại nguyên vẹn |
+| S3 | `POST /api/v1/remote/{device}/{share}/upload` `{dir, name, size}`, rồi `PUT /api/v1/ops/{id}/part?offset=` | Tải lên: nội dung đi từng phần tối đa 4 MiB, đúng thứ tự |
+| S3 | `GET /api/v1/ops/{id}/file?part=`, `DELETE /api/v1/ops/{id}/file` | File đã tải về: đọc từng phần 4 MiB (header `x-cpfs-size`), rồi bỏ bản tạm |
+| S3 | `GET /api/v1/audit` | Nhật ký những gì máy khác đã làm trên máy này (có tên, chỉ hiện trên chính máy này) |
 | S4 | `GET/POST /api/v1/items` | Thư mục đồng bộ: liệt kê, tạo từ cây (ADR-010 §6) |
 
+- **Thứ tự kiểm:** host, origin (với request ghi) và mã truy cập được kiểm trước khi đọc body. Body tối đa 64 KiB, riêng `PUT …/part` tối đa 4 MiB + 1 KiB.
+- **Không chặn vòng chạy:** mỗi câu trả lời được làm trong `spawn_blocking`, vì có thể chạm đĩa (liệt kê thư mục để chọn, ghi marker của share, đọc file đã tải về).
 - **Cách server lấy trạng thái:** server không chờ vòng đồng bộ.
   - Vòng chạy của agent ghi một bản trạng thái sau mỗi vòng.
   - Lệnh từ giao diện đi qua một hàng đợi cho vòng chạy.
@@ -51,7 +56,8 @@ Mọi phản hồi là JSON. Lỗi trả `{"error": "<mã>"}`, mã theo các b�
   - Thiết bị.
   - Thư mục chia sẻ (S2).
   - Duyệt máy khác kiểu Explorer: cây bên trái, danh sách bên phải, đường dẫn ở trên, "cập nhật lúc …" (S2).
-  - Thao tác từ xa (S3).
+  - Thao tác từ xa (S3): tải về, tải lên, thư mục mới, đổi tên, xóa vào thùng rác; bảng "Hoạt động" theo dõi từng lệnh.
+  - Nhật ký (S3): những gì máy khác đã làm trên máy này.
 - **Hiển thị:** tiếng Việt; tự làm mới trạng thái mỗi 5 giây; giao diện sáng/tối theo hệ thống.
 
 ## CA4. Vỏ Windows (`apps/windows-shell`)

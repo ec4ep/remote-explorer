@@ -3,6 +3,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   age,
+  auditLine,
+  nameProblem,
+  opLabel,
+  opPending,
+  opStateLine,
+  percent,
   childPath,
   count,
   crumbs,
@@ -115,5 +121,41 @@ test("a listing says when it was made and what it holds", () => {
   assert.equal(
     listingLine({ at_ms, entries: [], truncated: true, not_utf8: 3 }),
     "Cập nhật lúc 16/10/2026 09:05 · 0 mục · chỉ hiện một phần (thư mục quá lớn) · 3 tên không đọc được",
+  );
+});
+
+test("operations read as what they do and where they stand", () => {
+  assert.equal(opLabel("delete"), "Xóa vào thùng rác");
+  assert.equal(opLabel("x"), "x");
+  assert.equal(percent(1, 3), 33);
+  assert.equal(percent(5, 0), 100);
+  assert.equal(percent(10, 5), 100);
+  assert.equal(opStateLine({ state: "queued" }), "Đang chờ gửi");
+  assert.equal(opStateLine({ state: "receiving", progress: { done: 50, total: 200 } }), "Đang nhận 25%");
+  assert.equal(opStateLine({ state: "preparing", progress: { done: 1, total: 2 } }), "Đang đọc file 50%");
+  assert.equal(opStateLine({ state: "done" }), "Xong");
+  assert.match(opStateLine({ state: "refused", code: "op.not_permitted" }), /không cho phép sửa/);
+  assert.match(opStateLine({ state: "failed", code: "op.no_answer" }), /không trả lời/);
+  assert.equal(opPending({ state: "sent" }), true);
+  assert.equal(opPending({ state: "ready" }), false);
+});
+
+test("names typed for new entries are checked before they are sent", () => {
+  assert.equal(nameProblem("Báo cáo.docx"), null);
+  for (const bad of ["", "  ", "a/b", "a\\b", ".", "..", ".cpfs-root", ".CPFS-x"]) {
+    assert.notEqual(nameProblem(bad), null, bad);
+  }
+});
+
+test("the log says when, who, what and how it ended", () => {
+  process.env.TZ = "UTC";
+  const at_ms = Date.UTC(2026, 9, 16, 8, 30);
+  assert.equal(
+    auditLine({ at_ms, from: "abcd1234", op: "rename", share: "Docs", path: "a.txt", to: "Cũ/a.txt", outcome: "done" }),
+    "16/10/2026 08:30 · máy abcd1234 · Đổi tên · Docs: a.txt → Cũ/a.txt · xong",
+  );
+  assert.match(
+    auditLine({ at_ms, from: "abcd1234", op: "delete", share: "Docs", path: "", to: null, outcome: "op.share_root" }),
+    /\(thư mục gốc\) · Không đổi tên hay xóa chính thư mục chia sẻ từ xa\.$/,
   );
 });

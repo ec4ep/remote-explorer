@@ -37,6 +37,11 @@ impl Fleet {
         self.keys.push((scope, epoch, key));
     }
 
+    /// Forgets a key this device made but could not publish: nothing may use it.
+    pub fn remove_key(&mut self, scope: Scope, epoch: u64) {
+        self.keys.retain(|(s, e, _)| (*s, *e) != (scope, epoch));
+    }
+
     /// The hub of `item` from term `term` on (from the authenticated item config).
     pub fn set_hub(&mut self, item: SyncItemId, term: u64, hub: DeviceId) {
         self.hubs.insert((*item.as_bytes(), term), hub);
@@ -69,5 +74,25 @@ impl Keyring for Fleet {
     fn hub(&self, item: SyncItemId, term: u64) -> Option<PublicIdentity> {
         let hub = *self.hubs.get(&(*item.as_bytes(), term))?;
         self.member(hub)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpfs_identity_crypto::Identity;
+
+    #[test]
+    fn a_key_that_could_not_be_published_is_forgotten() {
+        let root = Identity::from_secrets([1; 32], [2; 32]);
+        let mut fleet = Fleet::new(root.public(), TrustState::for_root(&root));
+        let key =
+            EpochKey::from_bytes(root.public().device_id(), Scope::Fleet, 1, [3; 32]).unwrap();
+        fleet.add_key(Scope::Fleet, 1, key);
+        assert!(fleet.key(Scope::Fleet, 1).is_some());
+        fleet.remove_key(Scope::Fleet, 2);
+        assert!(fleet.key(Scope::Fleet, 1).is_some());
+        fleet.remove_key(Scope::Fleet, 1);
+        assert!(fleet.key(Scope::Fleet, 1).is_none());
     }
 }

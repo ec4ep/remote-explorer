@@ -10,7 +10,8 @@ mod layout;
 mod seal;
 
 pub use blob::{
-    Progress, Upload, ciphertext_size, digest_of, fetch_blob, open_blob, seal_blob, send_blob,
+    Progress, Upload, ciphertext_size, digest_of, fetch_blob, fetch_blob_until, open_blob,
+    seal_blob, send_blob, send_blob_until,
 };
 pub use error::TransferError;
 pub use layout::{

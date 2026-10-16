@@ -1,8 +1,8 @@
 #![cfg(test)]
 //! A target carries out an operation only when every rule of ADR-010 §3 holds.
 use cpfs_browse::{
-    CLOCK_SLACK_MS, MAX_LIFETIME_MS, MAX_SEEN, OpId, OpKind, Perms, RemoteOp, Seen, Share, admit,
-    local_path,
+    BlobRef, CLOCK_SLACK_MS, MAX_LIFETIME_MS, MAX_SEEN, MAX_SEEN_PER_DEVICE, MAX_TRANSFER, OpId,
+    OpKind, Perms, RemoteOp, Seen, Share, Stamp, admit, local_child, local_path, timely,
 };
 use cpfs_core_types::{DeviceId, SyncItemId};
 use cpfs_path_model::{Linux, Windows};
@@ -88,40 +88,85 @@ fn each_rule_refuses_on_its_own() {
         "op.no_share"
     );
     let mut seen = Seen::default();
-    seen.insert(op().id, op().expires_ms).unwrap();
+    seen.insert(op().from, op().id, op().expires_ms, NOW)
+        .unwrap();
     assert_eq!(
         admit(&op(), ME, NOW, &seen, &shares).unwrap_err(),
         "op.replayed"
     );
+    // The same ID from another device is that device's own operation.
+    let copied = RemoteOp {
+        from: DeviceId::from_bytes([9; 32]),
+        ..op()
+    };
+    assert!(admit(&copied, ME, NOW, &seen, &shares).is_ok());
+}
+
+#[test]
+fn time_and_address_are_checked_before_anything_is_remembered() {
+    assert_eq!(timely(&op(), ME, NOW), Ok(()));
+    let mut late = op();
+    late.expires_ms = NOW;
+    assert_eq!(timely(&late, ME, NOW), Err("op.expired"));
+    let mut elsewhere = op();
+    elsewhere.to = DeviceId::from_bytes([3; 32]);
+    assert_eq!(timely(&elsewhere, ME, NOW), Err("op.misrouted"));
+}
+
+fn numbered(n: usize) -> OpId {
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&(n as u64).to_be_bytes());
+    OpId::from_bytes(bytes)
 }
 
 #[test]
 fn seen_operations_are_kept_until_they_cannot_run_any_more() {
     let mut seen = Seen::default();
+    let a = DeviceId::from_bytes([1; 32]);
     let id = OpId::from_bytes([1; 16]);
-    seen.insert(id, NOW).unwrap();
-    assert!(seen.contains(id));
+    seen.insert(a, id, NOW, NOW).unwrap();
+    assert!(seen.contains(a, id));
+    assert!(seen.contains_id(id));
+    assert!(!seen.contains(DeviceId::from_bytes([2; 32]), id));
     // Expired, but a clock that goes back by the slack would still take it: kept.
     seen.prune(NOW + CLOCK_SLACK_MS - 1);
-    assert!(seen.contains(id));
+    assert!(seen.contains(a, id));
     seen.prune(NOW + CLOCK_SLACK_MS);
-    assert!(!seen.contains(id));
+    assert!(!seen.contains(a, id));
+    assert!(!seen.contains_id(id));
     assert!(seen.is_empty());
 
-    // Full: new operations wait, none is forgotten early.
-    for n in 0..MAX_SEEN {
-        let mut bytes = [0; 16];
-        bytes[..8].copy_from_slice(&(n as u64).to_be_bytes());
-        seen.insert(OpId::from_bytes(bytes), NOW).unwrap();
+    // An expiry far ahead is kept no longer than an operation may live.
+    seen.insert(a, id, i64::MAX, NOW).unwrap();
+    seen.prune(NOW + MAX_LIFETIME_MS + 2 * CLOCK_SLACK_MS);
+    assert!(seen.is_empty());
+
+    // One device that floods waits alone; the others go on.
+    for n in 0..MAX_SEEN_PER_DEVICE {
+        seen.insert(a, numbered(n), NOW, NOW).unwrap();
     }
-    assert_eq!(seen.len(), MAX_SEEN);
     assert_eq!(
-        seen.insert(OpId::from_bytes([0xff; 16]), NOW),
+        seen.insert(a, OpId::from_bytes([0xff; 16]), NOW, NOW),
         Err("op.busy")
     );
-    // The same ID again changes nothing and is not refused.
-    assert_eq!(seen.insert(OpId::from_bytes([0; 16]), NOW + 5), Ok(()));
+    // The same operation again changes nothing and is not refused.
+    assert_eq!(seen.insert(a, numbered(0), NOW + 5, NOW), Ok(()));
+    let b = DeviceId::from_bytes([2; 32]);
+    assert_eq!(seen.insert(b, numbered(0), NOW, NOW), Ok(()));
+    // Full altogether: everyone waits.
+    let mut device = 3u8;
+    while seen.len() < MAX_SEEN {
+        let sender = DeviceId::from_bytes([device; 32]);
+        for n in 0..MAX_SEEN_PER_DEVICE.min(MAX_SEEN - seen.len()) {
+            seen.insert(sender, numbered(n), NOW, NOW).unwrap();
+        }
+        device += 1;
+    }
     assert_eq!(seen.iter().len(), MAX_SEEN);
+    assert_eq!(
+        seen.insert(DeviceId::from_bytes([0xee; 32]), numbered(1), NOW, NOW),
+        Err("op.busy")
+    );
 }
 
 #[test]
@@ -208,5 +253,69 @@ fn errors_have_stable_codes_and_classes() {
             ChannelError::Malformed.code(),
             ChannelError::Malformed.class()
         )
+    );
+}
+
+#[test]
+fn changes_need_the_modify_permission_and_a_size_that_fits() {
+    let mut shares = shares();
+    let seen = Seen::default();
+    let with = |kind: OpKind| RemoteOp { kind, ..op() };
+    let delete = with(OpKind::Delete {
+        path: "a".into(),
+        expect: Stamp::default(),
+    });
+    assert_eq!(
+        admit(&delete, ME, NOW, &seen, &shares).unwrap_err(),
+        "op.not_permitted"
+    );
+    // Reading never needs it.
+    let download = with(OpKind::Download {
+        path: "a".into(),
+        expect: None,
+    });
+    assert!(admit(&download, ME, NOW, &seen, &shares).is_ok());
+    shares[0].perms.modify = true;
+    assert!(admit(&delete, ME, NOW, &seen, &shares).is_ok());
+    let upload = |size| {
+        with(OpKind::Upload {
+            dir: String::new(),
+            name: "a".into(),
+            blob: BlobRef {
+                size,
+                sha256: [0; 32],
+            },
+        })
+    };
+    assert!(admit(&upload(MAX_TRANSFER), ME, NOW, &seen, &shares).is_ok());
+    assert_eq!(
+        admit(&upload(MAX_TRANSFER + 1), ME, NOW, &seen, &shares).unwrap_err(),
+        "op.too_large"
+    );
+}
+
+#[test]
+fn a_new_entry_is_one_name_in_a_valid_folder() {
+    assert_eq!(local_child::<Linux>("", "a.txt").unwrap().as_str(), "a.txt");
+    assert_eq!(
+        local_child::<Linux>("Ảnh/2026", "b").unwrap().as_str(),
+        "Ảnh/2026/b"
+    );
+    for (dir, name, code) in [
+        ("", "a/b", "path.separator"),
+        ("", "", "path.empty_name"),
+        ("", "..", "path.dot_segment"),
+        ("", ".cpfs-trash", "path.reserved_app_name"),
+        ("../x", "a", "path.dot_segment"),
+    ] {
+        assert_eq!(
+            local_child::<Linux>(dir, name).unwrap_err(),
+            code,
+            "{dir} {name}"
+        );
+    }
+    assert_eq!(
+        local_child::<Windows>("", "a?").unwrap_err(),
+        "path.forbidden_character"
     );
 }

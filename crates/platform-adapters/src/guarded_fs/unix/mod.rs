@@ -230,6 +230,17 @@ impl<P: Profile> GuardedRoot<P> {
     /// Nothing is followed: a symlink is listed as one. The directory itself is reached like any
     /// other path, so another mount or a nested root below is refused (GF3, GF7).
     pub fn list(&self, dir: Option<&ValidPath<P>>) -> Result<Listing, GuardError> {
+        self.list_up_to(dir, usize::MAX).map(|(listing, _)| listing)
+    }
+
+    /// `list`, reading no further than `max` entries (each costs a `stat` here): a huge directory
+    /// is cut short, and `true` says entries were left unread. The entries kept are the first
+    /// the directory gives, by name.
+    pub fn list_up_to(
+        &self,
+        dir: Option<&ValidPath<P>>,
+        max: usize,
+    ) -> Result<(Listing, bool), GuardError> {
         let fd = match dir {
             None => openat(&self.fd, ".", DIR_FLAGS, Mode::empty()).map_err(errno)?,
             Some(path) => {
@@ -247,11 +258,16 @@ impl<P: Profile> GuardedRoot<P> {
             }
         };
         let mut listing = Listing::default();
+        let mut more = false;
         for entry in Dir::read_from(&fd).map_err(errno)? {
             let entry = entry.map_err(errno)?;
             let raw = entry.file_name().to_bytes();
             if raw == b"." || raw == b".." {
                 continue;
+            }
+            if listing.entries.len() >= max {
+                more = true;
+                break;
             }
             match std::str::from_utf8(raw) {
                 // Gone between the read and the stat: as if it was never there.
@@ -264,7 +280,7 @@ impl<P: Profile> GuardedRoot<P> {
             }
         }
         listing.entries.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(listing)
+        Ok((listing, more))
     }
 
     pub fn item(&self) -> SyncItemId {

@@ -7,14 +7,20 @@
 //! - Epoch and trust list number come from the envelope, are checked against what this device
 //!   holds, then `verify_object` checks every field again under the signature.
 use crate::{
-    BrowseError, OpId, OpResult, RemoteOp, Summary, decode_op, decode_result, decode_summary,
-    encode_op, encode_result, encode_summary,
+    BlobRef, BrowseError, OpId, OpResult, RemoteOp, Summary, decode_op, decode_result,
+    decode_summary, encode_op, encode_result, encode_summary,
 };
 use cpfs_core_types::DeviceId;
 use cpfs_identity_crypto::{
-    CryptoError, Domain, Identity, ObjectKind, Scope, claimed_domain, seal_object, verify_object,
+    BLOB_CLAIM_LEN, CryptoError, Domain, Identity, ObjectKind, Scope, claimed_blob_domain,
+    claimed_domain, decrypt_blob, encrypt_blob, seal_object, verify_object,
 };
 use cpfs_transfer::Keyring;
+use std::io::{Read, Write};
+
+/// Trust lists an object may claim beyond the newest one this device applied and still be
+/// waited for (`TrustBehind`); beyond that it is refused at once.
+const MAX_TRUST_AHEAD: u64 = 16;
 
 fn domain(root: DeviceId, object: [u8; 16], epoch: u64, trust_n: u64) -> Domain {
     Domain {
@@ -59,6 +65,10 @@ fn open(
     let (claimed_kind, claimed_author, claimed) = claimed_domain(bytes)?;
     let expected = domain(keyring.root(), object, claimed.epoch, claimed.trust_n);
     if claimed_kind != kind || claimed_author != author || claimed != expected {
+        return Err(BrowseError::Mismatch);
+    }
+    // A list or two ahead is a sender that heard of it first; far ahead is no list there is.
+    if claimed.trust_n > keyring.trust_n().saturating_add(MAX_TRUST_AHEAD) {
         return Err(BrowseError::Mismatch);
     }
     if claimed.trust_n > keyring.trust_n() {
@@ -184,4 +194,66 @@ pub fn open_summary(
         device,
     )?;
     decode_summary(&body)
+}
+
+/// A file's content for operation `id`: encrypted under the fleet key of `epoch` into `output`.
+/// The blob itself is not signed; the operation or result that names its size and SHA-256 is.
+pub fn seal_xfer(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    keyring: &impl Keyring,
+    epoch: u64,
+    id: OpId,
+    size: u64,
+) -> Result<BlobRef, BrowseError> {
+    let key = keyring
+        .key(Scope::Fleet, epoch)
+        .ok_or(BrowseError::MissingKey)?;
+    let digest = encrypt_blob(
+        input,
+        output,
+        key,
+        &domain(keyring.root(), *id.as_bytes(), epoch, 0),
+        size,
+    )?;
+    Ok(BlobRef {
+        size: digest.size,
+        sha256: digest.hash,
+    })
+}
+
+/// Bytes at the start of a sealed file content that say its epoch (`open_xfer` reads them).
+pub const fn xfer_claim_len() -> usize {
+    BLOB_CLAIM_LEN
+}
+
+/// Decrypts the content of operation `id` into `quarantine`; fails unless it is exactly `blob`.
+pub fn open_xfer(
+    input: &mut impl Read,
+    quarantine: &mut impl Write,
+    keyring: &impl Keyring,
+    id: OpId,
+    blob: BlobRef,
+) -> Result<(), BrowseError> {
+    let mut prefix = [0; BLOB_CLAIM_LEN];
+    input
+        .read_exact(&mut prefix)
+        .map_err(|_| BrowseError::Malformed)?;
+    let claimed = claimed_blob_domain(&prefix)?;
+    let expected = domain(keyring.root(), *id.as_bytes(), claimed.epoch, 0);
+    if claimed != expected {
+        return Err(BrowseError::Mismatch);
+    }
+    let key = keyring
+        .key(Scope::Fleet, claimed.epoch)
+        .ok_or(BrowseError::MissingKey)?;
+    decrypt_blob(
+        &mut prefix.chain(input),
+        quarantine,
+        key,
+        &expected,
+        blob.size,
+        blob.sha256,
+    )?;
+    Ok(())
 }

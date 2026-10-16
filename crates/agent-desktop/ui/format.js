@@ -108,6 +108,19 @@ const OP_MESSAGES = {
   "fs.marker_missing": "Thư mục chia sẻ trên máy kia đã bị đổi hay mất dấu.",
   "fs.root_missing": "Thư mục chia sẻ trên máy kia không còn nữa.",
   "fs.mount_boundary": "Thư mục này nằm trên ổ khác: không đi qua.",
+  "op.not_permitted": "Máy kia không cho phép sửa thư mục chia sẻ này.",
+  "op.changed": "Mục này đã đổi trên máy kia từ lần xem trước: tải lại danh sách rồi thử lại.",
+  "op.share_root": "Không đổi tên hay xóa chính thư mục chia sẻ từ xa.",
+  "op.too_large": "File lớn hơn 256 MiB: hãy dùng thư mục đồng bộ.",
+  "op.no_file": "File tải về không còn trên máy này (đã lưu hoặc quá hạn).",
+  "op.abandoned": "Việc tải lên bị bỏ dở.",
+  "op.offset": "Phần dữ liệu gửi lệch chỗ; hãy tải lên lại.",
+  "op.part": "Phần dữ liệu không hợp lệ.",
+  "fs.exists": "Đã có mục cùng tên ở đó: không ghi đè.",
+  "fs.not_a_file": "Đây không phải file.",
+  "fs.into_itself": "Không chuyển một thư mục vào chính nó.",
+  "fs.no_space": "Máy kia hết chỗ trống.",
+  "fs.busy": "File đang được chương trình khác mở; thử lại sau.",
 };
 
 /** What a refused or failed operation means for the user; the code itself when unknown. */
@@ -147,4 +160,72 @@ export function listingLine(listing) {
   if (listing.truncated) parts.push("chỉ hiện một phần (thư mục quá lớn)");
   if (listing.not_utf8) parts.push(`${listing.not_utf8} tên không đọc được`);
   return parts.join(" · ");
+}
+
+const OP_LABELS = {
+  list: "Liệt kê",
+  download: "Tải về",
+  upload: "Tải lên",
+  mkdir: "Tạo thư mục",
+  rename: "Đổi tên",
+  delete: "Xóa vào thùng rác",
+};
+
+/** What kind of operation it is, for the user. */
+export function opLabel(kind) {
+  return OP_LABELS[kind] ?? String(kind);
+}
+
+/** A share of `done` in `total`, as a whole percentage. */
+export function percent(done, total) {
+  if (!total) return 100;
+  return Math.min(100, Math.floor((Number(done) * 100) / Number(total)));
+}
+
+/** Where an operation of this machine stands, in one short sentence. */
+export function opStateLine(op) {
+  const progress = op.progress ?? {};
+  switch (op.state) {
+    case "queued":
+      return "Đang chờ gửi";
+    case "preparing":
+      return `Đang đọc file ${percent(progress.done, progress.total)}%`;
+    case "sending":
+      return "Đang gửi nội dung lên depot";
+    case "sent":
+      return "Đã gửi, chờ máy kia";
+    case "receiving":
+      return `Đang nhận ${percent(progress.done, progress.total)}%`;
+    case "ready":
+      return "Đã nhận, đang lưu";
+    case "listed":
+    case "done":
+      return "Xong";
+    case "refused":
+    case "failed":
+      return opMessage(op.code);
+    default:
+      return String(op.state);
+  }
+}
+
+/** Whether an operation is still on its way. */
+export function opPending(op) {
+  return ["queued", "preparing", "sending", "sent", "receiving"].includes(op.state);
+}
+
+/** A name a user typed for a new entry, or why it cannot be one. */
+export function nameProblem(name) {
+  if (!name || !name.trim()) return "Tên không được để trống.";
+  if (name.includes("/") || name.includes("\\")) return "Tên không được chứa / hay \\.";
+  if (name === "." || name === "..") return "Tên này không dùng được.";
+  if (name.toLowerCase().startsWith(".cpfs")) return "Tên bắt đầu bằng .cpfs là của ứng dụng.";
+  return null;
+}
+
+/** One line of this machine's log of what other devices did here. */
+export function auditLine(entry) {
+  const what = entry.to ? `${entry.path} → ${entry.to}` : entry.path || "(thư mục gốc)";
+  const outcome = entry.outcome === "done" ? "xong" : opMessage(entry.outcome);
+  return `${formatTime(entry.at_ms)} · máy ${entry.from} · ${opLabel(entry.op)} · ${entry.share}: ${what} · ${outcome}`;
 }

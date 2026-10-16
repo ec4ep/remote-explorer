@@ -137,11 +137,32 @@ pub async fn send_blob<C: Channel, R: Read + Seek>(
     upload: Upload<'_, R>,
     progress: &mut Progress,
 ) -> Result<Created, TransferError> {
-    let result = send(channel, clock, upload, progress).await;
+    // Without a deadline the upload only ends published or failed.
+    send_blob_until(channel, clock, upload, progress, None)
+        .await?
+        .ok_or(TransferError::LocalIo)
+}
+
+/// `send_blob` that stops once `deadline` (on `clock`) has passed, after at least one chunk:
+/// `Ok(None)` while the upload is still open. `progress` keeps its session, so the next call
+/// goes on from where the depot stands; one long upload never holds up its caller's loop.
+pub async fn send_blob_until<C: Channel, R: Read + Seek>(
+    channel: &C,
+    clock: &dyn Clock,
+    upload: Upload<'_, R>,
+    progress: &mut Progress,
+    deadline: Option<MonoTime>,
+) -> Result<Option<Created>, TransferError> {
+    let result = send(channel, clock, upload, progress, deadline).await;
     if matches!(result, Err(TransferError::Channel(ChannelError::NotFound))) {
         progress.session = None;
     }
     result
+}
+
+/// Whether `deadline` has passed.
+fn passed(clock: &dyn Clock, deadline: Option<MonoTime>) -> bool {
+    deadline.is_some_and(|d| clock.mono().since(d).is_some())
 }
 
 async fn send<C: Channel, R: Read + Seek>(
@@ -149,7 +170,8 @@ async fn send<C: Channel, R: Read + Seek>(
     clock: &dyn Clock,
     upload: Upload<'_, R>,
     progress: &mut Progress,
-) -> Result<Created, TransferError> {
+    deadline: Option<MonoTime>,
+) -> Result<Option<Created>, TransferError> {
     let Upload {
         name,
         source,
@@ -159,7 +181,7 @@ async fn send<C: Channel, R: Read + Seek>(
     let session = match progress.session {
         Some(session) => session,
         None => match channel.open_upload(name, size, digest).await? {
-            Opened::Present(created) => return Ok(created),
+            Opened::Present(created) => return Ok(Some(created)),
             Opened::Session(session) => {
                 progress.session = Some(session);
                 session
@@ -188,10 +210,13 @@ async fn send<C: Channel, R: Read + Seek>(
             return Err(TransferError::Mismatch);
         }
         offset = next;
+        if offset < size && passed(clock, deadline) {
+            return Ok(None);
+        }
     }
     let created = channel.commit_upload(session).await?;
     progress.session = None;
-    Ok(created)
+    Ok(Some(created))
 }
 
 /// Downloads `name` into `dest`, continuing after the bytes it already holds. `size` is the
@@ -207,6 +232,24 @@ pub async fn fetch_blob<C: Channel, F: Read + Write + Seek>(
     size: u64,
     sizer: &mut ChunkSizer,
 ) -> Result<Digest, TransferError> {
+    // Without a deadline the download only ends whole or failed.
+    fetch_blob_until(channel, clock, name, dest, size, sizer, None)
+        .await?
+        .ok_or(TransferError::LocalIo)
+}
+
+/// `fetch_blob` that stops once `deadline` (on `clock`) has passed, after at least one range:
+/// `Ok(None)` while bytes are missing. What arrived stays in `dest`, so the next call goes on
+/// after it.
+pub async fn fetch_blob_until<C: Channel, F: Read + Write + Seek>(
+    channel: &C,
+    clock: &dyn Clock,
+    name: &ObjectName,
+    dest: &mut F,
+    size: u64,
+    sizer: &mut ChunkSizer,
+    deadline: Option<MonoTime>,
+) -> Result<Option<Digest>, TransferError> {
     let local = |_: std::io::Error| TransferError::LocalIo;
     let mut at = dest.seek(SeekFrom::End(0)).map_err(local)?;
     if size == 0 || size > ciphertext_size(MAX_PLAINTEXT) || at > size {
@@ -236,11 +279,14 @@ pub async fn fetch_blob<C: Channel, F: Read + Write + Seek>(
         if at == size {
             break;
         }
+        if passed(clock, deadline) {
+            return Ok(None);
+        }
     }
     dest.seek(SeekFrom::Start(0)).map_err(local)?;
     let actual = digest_of(dest)?;
     if Some(actual) == whole {
-        Ok(actual)
+        Ok(Some(actual))
     } else {
         Err(TransferError::Mismatch)
     }

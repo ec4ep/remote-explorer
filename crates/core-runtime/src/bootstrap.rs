@@ -192,14 +192,15 @@ fn fleet_wrap_domain(root: DeviceId, epoch: u64, recipient: DeviceId) -> Domain 
 }
 
 /// The root wraps the fleet key of `epoch` to `recipient` (ADR-010 §4); a wrap already there is
-/// left as it is.
+/// left as it is. Returns whether this call made it: for a key just generated, a wrap already
+/// there means another key of that epoch exists, which the caller must never replace.
 pub async fn publish_fleet_key<C: Channel>(
     channel: &C,
     root: &Identity,
     fleet: &Fleet,
     epoch: u64,
     recipient: &PublicIdentity,
-) -> Result<(), RuntimeError> {
+) -> Result<bool, RuntimeError> {
     let key = fleet
         .key(Scope::Fleet, epoch)
         .ok_or(RuntimeError::MissingKey)?;
@@ -207,7 +208,8 @@ pub async fn publish_fleet_key<C: Channel>(
     let bytes = wrap_key(root, recipient, key, &domain)?;
     let name = fleet_keywrap_name(epoch, recipient.device_id())?;
     match channel.create(&name, &bytes).await {
-        Ok(_) | Err(ChannelError::AlreadyExists) => Ok(()),
+        Ok(created) => Ok(created.fresh),
+        Err(ChannelError::AlreadyExists) => Ok(false),
         Err(e) => Err(e.into()),
     }
 }

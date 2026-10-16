@@ -245,7 +245,13 @@ mod agent {
                 }
             };
             say!("started: device {}", agent.device_id().short());
-            shared.attach(agent.remote());
+            match agent.remote() {
+                Some(remote) => shared.attach(remote),
+                None => say_err!(
+                    "remote features off: {}",
+                    agent.remote_error().unwrap_or("unknown")
+                ),
+            }
             while limit.is_none_or(|l| rounds < l) {
                 let round = agent.round().await;
                 rounds += 1;
@@ -270,7 +276,11 @@ mod agent {
                 let next = clock.mono().checked_add(interval);
                 loop {
                     let remote = agent.remote_round().await;
-                    let code = remote.as_ref().err().map(|e| e.code().to_owned());
+                    let code = remote
+                        .as_ref()
+                        .err()
+                        .map(|e| e.code().to_owned())
+                        .or_else(|| agent.remote_error().map(str::to_owned));
                     // One line when the remote features start failing or recover, not each try.
                     if code != remote_error {
                         match &code {
@@ -648,8 +658,8 @@ mod tests {
             (status, serde_json::from_slice::<Value>(&bytes).unwrap())
         };
         let (at_root, at_phone) = (Shared::default(), Shared::default());
-        at_root.attach(root.remote());
-        at_phone.attach(phone.remote());
+        at_root.attach(root.remote().unwrap());
+        at_phone.attach(phone.remote().unwrap());
 
         let docs = base.path().join("root/Docs");
         fs::create_dir_all(docs.join("sub")).unwrap();
@@ -705,6 +715,101 @@ mod tests {
             (&Value::from("refused"), &Value::from("fs.not_found"))
         );
         assert_eq!(refused["listing"], Value::Null);
+
+        // Changes and files through the same API, once the root allows them.
+        let patch = format!("/api/v1/shares/{share}");
+        call(&at_root, Method::PATCH, &patch, r#"{"modify": true}"#);
+        let mut run = async |op: &str| {
+            for _ in 0..4 {
+                phone.remote_round().await.unwrap();
+                root.remote_round().await.unwrap();
+                phone.remote_round().await.unwrap();
+                let view = call(&at_phone, Method::GET, &format!("/api/v1/ops/{op}"), "").1;
+                if !matches!(
+                    view["state"].as_str(),
+                    Some("queued" | "sent" | "sending" | "receiving")
+                ) {
+                    return view;
+                }
+            }
+            panic!("no answer");
+        };
+        let ops = format!("/api/v1/remote/{device}/{share}/ops");
+        let (_, asked) = call(
+            &at_phone,
+            Method::POST,
+            &ops,
+            r#"{"op": "mkdir", "name": "Mới"}"#,
+        );
+        let made = run(asked["op"].as_str().unwrap()).await;
+        assert_eq!(made["state"], "done");
+        assert_eq!(made["progress"]["entry"]["kind"], "dir");
+        assert!(docs.join("Mới").is_dir());
+        // Upload in two parts, then download it back in parts.
+        let (_, begun) = call(
+            &at_phone,
+            Method::POST,
+            &format!("/api/v1/remote/{device}/{share}/upload"),
+            r#"{"dir": "Mới", "name": "x.txt", "size": 6}"#,
+        );
+        let op = begun["op"].as_str().unwrap().to_owned();
+        for (offset, bytes) in [(0, "abc"), (3, "def")] {
+            let target = format!("/api/v1/ops/{op}/part?offset={offset}");
+            assert_eq!(
+                call(&at_phone, Method::PUT, &target, bytes).0,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(run(&op).await["state"], "done");
+        assert_eq!(
+            fs::read_to_string(docs.join("Mới/x.txt")).unwrap(),
+            "abcdef"
+        );
+        let (_, asked) = call(
+            &at_phone,
+            Method::POST,
+            &ops,
+            r#"{"op": "download", "path": "Mới/x.txt"}"#,
+        );
+        let op = asked["op"].as_str().unwrap().to_owned();
+        let ready = run(&op).await;
+        assert_eq!(
+            (&ready["state"], &ready["progress"]["size"]),
+            (&Value::from("ready"), &Value::from(6))
+        );
+        let reply = ui.respond(
+            &Method::GET,
+            &format!("/api/v1/ops/{op}/file?part=0"),
+            &headers,
+            &[],
+            &at_phone,
+        );
+        assert_eq!(reply.headers()["x-cpfs-size"], "6");
+        assert_eq!(futures_lite_body(reply), b"abcdef");
+        let released = call(
+            &at_phone,
+            Method::DELETE,
+            &format!("/api/v1/ops/{op}/file"),
+            "",
+        )
+        .1;
+        assert_eq!(released["released"], true);
+        // The root's log shows what the phone did there.
+        let log = call(&at_root, Method::GET, "/api/v1/audit", "").1;
+        let entries: Vec<(&str, &str)> = log["audit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| (a["op"].as_str().unwrap(), a["path"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("download", "Mới/x.txt"),
+                ("upload", "Mới/x.txt"),
+                ("mkdir", "Mới")
+            ]
+        );
     }
 
     /// The whole body of a reply, read without a runtime of its own.

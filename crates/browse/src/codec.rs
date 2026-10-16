@@ -3,8 +3,8 @@
 //! against its limit before anything is allocated; trailing bytes, unknown tags and booleans
 //! other than 0 and 1 are refused, so each value has exactly one encoding.
 use crate::{
-    BrowseError, Entry, EntryKind, Listed, OpId, OpKind, OpResult, Outcome, Perms, RemoteOp, Seen,
-    Share, ShareInfo, Stamp, Summary,
+    BlobRef, BrowseError, Entry, EntryKind, Listed, OpId, OpKind, OpResult, Outcome, Perms,
+    RemoteOp, Seen, Share, ShareInfo, Stamp, Summary,
 };
 use cpfs_core_types::{DeviceId, SyncItemId};
 
@@ -32,8 +32,15 @@ const PERM_MODIFY: u8 = 1;
 const PERM_ATTACH: u8 = 2;
 
 const OP_LIST: u8 = 1;
+const OP_DOWNLOAD: u8 = 2;
+const OP_UPLOAD: u8 = 3;
+const OP_MKDIR: u8 = 4;
+const OP_RENAME: u8 = 5;
+const OP_DELETE: u8 = 6;
 const OUTCOME_LISTED: u8 = 1;
 const OUTCOME_ERROR: u8 = 2;
+const OUTCOME_DONE: u8 = 3;
+const OUTCOME_BLOB: u8 = 4;
 
 struct Writer(Vec<u8>);
 
@@ -156,6 +163,49 @@ fn get_perms(r: &mut Reader<'_>) -> Result<Perms, BrowseError> {
     })
 }
 
+fn put_stamp(w: &mut Writer, stamp: &Stamp) {
+    w.u64(stamp.dev);
+    w.u64(stamp.ino);
+    w.u64(stamp.size);
+    w.i64(stamp.mtime_ns);
+}
+
+fn get_stamp(r: &mut Reader<'_>) -> Result<Stamp, BrowseError> {
+    Ok(Stamp {
+        dev: r.u64()?,
+        ino: r.u64()?,
+        size: r.u64()?,
+        mtime_ns: r.i64()?,
+    })
+}
+
+fn put_entry(w: &mut Writer, entry: &Entry) -> Result<(), BrowseError> {
+    w.text(&entry.name, MAX_NAME)?;
+    w.u8(kind_code(entry.kind));
+    put_stamp(w, &entry.stamp);
+    Ok(())
+}
+
+fn get_entry(r: &mut Reader<'_>) -> Result<Entry, BrowseError> {
+    Ok(Entry {
+        name: r.text(MAX_NAME)?,
+        kind: entry_kind(r.u8()?)?,
+        stamp: get_stamp(r)?,
+    })
+}
+
+fn put_blob(w: &mut Writer, blob: &BlobRef) {
+    w.u64(blob.size);
+    w.raw(&blob.sha256);
+}
+
+fn get_blob(r: &mut Reader<'_>) -> Result<BlobRef, BrowseError> {
+    Ok(BlobRef {
+        size: r.u64()?,
+        sha256: r.array()?,
+    })
+}
+
 fn code_ok(code: &str) -> bool {
     !code.is_empty()
         && code.len() <= MAX_CODE
@@ -236,6 +286,42 @@ pub fn encode_op(op: &RemoteOp) -> Result<Vec<u8>, BrowseError> {
             w.u8(OP_LIST);
             w.text(dir, MAX_PATH)?;
         }
+        OpKind::Download { path, expect } => {
+            w.u8(OP_DOWNLOAD);
+            w.text(path, MAX_PATH)?;
+            w.flag(expect.is_some());
+            if let Some(stamp) = expect {
+                put_stamp(&mut w, stamp);
+            }
+        }
+        OpKind::Upload { dir, name, blob } => {
+            w.u8(OP_UPLOAD);
+            w.text(dir, MAX_PATH)?;
+            w.text(name, MAX_NAME)?;
+            put_blob(&mut w, blob);
+        }
+        OpKind::Mkdir { dir, name } => {
+            w.u8(OP_MKDIR);
+            w.text(dir, MAX_PATH)?;
+            w.text(name, MAX_NAME)?;
+        }
+        OpKind::Rename {
+            path,
+            expect,
+            to_dir,
+            to_name,
+        } => {
+            w.u8(OP_RENAME);
+            w.text(path, MAX_PATH)?;
+            put_stamp(&mut w, expect);
+            w.text(to_dir, MAX_PATH)?;
+            w.text(to_name, MAX_NAME)?;
+        }
+        OpKind::Delete { path, expect } => {
+            w.u8(OP_DELETE);
+            w.text(path, MAX_PATH)?;
+            put_stamp(&mut w, expect);
+        }
     }
     Ok(w.0)
 }
@@ -251,6 +337,33 @@ pub fn decode_op(bytes: &[u8]) -> Result<RemoteOp, BrowseError> {
     let kind = match r.u8()? {
         OP_LIST => OpKind::List {
             dir: r.text(MAX_PATH)?,
+        },
+        OP_DOWNLOAD => OpKind::Download {
+            path: r.text(MAX_PATH)?,
+            expect: if r.flag()? {
+                Some(get_stamp(&mut r)?)
+            } else {
+                None
+            },
+        },
+        OP_UPLOAD => OpKind::Upload {
+            dir: r.text(MAX_PATH)?,
+            name: r.text(MAX_NAME)?,
+            blob: get_blob(&mut r)?,
+        },
+        OP_MKDIR => OpKind::Mkdir {
+            dir: r.text(MAX_PATH)?,
+            name: r.text(MAX_NAME)?,
+        },
+        OP_RENAME => OpKind::Rename {
+            path: r.text(MAX_PATH)?,
+            expect: get_stamp(&mut r)?,
+            to_dir: r.text(MAX_PATH)?,
+            to_name: r.text(MAX_NAME)?,
+        },
+        OP_DELETE => OpKind::Delete {
+            path: r.text(MAX_PATH)?,
+            expect: get_stamp(&mut r)?,
         },
         _ => return Err(BrowseError::Malformed),
     };
@@ -297,13 +410,19 @@ pub fn encode_result(result: &OpResult) -> Result<Vec<u8>, BrowseError> {
             w.u32(listed.not_utf8);
             w.count(listed.entries.len(), MAX_ENTRIES)?;
             for entry in &listed.entries {
-                w.text(&entry.name, MAX_NAME)?;
-                w.u8(kind_code(entry.kind));
-                w.u64(entry.stamp.dev);
-                w.u64(entry.stamp.ino);
-                w.u64(entry.stamp.size);
-                w.i64(entry.stamp.mtime_ns);
+                put_entry(&mut w, entry)?;
             }
+        }
+        Outcome::Done(entry) => {
+            w.u8(OUTCOME_DONE);
+            w.flag(entry.is_some());
+            if let Some(entry) = entry {
+                put_entry(&mut w, entry)?;
+            }
+        }
+        Outcome::Blob(blob) => {
+            w.u8(OUTCOME_BLOB);
+            put_blob(&mut w, blob);
         }
         Outcome::Error(code) => {
             if !code_ok(code) {
@@ -329,16 +448,7 @@ pub fn decode_result(bytes: &[u8]) -> Result<OpResult, BrowseError> {
             // Never more room than the bytes left could fill.
             let mut entries = Vec::with_capacity(n.min(bytes.len() / ENTRY_FIXED));
             for _ in 0..n {
-                entries.push(Entry {
-                    name: r.text(MAX_NAME)?,
-                    kind: entry_kind(r.u8()?)?,
-                    stamp: Stamp {
-                        dev: r.u64()?,
-                        ino: r.u64()?,
-                        size: r.u64()?,
-                        mtime_ns: r.i64()?,
-                    },
-                });
+                entries.push(get_entry(&mut r)?);
             }
             Outcome::Listed(Listed {
                 entries,
@@ -353,6 +463,12 @@ pub fn decode_result(bytes: &[u8]) -> Result<OpResult, BrowseError> {
             }
             Outcome::Error(code)
         }
+        OUTCOME_DONE => Outcome::Done(if r.flag()? {
+            Some(get_entry(&mut r)?)
+        } else {
+            None
+        }),
+        OUTCOME_BLOB => Outcome::Blob(get_blob(&mut r)?),
         _ => return Err(BrowseError::Malformed),
     };
     r.end()?;
@@ -392,9 +508,10 @@ pub fn fit_listing(entries: impl IntoIterator<Item = Entry>, not_utf8: usize) ->
 /// Operations this device carried out and when each expires (its private state).
 pub fn encode_seen(seen: &Seen) -> Result<Vec<u8>, BrowseError> {
     let mut w = Writer::new();
-    let ids = seen.iter();
-    w.count(ids.len(), crate::MAX_SEEN)?;
-    for (id, expires_ms) in ids {
+    let ops = seen.iter();
+    w.count(ops.len(), crate::MAX_SEEN)?;
+    for (from, id, expires_ms) in ops {
+        w.raw(from.as_bytes());
         w.raw(id.as_bytes());
         w.i64(expires_ms);
     }
@@ -406,9 +523,10 @@ pub fn decode_seen(bytes: &[u8]) -> Result<Seen, BrowseError> {
     let n = r.count(crate::MAX_SEEN)?;
     let mut seen = Seen::default();
     for _ in 0..n {
+        let from = DeviceId::from_bytes(r.array()?);
         let id = OpId::from_bytes(r.array()?);
         let expires_ms = r.i64()?;
-        if !seen.restore(id, expires_ms) {
+        if !seen.restore(from, id, expires_ms) {
             return Err(BrowseError::Malformed);
         }
     }
