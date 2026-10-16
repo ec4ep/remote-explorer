@@ -38,6 +38,13 @@ Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39
 |---|---|---|
 | Bảng lint riêng của `platform-adapters` (W1, D51) | Thay `[lints] workspace = true` bằng một bảng y hệt bảng workspace, chỉ khác `unsafe_code = "deny"` thay cho `"forbid"`, đúng như CONSTRAINTS §2 đã viết cho crate này. Mỗi lời gọi Win32/NT có `#[allow(unsafe_code, reason = …)]` và chú thích `// SAFETY:`. Code lớp path Windows nằm trong working tree, chưa commit; phần dời code Linux đã commit `91b6697` | Floor guard báo `rule-removed` cho dòng `workspace = true`, nên phải được duyệt và commit riêng |
 
+## Cần chủ dự án quyết trước khi làm app Android (2026-10-16)
+
+| Mục | Đề xuất của agent | Vì sao cần duyệt |
+|---|---|---|
+| Cài Android SDK, NDK r28c, Gradle và `cargo-ndk` trên máy làm việc này (Fedora) | Tải command-line tools của Google qua proxy công ty (vài GB), chấp nhận giấy phép Android SDK (`sdkmanager --licenses`), cài vào `~/Android/Sdk`. Không đụng gì của máy 26.04 | Chấp nhận giấy phép thay chủ dự án; tải lượng lớn qua mạng công ty. Hoặc chủ dự án chọn làm lát Android trên máy 26.04 như CONSTRAINTS §4 ghi |
+| Cách nối Kotlin với lõi Rust (`core-ffi`) | **JNI viết tay** bằng crate `jni` (MIT/Apache, nằm trong allowlist), API hẹp: khởi động agent, một vòng, trạng thái, gọi cùng các hàm `Remote` mà Web UI dùng. Không cần nới bar | UniFFI dùng MPL-2.0, ngoài allowlist license (`deny.toml`); thêm license là nới policy. Agent chọn JNI trừ khi chủ dự án muốn UniFFI |
+
 ## Việc chủ dự án cần tự làm khi tới lúc
 
 | Việc | Cho | Khi nào |

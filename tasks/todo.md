@@ -68,6 +68,11 @@
 
 Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task chi tiết trước khi code.
 
+- [x] S2 — Share, khóa fleet, List, duyệt kiểu Explorer: `ee477f9` (S2a), `a660df5` (S2b), `5b4fe3b` (S2c), `19034a5` (S2d). Review `code-reviewer`: REQUEST CHANGES, sửa hết trong `b5b5e25`.
+- [x] S3 — Thao tác từ xa (tải về, tải lên, tạo thư mục, đổi tên, xóa vào thùng rác, nhật ký): `b5b5e25`. Review `security-auditor` bắt buộc (ADR-010): F1–F8, sửa hết trong `b6be1cc` (D56).
+- [x] S4 — Nhiều thư mục đồng bộ chọn từ giao diện (CreateItem, Attach, member/hub theo item): `b6be1cc`.
+- [ ] A-Android — App Compose + `core-ffi`: **chờ chủ dự án** (SDK/NDK chưa có trên máy này, giấy phép Android SDK; xem `tasks/pending-owner.md`).
+
 ## Ghi chú phiên
 
 ### Session note — 2026-10-16 (chiều) — đổi tên vòng, restart, mô phỏng sâu, review, H8, Windows
@@ -437,3 +442,13 @@ Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task c
   - HANDOFF §1, §4.2 (S0 vẫn là relay), §7.2 và Phụ lục A vẫn mô tả relay Oracle. `SPEC.md` §0 và §8 đã ghi lại cách điều chỉnh theo D13.
   - Dòng trạng thái của CAPABILITY-MAP vẫn ghi "chưa viết spec module nào".
   - Mục "Lệnh" trong CLAUDE.md chưa trỏ tới `SPEC.md` §3. Sẽ sửa sau khi spec được duyệt.
+
+### Phiên 2026-10-16 (tiếp): S2–S4, hai review, gói Windows
+
+- **Xong:** S2a–S2d, S3, S4 như trên; review `code-reviewer` cho S2 (9 nhóm phát hiện) và `security-auditor` cho S3 (F1–F8), tất cả đã sửa và có test hồi quy. D55, D56. ADR-010, PROTOCOL §5.6, SPEC-control-api cập nhật.
+- **File chính:** `crates/browse/*` (mới), `crates/core-runtime/src/{remote.rs, share_ops.rs, xfer.rs, agent/items.rs}` (mới), `agent.rs`, `bootstrap.rs`, `fleet.rs`; `crates/transfer/src/blob.rs` (`send_blob_until`, `fetch_blob_until`); `crates/platform-adapters/src/guarded_fs/{unix,windows}` (`list_up_to`, `check_movable`); `crates/agent-desktop/src/{ui.rs, main.rs}`, `ui/*`; `tools/windows-app/HUONG-DAN.txt`.
+- **Verify:** `tools/check.sh checkpoint` rc=0 (4 phút; C14 Android SKIP, C11–C12 SKIP: chưa có dự án Android). `task` rc=0 trước mỗi commit. Test: core-runtime 65+ (tests/remote.rs 16 ca đầu-cuối với depot thật trên loopback), browse 26, agent-desktop 14, JS 15. Thử HTTP thật bằng binary: CSP, 401, 413 (>64 KiB), 403 Origin, 421 Host đúng.
+- **Gói Windows:** `target/windows-app/cpfs-windows-app.zip`, SHA-256 `c881da131c7b0870f5a5b728ffa822b0559131ed6102353c9296f4e24f0f07ef` (cpfs.exe, cpfs-agent.exe, cpfs-depot.exe, HUONG-DAN.txt). Máy Ubuntu (máy gốc) cũng phải chạy agent bản mới thì tính năng từ xa mới hoạt động (danh sách item nằm trong tóm tắt của máy gốc).
+- **Chưa kiểm chứng:** chưa chạy thật giữa hai máy qua depot Internet (cần chủ dự án chạy gói mới trên Windows và cập nhật agent Ubuntu); lệnh "sửa" mặc định tắt theo từng share.
+- **Rủi ro mở:** niêm phong file lớn vẫn chạy trên luồng của vòng agent (giới hạn 1 file mỗi vòng, tối đa 256 MiB); object của thiết bị đã bị thu hồi không được máy gốc dọn khỏi depot; kiểm tên ngắn 8.3 dựa trên hình dạng tên, chưa so tên dài thật trên Windows.
+- **Tiếp theo:** app Android khi chủ dự án trả lời hai mục trong `pending-owner.md`.
