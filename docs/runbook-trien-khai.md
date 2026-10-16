@@ -9,7 +9,7 @@ Dành cho chủ dự án, khi tự cài các máy. Các bước ở đây đều
   - depot trên Windows: `cpfs-depot.exe`;
   - agent trên Ubuntu: `cpfs-agent`, vừa là máy gốc tin cậy vừa là hub.
 - Chưa có:
-  - agent cho Windows (đang chờ kết quả `windows-probe` để viết lớp `Disk` Windows);
+  - agent cho Windows đã build được (D51) nhưng chưa chạy đồng bộ thật lần nào;
   - app Android.
 
   Vì vậy hiện chỉ cài được depot và máy Ubuntu. Hai máy kia sẽ vào sau theo mục 4.
@@ -158,6 +158,14 @@ Bật bằng `systemctl --user daemon-reload && systemctl --user enable --now cp
 2. Gửi khóa công khai (128 hex) cho máy gốc qua kênh nào cũng được, vì khóa công khai không phải bí mật. **Không bao giờ gửi `device.key`.**
 3. Trên Ubuntu: `cpfs-agent --config ~/.config/cpfs/agent.conf admit <128 hex> windows` (hoặc `android`).
 4. Trên máy mới: `init-root` (thư mục thử của máy đó), rồi `run`.
+
+### 4.1 Windows (D51)
+
+- **Cùng máy với depot.** Dùng `loopback_port = 8787` thay cho `proxy`. Agent đi thẳng vào `127.0.0.1` nhưng vẫn ký request theo `depot_host`.
+- **`item_root` phải nằm trên ổ NTFS**, ví dụ `C:\Users\<user>\Sync`.
+- **Thùng rác:** file bị xóa vào `item_root\.cpfs-trash\<thời điểm>-<ngẫu nhiên>\<tên>`, không vào Recycle Bin. Không cần `home_trash`.
+- **Khóa thiết bị:** `state_dir` nên ở `%LOCALAPPDATA%\cpfs`. Agent tạo thư mục và `device.key` với quyền chỉ cho tài khoản này và SYSTEM. Khóa mà tài khoản khác đọc hay ghi được thì agent từ chối chạy.
+- **Chạy thử:** gói `cpfs-windows-pilot.zip` (`tools/build-windows-pilot.sh`) có cấu hình mẫu và hướng dẫn từng bước.
 
 ## 5. Thu hồi một máy (mất máy, bán máy)
 

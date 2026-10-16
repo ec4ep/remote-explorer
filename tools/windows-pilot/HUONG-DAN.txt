@@ -1,0 +1,33 @@
+CHAY THU DONG BO UBUNTU <-> WINDOWS (CHI THU MUC THU, FILE GIA)
+
+Muc dich: thu agent that tren Windows dong bo voi may Ubuntu qua depot.
+Chi dung thu muc C:\cpfs-pilot\Sync moi tao, chi bo file gia vao do.
+Khong tro vao thu muc that nao (chua toi Phase 5).
+
+A. DEPOT (nhu lan H8, nhung thu muc du lieu moi)
+1. Giai nen goi vao C:\cpfs-pilot\
+2. Cua so 1: cloudflared tunnel --protocol http2 --url http://127.0.0.1:8787
+   Chep ten mien xxxx.trycloudflare.com
+3. Mo depot.conf, sua: host = <ten mien vua chep>
+   root = <khoa goc agent gui qua chat>   (khoa may Ubuntu, khong phai khoa H8)
+4. Cua so 2 (trong C:\cpfs-pilot): .\cpfs-depot.exe --config depot.conf
+   Gui cho agent: ten mien + dong "cpfs-depot key ..."
+
+B. AGENT TREN WINDOWS
+5. Tao thu muc C:\cpfs-pilot\Sync (de trong).
+6. Mo agent.conf, dien: depot_host, depot_key (buoc 4), root, item (agent gui).
+7. Cua so 3 (trong C:\cpfs-pilot):
+     .\cpfs-agent.exe --config agent.conf show-key
+   Gui cho agent ca hai dong "key ..." va "device ...".
+8. Doi agent bao da "admit" may nay, roi:
+     .\cpfs-agent.exe --config agent.conf init-root
+     .\cpfs-agent.exe --config agent.conf run
+   Giu cua so nay mo; moi vong in mot dong (chi so dem, khong co ten file).
+
+C. THU
+9. Bo vai file gia vao C:\cpfs-pilot\Sync (vd tao file .txt, mot file vai MB),
+   sua, doi ten, xoa thu. Agent ben Ubuntu lam tuong tu va bao lai.
+   File bi xoa nam trong C:\cpfs-pilot\Sync\.cpfs-trash\ (thung rac cua app).
+10. Xong: Ctrl-C ca ba cua so. Xoa C:\cpfs-pilot neu muon (chi co du lieu gia).
+
+Neu agent bao loi, chup/gui nguyen dong loi cho agent.
