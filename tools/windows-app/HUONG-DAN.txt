@@ -21,3 +21,20 @@ Neu bao thieu WebView2 Runtime: Windows 11 co san; neu khong, cai
 
 Giao dien chi mo tren 127.0.0.1 (chinh may nay), can ma truy cap rieng
 do agent tao trong state_dir; may khac tren mang khong vao duoc.
+
+CAC TAB TRONG GIAO DIEN:
+- Tong quan      : may nay, depot, thu muc dong bo, thiet bi.
+- Thu muc dong bo: danh sach thu muc dong bo cua ca nhom (may goc giu danh sach).
+                   "Tao" de them muc moi; "Chon thu muc tren may nay..." de gan
+                   mot thu muc cua may nay vao muc do.
+- Thu muc chia se: chon thu muc cua may nay cho may khac XEM. Tu bat them:
+                   "Cho phep sua" (tao, doi ten, xoa vao thung rac, tai len) va
+                   "Cho phep gan thu muc dong bo". Mac dinh chi cho xem.
+- Duyet may khac : xem cay thu muc may khac da chia se; tai ve, va neu may do cho
+                   phep thi tai len, tao thu muc, doi ten, xoa vao thung rac.
+                   May kia phai dang chay agent moi tra loi (vai giay den vai phut).
+- Nhat ky        : nhung gi may khac da lam tren may nay.
+
+AN TOAN: xoa tu xa chi dua vao thung rac cua may do (.cpfs-trash trong thu muc
+chia se tren Windows); khong bao gio ghi de file da co; thu muc chua du lieu
+rieng cua agent chi cho xem. Moi lan chuyen file toi da 256 MiB.
