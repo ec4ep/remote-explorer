@@ -141,6 +141,7 @@ const SHARE_MESSAGES = {
   "fs.marker_mismatch": "Thư mục đã có dấu .cpfs-root của một mục khác.",
   "fs.denied": "Không có quyền ghi dấu .cpfs-root vào thư mục này.",
   "ui.not_ready": "Agent chưa khởi động xong.",
+  "share.holds_state": "Thư mục chứa dữ liệu riêng của agent: chỉ cho xem, không cho sửa hay gắn.",
 };
 
 /** Why sharing a folder did not work. */
@@ -163,6 +164,8 @@ export function listingLine(listing) {
 }
 
 const OP_LABELS = {
+  create_item: "Tạo thư mục đồng bộ",
+  attach: "Gắn thư mục đồng bộ",
   list: "Liệt kê",
   download: "Tải về",
   upload: "Tải lên",
@@ -228,4 +231,22 @@ export function auditLine(entry) {
   const what = entry.to ? `${entry.path} → ${entry.to}` : entry.path || "(thư mục gốc)";
   const outcome = entry.outcome === "done" ? "xong" : opMessage(entry.outcome);
   return `${formatTime(entry.at_ms)} · máy ${entry.from} · ${opLabel(entry.op)} · ${entry.share}: ${what} · ${outcome}`;
+}
+
+const ITEM_MESSAGES = {
+  "item.attached": "Mục này đã có thư mục trên máy này.",
+  "item.not_attached": "Mục này chưa có thư mục trên máy này.",
+  "item.unknown": "Máy này chưa biết mục này (chờ bản tóm tắt của máy gốc).",
+  "item.overlaps_sync_root": "Thư mục nằm trong hay chứa một thư mục đồng bộ khác.",
+  "item.holds_state": "Thư mục chứa dữ liệu riêng của agent: không đồng bộ được.",
+  "item.is_share": "Thư mục này đang được chia sẻ; hãy chọn thư mục khác.",
+  "item.too_many": "Đã đủ 64 thư mục đồng bộ.",
+  "item.exists": "Mục này đã có.",
+  "item.not_found": "Không tìm thấy thư mục này.",
+  "op.not_root": "Chỉ máy gốc tạo được thư mục đồng bộ mới.",
+};
+
+/** Why something about a sync folder did not work. */
+export function itemMessage(code) {
+  return ITEM_MESSAGES[code] ?? shareMessage(code);
 }

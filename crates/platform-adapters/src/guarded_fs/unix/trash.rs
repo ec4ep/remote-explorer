@@ -403,6 +403,22 @@ impl<P: Profile> GuardedRoot<P> {
         Ok(())
     }
 
+    /// Whether the entry at `path` may move as a whole, still the inode `expect`: a directory
+    /// with another item's root or another mount anywhere below it may not, since a move would
+    /// carry them along (security review of S3, F2).
+    pub fn check_movable(&self, path: &ValidPath<P>, expect: Ident) -> Result<(), GuardError> {
+        self.guard()?;
+        let (dir, leaf) = self.walk(path)?;
+        let current = entry_meta(&dir, leaf)?.ok_or(GuardError::NotFound)?;
+        if current.ident != expect {
+            return Err(GuardError::Raced);
+        }
+        match current.kind {
+            Kind::Dir => self.check_subtree(open_child_dir(&dir, leaf)?),
+            Kind::File | Kind::Symlink | Kind::Other => Ok(()),
+        }
+    }
+
     /// Moves the entry at `path`, which must still be the inode `expect`, into `bin`.
     /// Before the move any failure leaves the entry where it was; nothing is ever deleted (I2).
     pub fn trash(

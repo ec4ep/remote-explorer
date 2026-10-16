@@ -107,6 +107,10 @@ pub(crate) fn rename(
     let (from, meta) = existing(&root, path)?;
     unchanged(&meta, expect)?;
     let to = local_child::<Here>(to_dir, to_name)?;
+    // A folder holding another root (a sync folder, the agent's own state) never moves with
+    // it (security review of S3, F2).
+    root.check_movable(&from, meta.ident)
+        .map_err(|e| e.code())?;
     let placed = root.rename(&from, &to).map_err(|e| e.code())?;
     Ok(Outcome::Done(Some(entry(to_name.to_owned(), &placed.meta))))
 }
@@ -159,9 +163,16 @@ pub(crate) fn download<K: Keyring>(
         return Err("op.too_large");
     }
     let mut file = root.open_read(&from).map_err(|e| e.code())?;
-    // The size sealed is the size of the very file opened.
-    let size = file.metadata().map_err(|_| "fs.io")?.len();
-    if size != meta.size {
+    // What is sealed is the very file opened, still as it was when checked: same size and
+    // modification time (security review of S3, F8).
+    let opened = file.metadata().map_err(|_| "fs.io")?;
+    let mtime_ns = opened
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX));
+    let size = opened.len();
+    if size != meta.size || mtime_ns.is_some_and(|m| m != meta.mtime_ns) {
         return Err("op.changed");
     }
     let name = xfer_name(with.me, id).map_err(|_| "op.name")?;
@@ -211,4 +222,25 @@ pub(crate) fn place(
         .map(|n| n.as_str().to_owned())
         .unwrap_or_default();
     Ok(Outcome::Done(Some(entry(name, &placed.meta))))
+}
+
+/// The folder of the share another device asks this one to sync an item in (`Attach`): a
+/// directory below the share's root, reached through the bounded path layer, and still inside
+/// the share once resolved.
+pub(crate) fn attach_target(share: &Share, path: &str) -> Result<PathBuf, &'static str> {
+    let root = open_share(share)?;
+    let (rel, meta) = existing(&root, path)?;
+    if meta.kind != Kind::Dir {
+        return Err("fs.not_a_directory");
+    }
+    let base = PathBuf::from(&share.path);
+    let folder = rel
+        .relative()
+        .names()
+        .fold(base.clone(), |at, name| at.join(name.as_str()));
+    let folder = std::fs::canonicalize(&folder).map_err(|_| "fs.not_found")?;
+    if folder == base || !folder.starts_with(&base) {
+        return Err("fs.symlink");
+    }
+    Ok(folder)
 }

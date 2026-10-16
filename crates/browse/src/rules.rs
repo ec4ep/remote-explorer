@@ -4,7 +4,7 @@
 //! its paths fit this device's name rules. Any rule that fails leaves the disk untouched.
 use crate::{OpId, OpKind, RemoteOp, Share};
 use cpfs_core_types::DeviceId;
-use cpfs_path_model::{Name, Profile, RelPath, RootLength, ValidPath, validate};
+use cpfs_path_model::{Name, Profile, RelPath, RootLength, ValidPath, Warning, validate};
 use std::collections::BTreeMap;
 
 /// An operation lives at most a day (ADR-010 §3).
@@ -126,22 +126,23 @@ pub fn timely(op: &RemoteOp, me: DeviceId, now_ms: i64) -> Result<(), &'static s
     Ok(())
 }
 
-/// The share an operation may run on, or the code of the rule it breaks.
+/// The share an operation may run on (`None` for one about the fleet itself, a new sync item),
+/// or the code of the rule it breaks.
 pub fn admit<'s>(
     op: &RemoteOp,
     me: DeviceId,
     now_ms: i64,
     seen: &Seen,
     shares: &'s [Share],
-) -> Result<&'s Share, &'static str> {
+) -> Result<Option<&'s Share>, &'static str> {
     timely(op, me, now_ms)?;
     if seen.contains(op.from, op.id) {
         return Err("op.replayed");
     }
-    if let OpKind::Upload { blob, .. } = &op.kind
-        && blob.size > MAX_TRANSFER
-    {
-        return Err("op.too_large");
+    match &op.kind {
+        OpKind::Upload { blob, .. } if blob.size > MAX_TRANSFER => return Err("op.too_large"),
+        OpKind::CreateItem { .. } => return Ok(None),
+        _ => {}
     }
     let share = shares
         .iter()
@@ -150,7 +151,10 @@ pub fn admit<'s>(
     if op.kind.modifies() && !share.perms.modify {
         return Err("op.not_permitted");
     }
-    Ok(share)
+    if matches!(op.kind, OpKind::Attach { .. }) && !share.perms.attach {
+        return Err("op.not_permitted");
+    }
+    Ok(Some(share))
 }
 
 /// A path of an operation under this device's name rules: `None` for the share's root (`""`).
@@ -161,7 +165,13 @@ pub fn local_path<P: Profile>(wire: &str) -> Result<Option<ValidPath<P>>, &'stat
         return Ok(None);
     }
     let path = RelPath::parse(wire).map_err(|e| e.code())?;
-    validate::<P>(path, RootLength::ZERO)
+    let verdict = validate::<P>(path, RootLength::ZERO);
+    // A name shaped like an 8.3 short name can open another entry on Windows (`CPFS-R~1` is
+    // `.cpfs-root`): never taken from another device (security review of S3, F3).
+    if verdict.warnings().contains(&Warning::MayAliasShortName) {
+        return Err("path.short_name");
+    }
+    verdict
         .into_valid()
         .map(Some)
         .map_err(|problems| problems.first().map_or("path.invalid", |p| p.code()))

@@ -222,6 +222,11 @@ fn a_summary_belongs_to_its_device_and_number() {
                 attach: false,
             },
         }],
+        items: vec![cpfs_browse::ItemInfo {
+            id: SyncItemId::from_bytes([6; 16]),
+            label: "Ảnh".into(),
+        }],
+        attached: vec![SyncItemId::from_bytes([6; 16])],
     };
     let me = f.target.public().device_id();
     let bytes = seal_summary(&f.target, &f.ring, 2, 7, &summary).unwrap();

@@ -911,3 +911,294 @@ async fn a_made_up_summary_never_sets_the_count() {
     assert_ne!(mine[0].name, junk);
     assert!(root.remote_error().is_none());
 }
+
+/// Rounds of both agents, sync and remote, until neither has anything left to do.
+async fn settle(t: &mut Two) {
+    for _ in 0..30 {
+        let mut busy = false;
+        busy |= t.root.round().await.unwrap();
+        t.root.remote_round().await.unwrap();
+        busy |= t.phone.round().await.unwrap();
+        t.phone.remote_round().await.unwrap();
+        let pending = t.root.extra_status().iter().any(|s| s.pending > 0)
+            || t.phone.extra_status().iter().any(|s| s.pending > 0);
+        if !busy && !pending {
+            return;
+        }
+    }
+    panic!("no convergence");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_root_makes_an_item_and_both_devices_sync_it() {
+    let mut t = two().await;
+    let root_remote = t.root.remote().unwrap();
+    let (item, op) = root_remote.create_item("Ảnh").unwrap();
+    assert_eq!(op, None);
+    assert!(
+        root_remote
+            .items()
+            .iter()
+            .any(|i| i.id == item && i.label == "Ảnh")
+    );
+    // The configured item is listed too, under its folder's name.
+    assert_eq!(root_remote.items()[0].id, ITEM);
+    // A folder on each side; the root's has a photo already.
+    let here = t.base.path().join("root/Anh");
+    let there = t.base.path().join("phone/Anh");
+    fs::create_dir_all(&here).unwrap();
+    fs::create_dir_all(&there).unwrap();
+    put(&here.join("x.jpg"), "photo");
+    root_remote.attach(item, &here).unwrap();
+    assert_eq!(root_remote.attach(item, &here), Err("item.attached"));
+    settle(&mut t).await;
+    // The phone learned the item from the root's summary, and attaches its folder.
+    let phone_remote = t.phone.remote().unwrap();
+    assert!(phone_remote.items().iter().any(|i| i.id == item));
+    assert_eq!(
+        phone_remote.attach(item, &t.configs[1].item_root),
+        Err("item.overlaps_sync_root")
+    );
+    phone_remote.attach(item, &there).unwrap();
+    settle(&mut t).await;
+    assert_eq!(fs::read_to_string(there.join("x.jpg")).unwrap(), "photo");
+    put(&there.join("y.jpg"), "from phone");
+    settle(&mut t).await;
+    assert_eq!(
+        fs::read_to_string(here.join("y.jpg")).unwrap(),
+        "from phone"
+    );
+    // Both summaries say who syncs the item.
+    let holders = phone_remote.holders(item);
+    assert!(holders.contains(&t.phone.device_id()) && holders.contains(&t.root.device_id()));
+    assert!(t.phone.extra_status().iter().all(|s| s.findings.is_empty()));
+    // The configured item still syncs as before.
+    put(&t.configs[0].item_root.join("main.txt"), "main");
+    settle(&mut t).await;
+    assert_eq!(
+        fs::read_to_string(t.configs[1].item_root.join("main.txt")).unwrap(),
+        "main"
+    );
+    // Detached on the phone: its folder stays as it is and no longer follows.
+    phone_remote.detach(item).unwrap();
+    assert_eq!(phone_remote.detach(item), Err("item.not_attached"));
+    put(&here.join("z.jpg"), "late");
+    settle(&mut t).await;
+    assert!(!there.join("z.jpg").exists());
+    assert!(there.join("x.jpg").exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_member_asks_the_root_for_an_item_and_attaches_a_folder_there() {
+    let mut t = two().await;
+    let phone_remote = t.phone.remote().unwrap();
+    let (item, op) = phone_remote.create_item("Tài liệu").unwrap();
+    let op = op.unwrap();
+    assert_eq!(until_finished(&mut t, op).await, OpState::Done(None));
+    let root_remote = t.root.remote().unwrap();
+    assert!(
+        root_remote
+            .items()
+            .iter()
+            .any(|i| i.id == item && i.label == "Tài liệu")
+    );
+    // The root shares a folder that others may attach items in.
+    let docs = docs(t.base.path());
+    let attach = Perms {
+        modify: false,
+        attach: true,
+    };
+    let share = root_remote.share(&docs, "Docs", attach).unwrap();
+    let root_device = t.root_id.public().device_id();
+    let ask = |path: &str| {
+        phone_remote
+            .ask(
+                root_device,
+                share,
+                OpKind::Attach {
+                    item,
+                    path: path.into(),
+                },
+            )
+            .unwrap()
+    };
+    let op = ask("a.txt");
+    assert_eq!(
+        until_finished(&mut t, op).await,
+        OpState::Refused("fs.not_a_directory".into())
+    );
+    let op = ask("");
+    assert_eq!(
+        until_finished(&mut t, op).await,
+        OpState::Refused("op.share_root".into())
+    );
+    let op = ask("sub");
+    assert_eq!(until_finished(&mut t, op).await, OpState::Done(None));
+    assert_eq!(root_remote.attached()[0].0, item);
+    // The phone's own folder of it; the root's file reaches it.
+    let mine = t.base.path().join("phone/Docs");
+    fs::create_dir_all(&mine).unwrap();
+    phone_remote.attach(item, &mine).unwrap();
+    settle(&mut t).await;
+    assert_eq!(fs::read_to_string(mine.join("b.txt")).unwrap(), "bb");
+    // The attached folder is now a root of its own inside the share: seen, never entered.
+    let (op, _) = phone_remote.ask_list(root_device, share, "sub").unwrap();
+    assert_eq!(
+        until_finished(&mut t, op).await,
+        OpState::Refused("fs.nested_root".into())
+    );
+    // Only the root makes items.
+    let op = root_remote.ask(
+        t.phone.device_id(),
+        share,
+        OpKind::CreateItem { label: "x".into() },
+    );
+    let op = op.unwrap();
+    for _ in 0..3 {
+        t.root.remote_round().await.unwrap();
+        t.phone.remote_round().await.unwrap();
+    }
+    t.root.remote_round().await.unwrap();
+    assert_eq!(
+        root_remote.op(op).unwrap().state,
+        OpState::Refused("op.not_root".into())
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn extra_items_survive_a_restart_and_their_keys_move_on_at_a_revocation() {
+    let mut t = two().await;
+    let root_remote = t.root.remote().unwrap();
+    let (item, _) = root_remote.create_item("Nhạc").unwrap();
+    let here = t.base.path().join("root/Nhac");
+    fs::create_dir_all(&here).unwrap();
+    put(&here.join("a.mp3"), "la la");
+    root_remote.attach(item, &here).unwrap();
+    settle(&mut t).await;
+    let there = t.base.path().join("phone/Nhac");
+    fs::create_dir_all(&there).unwrap();
+    t.phone.remote().unwrap().attach(item, &there).unwrap();
+    settle(&mut t).await;
+    assert!(there.join("a.mp3").exists());
+    // Both start again: same items, same folders.
+    drop(root_remote);
+    drop(t.root);
+    drop(t.phone);
+    let shared: Arc<dyn Clock> = t.time.clone();
+    t.root = Agent::start_with(t.configs[0].clone(), route(t.port), shared.clone())
+        .await
+        .unwrap();
+    t.phone = Agent::start_with(t.configs[1].clone(), route(t.port), shared)
+        .await
+        .unwrap();
+    put(&here.join("b.mp3"), "after restart");
+    settle(&mut t).await;
+    assert_eq!(
+        fs::read_to_string(there.join("b.mp3")).unwrap(),
+        "after restart"
+    );
+    // Revoking the phone moves the item's key on, wrapped only to the root.
+    let phone_device = t.phone.device_id();
+    t.root.revoke(phone_device).await.unwrap();
+    let control = client(t.port, &t.root_id, t.time.clone());
+    let wrap = |epoch, device| cpfs_transfer::keywrap_name(item, epoch, device).unwrap();
+    assert!(
+        control
+            .get(&wrap(2, t.root.device_id()), None)
+            .await
+            .is_ok()
+    );
+    assert!(control.get(&wrap(2, phone_device), None).await.is_err());
+    t.root.round().await.unwrap();
+    assert!(t.root.extra_status().iter().all(|s| s.findings.is_empty()));
+}
+
+/// What the security review of S3 found, each refused now.
+#[tokio::test(flavor = "current_thread")]
+async fn what_the_security_review_found_is_refused() {
+    let mut t = two().await;
+    let docs = docs(t.base.path());
+    // A folder holding another root never moves with it (F2).
+    fs::create_dir_all(docs.join("box/nest")).unwrap();
+    put(&docs.join("box/nest/.cpfs-root"), "someone else");
+    let modify = Perms {
+        modify: true,
+        attach: false,
+    };
+    let root_remote = t.root.remote().unwrap();
+    let share = root_remote.share(&docs, "Docs", modify).unwrap();
+    let seen = stamp_of(&mut t, share, "", "box").await;
+    let root_device = t.root_id.public().device_id();
+    let phone = t.phone.remote().unwrap();
+    let op = phone
+        .ask(
+            root_device,
+            share,
+            OpKind::Rename {
+                path: "box".into(),
+                expect: seen,
+                to_dir: String::new(),
+                to_name: "moved".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        until_finished(&mut t, op).await,
+        OpState::Refused("fs.nested_root".into())
+    );
+    assert!(docs.join("box/nest").exists());
+    // A folder holding the agent's state is never changed from elsewhere (F2).
+    let home = t.base.path().join("root");
+    assert_eq!(
+        root_remote.share(&home, "Home", modify),
+        Err("share.holds_state")
+    );
+    let home_id = root_remote.share(&home, "Home", Perms::default()).unwrap();
+    assert_eq!(
+        root_remote.update_share(home_id, None, Some(modify)),
+        Err("share.holds_state")
+    );
+    // Nothing that cannot be sealed is queued (F6).
+    assert_eq!(
+        phone.ask(
+            root_device,
+            share,
+            OpKind::List {
+                dir: "a".repeat(40_000)
+            }
+        ),
+        Err("path.path_too_long")
+    );
+    // One device's downloads wait in a short queue; beyond it they are refused, the rest
+    // all come (F1).
+    for n in 0..9 {
+        put(&docs.join(format!("f{n}.txt")), &format!("file {n}"));
+    }
+    let ops: Vec<OpId> = (0..9)
+        .map(|n| {
+            phone
+                .ask(
+                    root_device,
+                    share,
+                    OpKind::Download {
+                        path: format!("f{n}.txt"),
+                        expect: None,
+                    },
+                )
+                .unwrap()
+        })
+        .collect();
+    let mut states = Vec::new();
+    for op in &ops {
+        states.push(until_finished(&mut t, *op).await);
+    }
+    let busy = states
+        .iter()
+        .filter(|s| **s == OpState::Refused("op.busy".into()))
+        .count();
+    let ready = states
+        .iter()
+        .filter(|s| matches!(s, OpState::Ready { .. }))
+        .count();
+    assert_eq!((busy, ready), (1, 8), "{states:?}");
+}

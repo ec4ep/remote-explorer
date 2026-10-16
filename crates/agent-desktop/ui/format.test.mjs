@@ -15,6 +15,7 @@ import {
   deviceLine,
   formatSize,
   formatTime,
+  itemMessage,
   joinLocal,
   kindLabel,
   listingLine,
@@ -158,4 +159,11 @@ test("the log says when, who, what and how it ended", () => {
     auditLine({ at_ms, from: "abcd1234", op: "delete", share: "Docs", path: "", to: null, outcome: "op.share_root" }),
     /\(thư mục gốc\) · Không đổi tên hay xóa chính thư mục chia sẻ từ xa\.$/,
   );
+});
+
+test("sync folder codes read as sentences, the rest as share messages", () => {
+  assert.match(itemMessage("item.overlaps_sync_root"), /thư mục đồng bộ khác/);
+  assert.match(itemMessage("share.not_found"), /Không tìm thấy/);
+  assert.equal(itemMessage("x.y"), "Lỗi: x.y");
+  assert.equal(opLabel("attach"), "Gắn thư mục đồng bộ");
 });

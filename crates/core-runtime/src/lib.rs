@@ -23,8 +23,8 @@ mod xfer;
 
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub use agent::{
-    Agent, AgentStatus, DEVICE_KEY, MemberView, UI_TOKEN, init_root, load_or_create_identity,
-    load_or_create_ui_token, public_hex,
+    Agent, AgentStatus, DEVICE_KEY, ItemStatus, MemberView, UI_TOKEN, init_root,
+    load_or_create_identity, load_or_create_ui_token, public_hex,
 };
 pub use bootstrap::{
     HEAD_EVERY, fetch_fleet_key, fetch_item_key, follow_heads, follow_trust, publish_fleet_key,

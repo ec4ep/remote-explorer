@@ -2,10 +2,11 @@
 //! Bodies decode to exactly what was encoded, and anything else is refused before it costs
 //! memory: truncated, trailing, unknown version or tag, bad flags, counts above their limits.
 use cpfs_browse::{
-    BlobRef, BrowseError, Entry, EntryKind, Listed, MAX_ENTRIES, MAX_LISTING_BYTES, MAX_NAME,
-    MAX_SHARES, OpId, OpKind, OpResult, Outcome, Perms, RemoteOp, Seen, Share, ShareInfo, Stamp,
-    Summary, decode_op, decode_result, decode_seen, decode_shares, decode_summary, encode_op,
-    encode_result, encode_seen, encode_shares, encode_summary, fit_listing,
+    BlobRef, BrowseError, Entry, EntryKind, ItemInfo, Listed, MAX_ENTRIES, MAX_ITEMS,
+    MAX_LISTING_BYTES, MAX_NAME, MAX_SHARES, OpId, OpKind, OpResult, Outcome, Perms, RemoteOp,
+    Seen, Share, ShareInfo, Stamp, Summary, decode_op, decode_result, decode_seen, decode_shares,
+    decode_summary, encode_op, encode_result, encode_seen, encode_shares, encode_summary,
+    fit_listing,
 };
 use cpfs_core_types::{DeviceId, SyncItemId};
 use proptest::prelude::*;
@@ -63,6 +64,11 @@ fn kind() -> impl Strategy<Value = OpKind> {
             }
         }),
         (".{0,80}", stamp()).prop_map(|(path, expect)| OpKind::Delete { path, expect }),
+        ".{0,40}".prop_map(|label| OpKind::CreateItem { label }),
+        (any::<[u8; 16]>(), ".{0,80}").prop_map(|(item, path)| OpKind::Attach {
+            item: SyncItemId::from_bytes(item),
+            path
+        }),
     ]
 }
 
@@ -112,6 +118,8 @@ proptest! {
     fn summaries_round_trip(
         at_ms in any::<i64>(),
         shares in proptest::collection::vec((any::<[u8; 16]>(), ".{0,40}", perms()), 0..10),
+        items in proptest::collection::vec((any::<[u8; 16]>(), ".{0,40}"), 0..5),
+        attached in proptest::collection::vec(any::<[u8; 16]>(), 0..5),
     ) {
         let summary = Summary {
             at_ms,
@@ -119,6 +127,11 @@ proptest! {
                 .into_iter()
                 .map(|(id, label, perms)| ShareInfo { id: SyncItemId::from_bytes(id), label, perms })
                 .collect(),
+            items: items
+                .into_iter()
+                .map(|(id, label)| ItemInfo { id: SyncItemId::from_bytes(id), label })
+                .collect(),
+            attached: attached.into_iter().map(SyncItemId::from_bytes).collect(),
         };
         let bytes = encode_summary(&summary).unwrap();
         prop_assert_eq!(decode_summary(&bytes).unwrap(), summary);
@@ -282,10 +295,14 @@ fn version_tags_and_flags_have_one_meaning() {
                 attach: false,
             },
         }],
+        ..Summary::default()
     };
     let bytes = encode_summary(&summary).unwrap();
+    // The permission flags come right before the two counts of items.
     let mut flags = bytes.clone();
-    *flags.last_mut().unwrap() = 4;
+    let at = flags.len() - 9;
+    assert_eq!(flags[at], 1);
+    flags[at] = 4;
     assert_eq!(decode_summary(&flags), Err(BrowseError::Malformed));
 
     let shares = vec![Share {
@@ -310,8 +327,19 @@ fn limits_hold_on_both_sides() {
     let too_many = Summary {
         at_ms: 0,
         shares: (0..=MAX_SHARES).map(|n| share(n as u8)).collect(),
+        ..Summary::default()
     };
     assert_eq!(encode_summary(&too_many), Err(BrowseError::Limit));
+    let too_many_items = Summary {
+        items: (0..=MAX_ITEMS)
+            .map(|n| ItemInfo {
+                id: SyncItemId::from_bytes([n as u8; 16]),
+                label: String::new(),
+            })
+            .collect(),
+        ..Summary::default()
+    };
+    assert_eq!(encode_summary(&too_many_items), Err(BrowseError::Limit));
     // A count above the limit is refused before any entry is read.
     let mut claimed = vec![1];
     claimed.extend(0i64.to_be_bytes());
@@ -324,6 +352,7 @@ fn limits_hold_on_both_sides() {
             label: "a".repeat(257),
             ..share(1)
         }],
+        ..Summary::default()
     };
     assert_eq!(encode_summary(&long_label), Err(BrowseError::Limit));
 

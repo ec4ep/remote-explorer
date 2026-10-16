@@ -39,7 +39,7 @@ Mọi phản hồi là JSON. Lỗi trả `{"error": "<mã>"}`, mã theo các b�
 | S3 | `POST /api/v1/remote/{device}/{share}/upload` `{dir, name, size}`, rồi `PUT /api/v1/ops/{id}/part?offset=` | Tải lên: nội dung đi từng phần tối đa 4 MiB, đúng thứ tự |
 | S3 | `GET /api/v1/ops/{id}/file?part=`, `DELETE /api/v1/ops/{id}/file` | File đã tải về: đọc từng phần 4 MiB (header `x-cpfs-size`), rồi bỏ bản tạm |
 | S3 | `GET /api/v1/audit` | Nhật ký những gì máy khác đã làm trên máy này (có tên, chỉ hiện trên chính máy này) |
-| S4 | `GET/POST /api/v1/items` | Thư mục đồng bộ: liệt kê, tạo từ cây (ADR-010 §6) |
+| S4 | `GET /api/v1/items`, `POST /api/v1/items {label}`, `POST/DELETE /api/v1/items/{id}/attach {path}` | Thư mục đồng bộ của nhóm (ADR-010 §6): liệt kê (ai đồng bộ, thư mục trên máy này), tạo (máy khác: gửi lệnh tới máy gốc), gắn hay bỏ gắn thư mục trên máy này; gắn trên máy khác là lệnh `attach` qua `…/ops` |
 
 - **Thứ tự kiểm:** host, origin (với request ghi) và mã truy cập được kiểm trước khi đọc body. Body tối đa 64 KiB, riêng `PUT …/part` tối đa 4 MiB + 1 KiB.
 - **Không chặn vòng chạy:** mỗi câu trả lời được làm trong `spawn_blocking`, vì có thể chạm đĩa (liệt kê thư mục để chọn, ghi marker của share, đọc file đã tải về).

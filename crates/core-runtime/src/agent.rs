@@ -35,6 +35,9 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
 };
 
+mod items;
+pub use items::ItemStatus;
+
 /// The path profile of this platform's disks.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) type Here = cpfs_path_model::Linux;
@@ -212,6 +215,8 @@ pub struct AgentStatus {
     pub item_root: std::path::PathBuf,
     pub pending: usize,
     pub findings: Vec<String>,
+    /// The sync items besides the configured one (ADR-010 §6).
+    pub extras: Vec<ItemStatus>,
 }
 
 /// This device's public identity as 128 hex digits: what the owner gives the root to admit it.
@@ -435,6 +440,8 @@ pub struct Agent {
     remote_error: Option<String>,
     /// Why the last attempt to take the newest fleet key failed, if it did.
     fleet_error: Option<&'static str>,
+    /// The sync items besides the configured one (ADR-010 §6).
+    extras: Vec<items::Extra>,
 }
 
 impl Agent {
@@ -672,7 +679,8 @@ impl Agent {
         let remote = Remote::open(RemoteSetup {
             state_dir: &config.state_dir,
             me: identity.public().device_id(),
-            roots: &[(config.item_root.clone(), config.item)],
+            root: config.root.device_id(),
+            primary: (&config.item_root, config.item),
             trash: &config.home_trash,
             clock: clock.clone(),
         });
@@ -696,6 +704,7 @@ impl Agent {
             remote_error: remote.as_ref().err().cloned(),
             remote: remote.ok().map(Arc::new),
             fleet_error: None,
+            extras: Vec::new(),
         };
         agent.note_clock().map_err(|e| failed("clock", e))?;
         if agent.is_root() {
@@ -826,6 +835,7 @@ impl Agent {
             item_root: self.config.item_root.clone(),
             pending: self.member.pending(),
             findings: self.member.findings.iter().cloned().collect(),
+            extras: self.extra_status(),
         }
     }
 
@@ -966,14 +976,14 @@ impl Agent {
 
     /// At a revocation the fleet key rotates too, in the same order as the item key (ADR-010 §4):
     /// the revoked device keeps only what was sealed before. It goes on from the newest epoch
-    /// this device ever held, and only while it holds that key: a wrap the depot hides must
-    /// never lead to a second key for an epoch, which would split the fleet. Then the remote
-    /// features wait for the owner, and the revocation itself goes on.
+    /// this device ever held. It fails closed (security review of S3, F4): a wrap of the next
+    /// epoch already there is taken over when it opens, and otherwise the revocation stops
+    /// before the trust list, rather than leave the fleet on a key the revoked device holds or
+    /// make a second key for an epoch.
     async fn rotate_fleet_key(&mut self, keep: &[PublicIdentity]) -> Result<(), RuntimeError> {
         let floor = self.fleet_floor;
         if floor > 0 && self.fleet.key(Scope::Fleet, floor).is_none() {
-            self.fleet_epoch = 0;
-            return Ok(());
+            return Err(RuntimeError::MissingKey);
         }
         let current =
             newest_fleet_epoch(&self.control, &self.identity, &mut self.fleet, floor).await?;
@@ -982,10 +992,12 @@ impl Agent {
         self.fleet.add_key(Scope::Fleet, next, key);
         let me = self.identity.public();
         if !publish_fleet_key(&self.control, &self.identity, &self.fleet, next, &me).await? {
-            // Another key of this epoch is there already, unreadable to this device.
+            // Another key of this epoch is there already: an earlier attempt's, taken over when
+            // it opens for this device; one that does not open stops the revocation.
             self.fleet.remove_key(Scope::Fleet, next);
-            self.fleet_epoch = 0;
-            return Ok(());
+            if !fetch_fleet_key(&self.control, &self.identity, &mut self.fleet, next).await? {
+                return Err(RuntimeError::MissingKey);
+            }
         }
         self.fleet_epoch = next;
         self.fleet_floor = next;
@@ -1012,6 +1024,11 @@ impl Agent {
             return Err(RuntimeError::NotRoot);
         }
         follow_trust(&self.control, &mut self.fleet).await?;
+        // Nothing changes when the fleet key could not move on with the rest (see
+        // `rotate_fleet_key`).
+        if self.fleet_floor > 0 && self.fleet.key(Scope::Fleet, self.fleet_floor).is_none() {
+            return Err(RuntimeError::MissingKey);
+        }
         // The new key first, in an order a crash cannot split (review of R7a, MEDIUM-3): a
         // rotation an earlier attempt already published is taken over, never made twice; the
         // root's own wrap and the epoch mark come before any other wrap, the list and the head.
@@ -1062,6 +1079,7 @@ impl Agent {
             )
             .await?;
         }
+        self.rotate_extra_keys(&keep).await?;
         self.rotate_fleet_key(&keep).await?;
         let members: Vec<TrustMember> = self
             .fleet
@@ -1161,6 +1179,7 @@ impl Agent {
         if let Some((hub, store)) = &mut self.hub {
             busy |= hub.round(store, &self.fleet, &*clock).await?.events > 0;
         }
+        busy |= self.round_extras().await?;
         Ok(busy)
     }
 }

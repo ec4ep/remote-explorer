@@ -36,7 +36,9 @@ fn op() -> RemoteOp {
 #[test]
 fn a_fresh_operation_on_a_shared_folder_is_admitted() {
     let shares = shares();
-    let share = admit(&op(), ME, NOW, &Seen::default(), &shares).unwrap();
+    let share = admit(&op(), ME, NOW, &Seen::default(), &shares)
+        .unwrap()
+        .unwrap();
     assert_eq!(share.id, SyncItemId::from_bytes([1; 16]));
     // A sender's clock a little ahead is fine.
     let mut ahead = op();
@@ -195,6 +197,15 @@ fn paths_follow_this_devices_name_rules() {
         local_path::<Windows>("CON").unwrap_err(),
         "path.windows_device"
     );
+    // A short-name alias could open the marker or the app trash on Windows.
+    for alias in ["CPFS-R~1", "a/CPFS-T~1", "PROGRA~1/x"] {
+        assert_eq!(
+            local_path::<Windows>(alias).unwrap_err(),
+            "path.short_name",
+            "{alias}"
+        );
+    }
+    assert!(local_path::<Windows>("Ảnh ~ cũ").is_ok());
 }
 
 #[test]
@@ -318,4 +329,45 @@ fn a_new_entry_is_one_name_in_a_valid_folder() {
         local_child::<Windows>("", "a?").unwrap_err(),
         "path.forbidden_character"
     );
+}
+
+#[test]
+fn a_new_item_needs_no_share_and_attaching_needs_its_permission() {
+    let mut shares = shares();
+    let seen = Seen::default();
+    let with = |kind: OpKind| RemoteOp { kind, ..op() };
+    let create = with(OpKind::CreateItem {
+        label: "Ảnh".into(),
+    });
+    assert_eq!(admit(&create, ME, NOW, &seen, &[]), Ok(None));
+    let attach = with(OpKind::Attach {
+        item: SyncItemId::from_bytes([8; 16]),
+        path: "a".into(),
+    });
+    assert_eq!(
+        admit(&attach, ME, NOW, &seen, &shares).unwrap_err(),
+        "op.not_permitted"
+    );
+    // Modify does not give attach, attach does not give modify.
+    shares[0].perms.modify = true;
+    assert_eq!(
+        admit(&attach, ME, NOW, &seen, &shares).unwrap_err(),
+        "op.not_permitted"
+    );
+    shares[0].perms = Perms {
+        modify: false,
+        attach: true,
+    };
+    assert!(admit(&attach, ME, NOW, &seen, &shares).unwrap().is_some());
+    let mkdir = with(OpKind::Mkdir {
+        dir: String::new(),
+        name: "x".into(),
+    });
+    assert_eq!(
+        admit(&mkdir, ME, NOW, &seen, &shares).unwrap_err(),
+        "op.not_permitted"
+    );
+    assert_eq!(create.kind.code(), "create_item");
+    assert_eq!(attach.kind.code(), "attach");
+    assert!(!create.kind.modifies() && !attach.kind.modifies());
 }

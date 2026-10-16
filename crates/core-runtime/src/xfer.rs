@@ -167,6 +167,11 @@ impl Outgoing {
         &self.name
     }
 
+    /// The ciphertext it holds in the working area.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.size
+    }
+
     pub(crate) fn digest(&self) -> Digest {
         self.digest
     }

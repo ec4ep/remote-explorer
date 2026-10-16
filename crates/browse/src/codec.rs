@@ -3,8 +3,8 @@
 //! against its limit before anything is allocated; trailing bytes, unknown tags and booleans
 //! other than 0 and 1 are refused, so each value has exactly one encoding.
 use crate::{
-    BlobRef, BrowseError, Entry, EntryKind, Listed, OpId, OpKind, OpResult, Outcome, Perms,
-    RemoteOp, Seen, Share, ShareInfo, Stamp, Summary,
+    BlobRef, BrowseError, Entry, EntryKind, ItemInfo, Listed, OpId, OpKind, OpResult, Outcome,
+    Perms, RemoteOp, Seen, Share, ShareInfo, Stamp, Summary,
 };
 use cpfs_core_types::{DeviceId, SyncItemId};
 
@@ -37,6 +37,10 @@ const OP_UPLOAD: u8 = 3;
 const OP_MKDIR: u8 = 4;
 const OP_RENAME: u8 = 5;
 const OP_DELETE: u8 = 6;
+const OP_CREATE_ITEM: u8 = 7;
+const OP_ATTACH: u8 = 8;
+/// Sync items in the fleet's list, and items one device syncs.
+pub const MAX_ITEMS: usize = 64;
 const OUTCOME_LISTED: u8 = 1;
 const OUTCOME_ERROR: u8 = 2;
 const OUTCOME_DONE: u8 = 3;
@@ -223,6 +227,15 @@ pub fn encode_summary(summary: &Summary) -> Result<Vec<u8>, BrowseError> {
         w.text(&share.label, MAX_LABEL)?;
         put_perms(&mut w, share.perms);
     }
+    w.count(summary.items.len(), MAX_ITEMS)?;
+    for item in &summary.items {
+        w.raw(item.id.as_bytes());
+        w.text(&item.label, MAX_LABEL)?;
+    }
+    w.count(summary.attached.len(), MAX_ITEMS)?;
+    for item in &summary.attached {
+        w.raw(item.as_bytes());
+    }
     Ok(w.0)
 }
 
@@ -238,8 +251,26 @@ pub fn decode_summary(bytes: &[u8]) -> Result<Summary, BrowseError> {
             perms: get_perms(&mut r)?,
         });
     }
+    let n = r.count(MAX_ITEMS)?;
+    let mut items = Vec::with_capacity(n);
+    for _ in 0..n {
+        items.push(ItemInfo {
+            id: SyncItemId::from_bytes(r.array()?),
+            label: r.text(MAX_LABEL)?,
+        });
+    }
+    let n = r.count(MAX_ITEMS)?;
+    let mut attached = Vec::with_capacity(n);
+    for _ in 0..n {
+        attached.push(SyncItemId::from_bytes(r.array()?));
+    }
     r.end()?;
-    Ok(Summary { at_ms, shares })
+    Ok(Summary {
+        at_ms,
+        shares,
+        items,
+        attached,
+    })
 }
 
 /// The shares this device keeps (its private state, never published).
@@ -322,6 +353,15 @@ pub fn encode_op(op: &RemoteOp) -> Result<Vec<u8>, BrowseError> {
             w.text(path, MAX_PATH)?;
             put_stamp(&mut w, expect);
         }
+        OpKind::CreateItem { label } => {
+            w.u8(OP_CREATE_ITEM);
+            w.text(label, MAX_LABEL)?;
+        }
+        OpKind::Attach { item, path } => {
+            w.u8(OP_ATTACH);
+            w.raw(item.as_bytes());
+            w.text(path, MAX_PATH)?;
+        }
     }
     Ok(w.0)
 }
@@ -364,6 +404,13 @@ pub fn decode_op(bytes: &[u8]) -> Result<RemoteOp, BrowseError> {
         OP_DELETE => OpKind::Delete {
             path: r.text(MAX_PATH)?,
             expect: get_stamp(&mut r)?,
+        },
+        OP_CREATE_ITEM => OpKind::CreateItem {
+            label: r.text(MAX_LABEL)?,
+        },
+        OP_ATTACH => OpKind::Attach {
+            item: SyncItemId::from_bytes(r.array()?),
+            path: r.text(MAX_PATH)?,
         },
         _ => return Err(BrowseError::Malformed),
     };

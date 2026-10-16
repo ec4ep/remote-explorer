@@ -13,6 +13,7 @@
     <p id="state">Đang kết nối với agent…</p>
     <nav>
       <button type="button" data-tab="overview" class="tab active">Tổng quan</button>
+      <button type="button" data-tab="items" class="tab">Thư mục đồng bộ</button>
       <button type="button" data-tab="shares" class="tab">Thư mục chia sẻ</button>
       <button type="button" data-tab="browse" class="tab">Duyệt máy khác</button>
       <button type="button" data-tab="audit" class="tab">Nhật ký</button>
@@ -31,6 +32,34 @@
     <section>
       <h2>Thiết bị</h2>
       <ul id="devices"></ul>
+    </section>
+  </main>
+
+  <main id="tab-items" class="grid" hidden>
+    <section>
+      <h2>Thư mục đồng bộ của nhóm</h2>
+      <p class="muted">Máy gốc giữ danh sách. Mỗi máy tự chọn thư mục của mình cho từng mục; nội dung giữa các máy được giữ giống nhau.</p>
+      <div id="item-list"></div>
+    </section>
+    <section>
+      <h2>Tạo thư mục đồng bộ mới</h2>
+      <div class="row">
+        <input id="item-label" type="text" maxlength="200" placeholder="Tên, ví dụ: Ảnh gia đình">
+        <button type="button" id="item-create">Tạo</button>
+      </div>
+      <p id="item-create-message" class="muted"></p>
+      <div id="item-attach-box" hidden>
+        <h2 id="item-attach-title"></h2>
+        <div class="row">
+          <button type="button" id="ipick-up">Lên một cấp</button>
+          <span id="ipick-path" class="path"></span>
+        </div>
+        <ul id="ipick-dirs" class="dirs"></ul>
+        <div class="row">
+          <button type="button" id="ipick-choose">Đồng bộ thư mục này</button>
+        </div>
+        <p id="ipick-message" class="warn"></p>
+      </div>
     </section>
   </main>
 
@@ -54,6 +83,9 @@
         <label><input id="pick-modify" type="checkbox"> Cho phép máy khác tạo, đổi tên, xóa vào thùng rác</label>
       </div>
       <div class="row">
+        <label><input id="pick-attach" type="checkbox"> Cho phép máy khác chọn thư mục ở đây để đồng bộ</label>
+      </div>
+      <div class="row">
         <button type="button" id="pick-share">Chia sẻ thư mục này</button>
       </div>
       <p id="pick-message" class="warn"></p>
@@ -70,6 +102,11 @@
           <button type="button" id="upload">Tải lên…</button>
           <input id="upload-files" type="file" multiple hidden>
           <button type="button" id="refresh">Tải lại</button>
+        </div>
+        <div id="attach-box" class="row" hidden>
+          <span class="muted">Đồng bộ thư mục này với</span>
+          <select id="attach-item"></select>
+          <button type="button" id="attach-here">Gắn</button>
         </div>
         <p id="browse-state" class="muted">Chọn một thư mục chia sẻ của máy khác ở bên trái.</p>
         <table id="entries" hidden>

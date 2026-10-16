@@ -24,12 +24,24 @@ pub struct ShareInfo {
     pub perms: Perms,
 }
 
-/// A device's shares, published on the depot under the fleet key (ADR-010 §2).
+/// A sync item of the fleet, as the trust root lists it (ADR-010 §6).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ItemInfo {
+    pub id: SyncItemId,
+    pub label: String,
+}
+
+/// A device's shares, published on the depot under the fleet key (ADR-010 §2). The trust
+/// root's summary also lists the fleet's sync items; every device says which it syncs.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Summary {
     /// When it was published, Unix ms on the publishing device's clock.
     pub at_ms: i64,
     pub shares: Vec<ShareInfo>,
+    /// The sync items of the fleet (only the trust root's summary is believed for these).
+    pub items: Vec<ItemInfo>,
+    /// The sync items this device has a folder for.
+    pub attached: Vec<SyncItemId>,
 }
 
 /// A share as this device keeps it, never published as such.
@@ -146,6 +158,11 @@ pub enum OpKind {
     /// Moves an entry to the target's trash, only while it is still `expect`; nothing is ever
     /// deleted for good from another device.
     Delete { path: String, expect: Stamp },
+    /// To the trust root: a new sync item, with the operation's `share` as its ID (ADR-010 §6).
+    CreateItem { label: String },
+    /// A folder of the share (an empty one, or one to merge) becomes the target's folder of a
+    /// sync item; needs the share's `attach` permission.
+    Attach { item: SyncItemId, path: String },
 }
 
 impl OpKind {
@@ -158,6 +175,8 @@ impl OpKind {
             Self::Mkdir { .. } => "mkdir",
             Self::Rename { .. } => "rename",
             Self::Delete { .. } => "delete",
+            Self::CreateItem { .. } => "create_item",
+            Self::Attach { .. } => "attach",
         }
     }
 

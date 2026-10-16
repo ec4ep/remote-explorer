@@ -294,7 +294,7 @@ impl Ui {
                 Ok(value) => json_reply(StatusCode::OK, &value),
                 Err(code) => error(StatusCode::BAD_REQUEST, code),
             },
-            (_, ["shares", ..] | ["remote", ..] | ["ops", ..] | ["audit"]) => {
+            (_, ["shares", ..] | ["remote", ..] | ["ops", ..] | ["audit"] | ["items", ..]) => {
                 match shared.remote() {
                     Some(remote) => remote_api(method, &route, query, body, &remote, shared),
                     None => error(StatusCode::SERVICE_UNAVAILABLE, "ui.not_ready"),
@@ -359,6 +359,10 @@ fn op_kind(request: &serde_json::Map<String, Value>) -> Result<OpKind, &'static 
             path: needed("path")?,
             expect: text("stamp").as_deref().map(parse_stamp).transpose()?,
         },
+        Some("attach") => OpKind::Attach {
+            item: SyncItemId::parse(&needed("item")?).map_err(|_| "ui.body")?,
+            path: needed("path")?,
+        },
         _ => return Err("ui.body"),
     })
 }
@@ -394,6 +398,7 @@ fn remote_api(
                         "label": s.label,
                         "path": s.path,
                         "modify": s.perms.modify,
+                        "attach": s.perms.attach,
                         "shared": s.shared,
                     })
                 })
@@ -418,7 +423,7 @@ fn remote_api(
             };
             let perms = Perms {
                 modify: request.get("modify").and_then(Value::as_bool) == Some(true),
-                attach: false,
+                attach: request.get("attach").and_then(Value::as_bool) == Some(true),
             };
             match remote.share(folder, &label, perms) {
                 Ok(id) => {
@@ -433,13 +438,18 @@ fn remote_api(
                 return refused("ui.body");
             };
             let label = request.get("label").and_then(Value::as_str);
-            let perms = request
-                .get("modify")
-                .and_then(Value::as_bool)
-                .map(|modify| Perms {
-                    modify,
-                    attach: false,
-                });
+            // Only what the page sends changes; the other permission stays as it is.
+            let flag = |key: &str| request.get(key).and_then(Value::as_bool);
+            let current = remote
+                .shares()
+                .into_iter()
+                .find(|s| s.id == id)
+                .map(|s| s.perms)
+                .unwrap_or_default();
+            let perms = (flag("modify").is_some() || flag("attach").is_some()).then(|| Perms {
+                modify: flag("modify").unwrap_or(current.modify),
+                attach: flag("attach").unwrap_or(current.attach),
+            });
             done(remote.update_share(id, label, perms), shared)
         }
         (&Method::DELETE, ["shares", id]) => match share(id) {
@@ -544,8 +554,74 @@ fn remote_api(
             None => error(StatusCode::NOT_FOUND, "op.unknown"),
         },
         (&Method::GET, ["audit"]) => ok(&audit_json(&remote.audit(), &remote.shares())),
+        (&Method::GET, ["items"]) => ok(&items_json(remote, shared)),
+        (&Method::POST, ["items"]) => {
+            let label = object(body)
+                .and_then(|r| r.get("label").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_default();
+            match remote.create_item(&label) {
+                Ok((id, op)) => {
+                    shared.wake();
+                    ok(&json!({ "id": id.to_string(), "op": op.map(|o| o.hex()) }))
+                }
+                Err(code) => refused(code),
+            }
+        }
+        (&Method::POST, ["items", id, "attach"]) => {
+            let (Some(id), Some(request)) = (share(id), object(body)) else {
+                return refused("ui.body");
+            };
+            let Some(path) = request.get("path").and_then(Value::as_str) else {
+                return refused("ui.body");
+            };
+            done(remote.attach(id, Path::new(path)), shared)
+        }
+        (&Method::DELETE, ["items", id, "attach"]) => match share(id) {
+            Some(id) => done(remote.detach(id), shared),
+            None => refused("ui.body"),
+        },
         _ => error(StatusCode::NOT_FOUND, "ui.not_found"),
     }
+}
+
+/// The fleet's sync items: which this device syncs and where, and which devices sync each.
+fn items_json(remote: &Remote, shared: &Shared) -> Value {
+    let status = shared.status();
+    let kind_of = |device: DeviceId| {
+        status
+            .as_ref()
+            .and_then(|st| st.members.iter().find(|m| m.device == device))
+            .map(|m| kind_name(m.kind))
+    };
+    let attached = remote.attached();
+    let items: Vec<Value> = remote
+        .items()
+        .iter()
+        .map(|item| {
+            let primary = item.id == remote.primary();
+            let here = if primary {
+                status.as_ref().map(|st| st.item_root.display().to_string())
+            } else {
+                attached
+                    .iter()
+                    .find(|(id, _)| *id == item.id)
+                    .map(|(_, p)| p.display().to_string())
+            };
+            let holders: Vec<Value> = remote
+                .holders(item.id)
+                .into_iter()
+                .map(|d| json!({ "device": d.short(), "kind": kind_of(d) }))
+                .collect();
+            json!({
+                "id": item.id.to_string(),
+                "label": item.label,
+                "primary": primary,
+                "path": here,
+                "holders": holders,
+            })
+        })
+        .collect();
+    json!({ "items": items })
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -575,6 +651,8 @@ fn audit_json(audit: &[Audit], shares: &[Share]) -> Value {
                     to_name,
                     ..
                 } => (path.clone(), Some(join(to_dir, to_name))),
+                OpKind::CreateItem { label } => (label.clone(), None),
+                OpKind::Attach { path, .. } => (path.clone(), None),
             };
             let share = shares
                 .iter()
@@ -609,7 +687,12 @@ fn summary_json(summary: &Summary) -> Value {
         .shares
         .iter()
         .map(|s: &ShareInfo| {
-            json!({ "id": s.id.to_string(), "label": s.label, "modify": s.perms.modify })
+            json!({
+                "id": s.id.to_string(),
+                "label": s.label,
+                "modify": s.perms.modify,
+                "attach": s.perms.attach,
+            })
         })
         .collect();
     json!({ "at_ms": summary.at_ms, "shares": shares })
@@ -766,12 +849,19 @@ fn status_json(shared: &Shared) -> Value {
             "root": st.root,
             "trust_version": st.trust_version,
             "depot": st.depot_host,
-            "items": [{
+            "items": std::iter::once(json!({
                 "id": st.item.to_string(),
                 "path": st.item_root.display().to_string(),
                 "pending": st.pending,
                 "findings": st.findings,
-            }],
+            }))
+            .chain(st.extras.iter().map(|e| json!({
+                "id": e.item.to_string(),
+                "path": e.path.as_ref().map(|p| p.display().to_string()),
+                "pending": e.pending,
+                "findings": e.findings,
+            })))
+            .collect::<Vec<_>>(),
         })
     });
     let remote = s.remote.as_ref().map(|r| {
@@ -1069,7 +1159,8 @@ mod tests {
         Remote::open(cpfs_core_runtime::RemoteSetup {
             state_dir: state,
             me,
-            roots: &[],
+            root: me,
+            primary: (state, SyncItemId::from_bytes([9; 16])),
             trash: &state.join("trash"),
             clock: std::sync::Arc::new(cpfs_core_types::SystemClock::new(|_| Ok(0))),
         })
@@ -1456,6 +1547,73 @@ mod tests {
     }
 
     #[test]
+    fn sync_items_are_listed_made_and_attached_from_the_page() {
+        let (ui, shared) = (ui(), Shared::default());
+        let base = tempfile::tempdir().unwrap();
+        let state = base.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let me = DeviceId::from_bytes([1; 32]);
+        shared.attach(Arc::new(remote_at(&state, me)));
+        // This device is the root here: its configured item is listed first.
+        let (_, value) = send(&ui, Method::GET, "/api/v1/items", "", &shared);
+        assert_eq!(value["items"][0]["primary"], true);
+        let (status, value) = send(
+            &ui,
+            Method::POST,
+            "/api/v1/items",
+            r#"{"label": "Ảnh"}"#,
+            &shared,
+        );
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["op"], Value::Null);
+        let id = value["id"].as_str().unwrap().to_owned();
+        let folder = base.path().join("Anh");
+        std::fs::create_dir_all(&folder).unwrap();
+        let attach = format!("/api/v1/items/{id}/attach");
+        let body = json!({ "path": folder.to_str().unwrap() }).to_string();
+        let (status, _) = send(&ui, Method::POST, &attach, &body, &shared);
+        assert_eq!(status, StatusCode::OK);
+        let (_, value) = send(&ui, Method::GET, "/api/v1/items", "", &shared);
+        let item = &value["items"][1];
+        assert_eq!(
+            (&item["label"], &item["primary"]),
+            (&json!("Ảnh"), &json!(false))
+        );
+        assert_eq!(
+            item["path"],
+            folder.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert_eq!(item["holders"][0]["device"], me.short());
+        let (_, value) = send(&ui, Method::POST, &attach, &body, &shared);
+        assert_eq!(value["error"], "item.attached");
+        let (status, _) = send(&ui, Method::DELETE, &attach, "", &shared);
+        assert_eq!(status, StatusCode::OK);
+        let (_, value) = send(&ui, Method::DELETE, &attach, "", &shared);
+        assert_eq!(value["error"], "item.not_attached");
+        let (_, value) = send(
+            &ui,
+            Method::POST,
+            "/api/v1/items",
+            r#"{"label": " "}"#,
+            &shared,
+        );
+        assert_eq!(value["error"], "share.label");
+        let (_, value) = send(&ui, Method::POST, "/api/v1/items/zz/attach", "{}", &shared);
+        assert_eq!(value["error"], "ui.body");
+        // Attaching a folder of another device's share goes as an operation.
+        let other = DeviceId::from_bytes([2; 32]);
+        let share = SyncItemId::from_bytes([4; 16]);
+        let (status, value) = send(
+            &ui,
+            Method::POST,
+            &format!("/api/v1/remote/{other}/{share}/ops"),
+            &json!({ "op": "attach", "item": id, "path": "x" }).to_string(),
+            &shared,
+        );
+        assert_eq!(status, StatusCode::OK, "{value}");
+    }
+
+    #[test]
     fn query_values_are_percent_decoded_as_utf8() {
         assert_eq!(
             param("path=%2Ftmp%2Fa+b&x=1", "path").as_deref(),
@@ -1502,6 +1660,7 @@ mod tests {
                 item_root: "/home/me/Sync".into(),
                 pending: 2,
                 findings: vec!["1 version(s) left under a temp name".into()],
+                extras: Vec::new(),
             },
             Some("channel.network".into()),
         );

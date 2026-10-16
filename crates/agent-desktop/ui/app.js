@@ -9,6 +9,7 @@ import {
   deviceLine,
   formatSize,
   formatTime,
+  itemMessage,
   joinLocal,
   kindLabel,
   listingLine,
@@ -89,13 +90,17 @@ let tab = "overview";
 function show(name) {
   tab = name;
   for (const b of document.querySelectorAll(".tab")) b.classList.toggle("active", b.dataset.tab === name);
-  for (const id of ["overview", "shares", "browse", "audit"]) byId(`tab-${id}`).hidden = id !== name;
+  for (const id of ["overview", "items", "shares", "browse", "audit"]) byId(`tab-${id}`).hidden = id !== name;
   if (name === "shares") {
     loadShares();
     pick(picker.path);
   }
   if (name === "browse") loadTree();
   if (name === "audit") loadAudit();
+  if (name === "items") {
+    loadItems();
+    itemPicker.go(itemPicker.state.path);
+  }
 }
 
 for (const b of document.querySelectorAll(".tab")) b.addEventListener("click", () => show(b.dataset.tab));
@@ -190,48 +195,66 @@ function shareCard(share) {
   );
   const allow = el("label");
   allow.append(modify, " Cho phép sửa");
+  const attach = el("input");
+  attach.type = "checkbox";
+  attach.checked = share.attach;
+  attach.addEventListener("change", () =>
+    change(() => api(`shares/${share.id}`, "PATCH", { attach: attach.checked }), card),
+  );
+  const allowAttach = el("label");
+  allowAttach.append(attach, " Cho phép gắn thư mục đồng bộ");
   const toggle = share.shared
     ? button("Bỏ chia sẻ", () => change(() => api(`shares/${share.id}`, "DELETE"), card))
     : button("Chia sẻ lại", () =>
-        change(() => api("shares", "POST", { path: share.path, label: share.label, modify: share.modify }), card),
+        change(
+          () => api("shares", "POST", { path: share.path, label: share.label, modify: share.modify, attach: share.attach }),
+          card,
+        ),
       );
   card.append(
     el("div", share.path, "path"),
     el("div", share.shared ? "Đang chia sẻ" : "Đã bỏ chia sẻ", share.shared ? "" : "muted"),
     row(label, button("Đổi tên", () => change(() => api(`shares/${share.id}`, "PATCH", { label: label.value }), card))),
-    row(allow, toggle),
+    row(allow, allowAttach, toggle),
   );
   return card;
 }
 
 // ---- Choosing a folder of this machine
 
-const picker = { path: "", parent: null };
-
-async function pick(path) {
-  const message = byId("pick-message");
-  message.textContent = "";
-  try {
-    const data = await api(`local/dirs?path=${encodeURIComponent(path)}`);
-    picker.path = data.path;
-    picker.parent = data.parent;
-    byId("pick-path").textContent = data.path || "Chọn ổ đĩa hay thư mục gốc";
-    byId("pick-up").disabled = !data.path;
-    byId("pick-share").disabled = !data.path;
-    const items = data.dirs.map((name) => {
-      const li = el("li");
-      li.append(button(name, () => pick(data.path ? joinLocal(data.path, name) : name), "link"));
-      return li;
-    });
-    if (data.truncated) items.push(el("li", "… và nhiều thư mục nữa", "muted"));
-    if (!items.length) items.push(el("li", "Không có thư mục con.", "muted"));
-    byId("pick-dirs").replaceChildren(...items);
-  } catch (e) {
-    message.textContent = codeOf(e) === "local.not_found" ? "Không mở được thư mục này." : `Lỗi: ${codeOf(e)}`;
+/** A folder picker over the elements `<prefix>-up`, `-path`, `-dirs`, `-message`, and the
+ * button `choose` that acts on the folder shown. */
+function makePicker(prefix, choose) {
+  const state = { path: "", parent: null };
+  async function go(path) {
+    const message = byId(`${prefix}-message`);
+    message.textContent = "";
+    try {
+      const data = await api(`local/dirs?path=${encodeURIComponent(path)}`);
+      state.path = data.path;
+      state.parent = data.parent;
+      byId(`${prefix}-path`).textContent = data.path || "Chọn ổ đĩa hay thư mục gốc";
+      byId(`${prefix}-up`).disabled = !data.path;
+      byId(choose).disabled = !data.path;
+      const items = data.dirs.map((name) => {
+        const li = el("li");
+        li.append(button(name, () => go(data.path ? joinLocal(data.path, name) : name), "link"));
+        return li;
+      });
+      if (data.truncated) items.push(el("li", "… và nhiều thư mục nữa", "muted"));
+      if (!items.length) items.push(el("li", "Không có thư mục con.", "muted"));
+      byId(`${prefix}-dirs`).replaceChildren(...items);
+    } catch (e) {
+      message.textContent = codeOf(e) === "local.not_found" ? "Không mở được thư mục này." : `Lỗi: ${codeOf(e)}`;
+    }
   }
+  byId(`${prefix}-up`).addEventListener("click", () => go(state.parent ?? ""));
+  return { state, go };
 }
 
-byId("pick-up").addEventListener("click", () => pick(picker.parent ?? ""));
+const sharePicker = makePicker("pick", "pick-share");
+const picker = sharePicker.state;
+const pick = sharePicker.go;
 byId("pick-share").addEventListener("click", async () => {
   const message = byId("pick-message");
   try {
@@ -239,6 +262,7 @@ byId("pick-share").addEventListener("click", async () => {
       path: picker.path,
       label: byId("pick-label").value,
       modify: byId("pick-modify").checked,
+      attach: byId("pick-attach").checked,
     });
     message.textContent = "";
     byId("pick-label").value = "";
@@ -288,7 +312,7 @@ async function deviceBlock(device) {
       block.append(
         button(
           s.label,
-          () => open({ device, share: s.id, label: s.label, modify: s.modify, dir: "" }),
+          () => open({ device, share: s.id, label: s.label, modify: s.modify, attach: s.attach, dir: "" }),
           `link share${current ? " current" : ""}`,
         ),
       );
@@ -363,6 +387,8 @@ async function open(target) {
   byId("toolbar").hidden = false;
   byId("new-folder").hidden = !target.modify;
   byId("upload").hidden = !target.modify;
+  byId("attach-box").hidden = !(target.attach && target.dir);
+  if (target.attach && target.dir) fillAttachChoices();
   const who = `${kindLabel(target.device.kind)} ${target.device.device}`;
   setState(`Đang hỏi ${who}…`);
   let asked;
@@ -572,6 +598,118 @@ byId("upload-files").addEventListener("change", async (event) => {
   for (const file of files) await uploadFile(file);
 });
 byId("refresh").addEventListener("click", () => view && open({ ...view }));
+
+// ---- Sync folders of the fleet
+
+/** The item a folder is being chosen for, from its card. */
+let attaching = null;
+let items = [];
+
+async function loadItems() {
+  const list = byId("item-list");
+  try {
+    ({ items } = await api("items"));
+    list.replaceChildren(...(items.length ? items.map(itemCard) : [el("p", "Chưa có thư mục đồng bộ nào.", "muted")]));
+  } catch (e) {
+    list.replaceChildren(el("p", itemMessage(codeOf(e)), "warn"));
+  }
+}
+
+function itemCard(item) {
+  const card = el("div", undefined, "card");
+  card.append(el("div", item.label + (item.primary ? " (thư mục chính trong cấu hình)" : ""), "item-label"));
+  card.append(el("div", item.path ? `Máy này: ${item.path}` : "Chưa gắn trên máy này", item.path ? "path" : "muted"));
+  const holders = item.holders.map((h) => `${kindLabel(h.kind ?? "")} ${h.device}`.trim());
+  card.append(el("div", holders.length ? `Đang đồng bộ trên: ${holders.join(", ")}` : "Chưa máy nào đồng bộ", "muted"));
+  if (!item.primary) {
+    if (item.path) {
+      card.append(
+        row(
+          button("Ngừng đồng bộ trên máy này", async () => {
+            try {
+              await api(`items/${item.id}/attach`, "DELETE");
+              await loadItems();
+            } catch (e) {
+              card.append(el("p", itemMessage(codeOf(e)), "warn"));
+            }
+          }),
+        ),
+      );
+    } else {
+      card.append(
+        row(
+          button("Chọn thư mục trên máy này…", () => {
+            attaching = item;
+            byId("item-attach-title").textContent = `Chọn thư mục trên máy này cho "${item.label}"`;
+            byId("item-attach-box").hidden = false;
+          }),
+        ),
+      );
+    }
+  }
+  return card;
+}
+
+const itemPicker = makePicker("ipick", "ipick-choose");
+
+byId("ipick-choose").addEventListener("click", async () => {
+  if (!attaching) return;
+  const message = byId("ipick-message");
+  try {
+    await api(`items/${attaching.id}/attach`, "POST", { path: itemPicker.state.path });
+    attaching = null;
+    byId("item-attach-box").hidden = true;
+    await loadItems();
+  } catch (e) {
+    message.textContent = itemMessage(codeOf(e));
+  }
+});
+
+byId("item-create").addEventListener("click", async () => {
+  const message = byId("item-create-message");
+  const label = byId("item-label").value;
+  try {
+    const made = await api("items", "POST", { label });
+    byId("item-label").value = "";
+    message.className = "muted";
+    message.textContent = made.op
+      ? "Đã gửi yêu cầu tới máy gốc; thư mục mới hiện ở đây khi máy gốc tạo xong."
+      : "Đã tạo. Chọn thư mục trên máy này cho nó ở danh sách bên trái.";
+    await loadItems();
+  } catch (e) {
+    message.className = "warn";
+    message.textContent = itemMessage(codeOf(e));
+  }
+});
+
+/** Attaches a sync item to the folder of another device's share shown now (its owner allows). */
+async function attachHere() {
+  const select = byId("attach-item");
+  const item = select.value;
+  if (!item || !view) return;
+  const label = select.selectedOptions[0]?.textContent ?? "";
+  if (!window.confirm(`Đồng bộ thư mục "${view.dir}" của máy kia với "${label}"?`)) return;
+  run("attach", view.dir, { op: "attach", item, path: view.dir });
+}
+
+byId("attach-here").addEventListener("click", attachHere);
+
+/** The sync items for the explorer's "attach here" choice. */
+async function fillAttachChoices() {
+  try {
+    ({ items } = await api("items"));
+  } catch {
+    return;
+  }
+  const select = byId("attach-item");
+  select.replaceChildren(
+    ...items.map((i) => {
+      const option = el("option", i.label);
+      option.value = i.id;
+      return option;
+    }),
+  );
+}
 
 // ---- What other devices did here
 

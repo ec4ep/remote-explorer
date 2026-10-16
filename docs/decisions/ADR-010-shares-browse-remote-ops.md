@@ -99,13 +99,15 @@
 - **Ubuntu:** `cpfs-agent ui` in ra địa chỉ có mã để mở trong trình duyệt.
 - **Android:** cùng các chức năng, viết bằng Compose, gọi thẳng `core-ffi`.
 
-### 6. Nhiều thư mục đồng bộ (pha sau)
+### 6. Nhiều thư mục đồng bộ (D56)
 
-- Máy gốc giữ một **danh sách item** đã ký, `hub/items/l-<n>` (cách làm như trust list).
-- Tạo một thư mục đồng bộ từ giao diện là một lệnh tới máy gốc. Máy gốc tạo item, khóa và bọc khóa. Mỗi máy tham gia gắn thư mục của mình:
-  - với thư mục trên chính máy đó: người dùng chọn tại chỗ;
-  - với thư mục trên máy khác: `Attach`, cần quyền "gắn" của share.
-- Agent chạy nhiều `Member` cùng lúc, mỗi item một index.
+- **Danh sách item** do máy gốc giữ và đi kèm bản tóm tắt đã ký của chính máy gốc (`items`); danh sách của máy khác không bao giờ được tin. Item trong file cấu hình luôn có trong danh sách, mang tên thư mục của nó. Bản tóm tắt của mỗi máy còn nêu các item máy đó đang đồng bộ (`attached`), để giao diện cho biết ai đồng bộ gì.
+- **Tạo item:** trên máy gốc thì tạo thẳng; từ máy khác là lệnh `CreateItem { label }` gửi máy gốc, ID do máy gửi đề xuất (trường `share` của lệnh). Máy gốc tạo khóa epoch 1 khi lần đầu thấy item trong danh sách, bọc cho chính nó trước rồi cho mọi thành viên active.
+- **Gắn thư mục:**
+  - trên chính máy đó: người dùng chọn tại chỗ;
+  - trên máy khác: lệnh `Attach { item, path }` vào một share có quyền "gắn".
+  - Thư mục không được nằm trong hay chứa thư mục đồng bộ khác hay thư mục state, không trùng root của share; marker của item được ghi, sau khi bản ghi đã lưu. Bỏ gắn không xóa gì, marker ở lại.
+- **Agent** chạy thêm một `Member` (index riêng ở `state_dir/<item>/member`) cho mỗi item được gắn; máy gốc chạy hub cho mọi item (`state_dir/<item>/hub`). Lỗi ở thư mục của một item chỉ là cảnh báo của item đó. Thu hồi máy thì xoay khóa của mọi item.
 
 ## Alternatives Considered
 
@@ -124,7 +126,7 @@
   - thu hồi có hiệu lực ngay ở depot và ở máy đích.
 - Duyệt thư mục trên máy đang ngủ hoặc tắt chỉ thấy bản đã lưu.
 - Thêm hai loại object (`RemoteOp`, `RemoteOpResult`) vào PROTOCOL.md và một vùng tên mới trên depot.
-- Review bảo mật bắt buộc trước khi bật lệnh "sửa".
+- Review bảo mật bắt buộc trước khi bật lệnh "sửa": đã làm (persona security-auditor, 2026-10-16); các phát hiện và cách sửa ở D56.
 
 ## Liên quan
 

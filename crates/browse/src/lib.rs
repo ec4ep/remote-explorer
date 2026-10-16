@@ -14,14 +14,14 @@ mod rules;
 mod seal;
 
 pub use codec::{
-    MAX_CODE, MAX_ENTRIES, MAX_LABEL, MAX_LISTING_BYTES, MAX_LOCAL_PATH, MAX_NAME, MAX_PATH,
-    MAX_SHARES, decode_op, decode_result, decode_seen, decode_shares, decode_summary, encode_op,
-    encode_result, encode_seen, encode_shares, encode_summary, fit_listing,
+    MAX_CODE, MAX_ENTRIES, MAX_ITEMS, MAX_LABEL, MAX_LISTING_BYTES, MAX_LOCAL_PATH, MAX_NAME,
+    MAX_PATH, MAX_SHARES, decode_op, decode_result, decode_seen, decode_shares, decode_summary,
+    encode_op, encode_result, encode_seen, encode_shares, encode_summary, fit_listing,
 };
 pub use error::BrowseError;
 pub use model::{
-    BlobRef, Entry, EntryKind, Listed, OpId, OpKind, OpResult, Outcome, Perms, RemoteOp, Share,
-    ShareId, ShareInfo, Stamp, Summary,
+    BlobRef, Entry, EntryKind, ItemInfo, Listed, OpId, OpKind, OpResult, Outcome, Perms, RemoteOp,
+    Share, ShareId, ShareInfo, Stamp, Summary,
 };
 pub use names::{
     Place, answered_prefix, op_name, op_prefix, place, result_name, result_prefix, sent_prefix,

@@ -140,3 +140,5 @@ td.actions { white-space: nowrap; text-align: right; }
 .activity li { padding: 4px 0; border-top: 1px solid var(--line); }
 .activity li:first-child { border-top: 0; }
 #activity-box { margin-top: 16px; }
+.item-label { font-weight: 600; }
+select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }

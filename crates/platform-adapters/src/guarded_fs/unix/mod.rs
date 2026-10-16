@@ -265,7 +265,7 @@ impl<P: Profile> GuardedRoot<P> {
             if raw == b"." || raw == b".." {
                 continue;
             }
-            if listing.entries.len() >= max {
+            if listing.entries.len() + listing.not_utf8 >= max {
                 more = true;
                 break;
             }

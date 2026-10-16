@@ -16,12 +16,12 @@ use crate::{
     xfer::{Area, Incoming, Outgoing, claim},
 };
 use cpfs_browse::{
-    BlobRef, BrowseError, Entry, Listed, MAX_LABEL, MAX_LOCAL_PATH, MAX_PATH, MAX_SHARES,
-    MAX_TRANSFER, OpId, OpKind, OpResult, Outcome, Perms, Place, RemoteOp, Seen, Share, ShareId,
-    Summary, admit, answered_prefix, decode_op, decode_seen, decode_shares, encode_op, encode_seen,
-    encode_shares, op_name, op_prefix, open_op, open_result, open_summary, place, result_name,
-    seal_op, seal_result, seal_summary, sent_prefix, summary_name, summary_prefix, timely,
-    xfer_name, xfer_prefix,
+    BlobRef, BrowseError, Entry, ItemInfo, Listed, MAX_ITEMS, MAX_LABEL, MAX_LOCAL_PATH, MAX_PATH,
+    MAX_SHARES, MAX_TRANSFER, OpId, OpKind, OpResult, Outcome, Perms, Place, RemoteOp, Seen, Share,
+    ShareId, Summary, admit, answered_prefix, decode_op, decode_seen, decode_shares, encode_op,
+    encode_seen, encode_shares, op_name, op_prefix, open_op, open_result, open_summary, place,
+    result_name, seal_op, seal_result, seal_summary, sent_prefix, summary_name, summary_prefix,
+    timely, xfer_name, xfer_prefix,
 };
 use cpfs_channel::{
     Channel, ChannelError,
@@ -49,6 +49,9 @@ const SHARES_MARK: &str = "remote.shares";
 const SEEN_MARK: &str = "remote.seen";
 const SUMMARY_MARK: &str = "remote.summary";
 const AUDIT_MARK: &str = "remote.audit";
+/// The trust root's list of sync items, and this device's folders of items (ADR-010 §6).
+const ITEMS_MARK: &str = "remote.items";
+const ATTACHED_MARK: &str = "remote.attached";
 /// A listing or a change asked for lives this long: the other device answers within it, or is
 /// away.
 pub const LIST_LIFETIME_MS: i64 = 10 * 60 * 1000;
@@ -87,6 +90,21 @@ const SUMMARY_BYTES: u64 = 64 * 1024;
 const UNSENT_MARK: &str = "remote.unsent";
 /// Transfers each direction moves in one round, one after the other.
 const MAX_TRANSFERS: usize = 4;
+/// Operations of other devices served in one round; the rest waits on the feed for the next
+/// (security review of S3, F1).
+const MAX_SERVED_PER_ROUND: u32 = 64;
+/// Downloads asked of this device, waiting to be sealed: at most this many, and this many from
+/// one device; files are sealed one at a time, when a place to send them is free.
+const MAX_WAITING: usize = 32;
+const MAX_WAITING_PER_SENDER: usize = 8;
+const MAX_SENDING: usize = 2;
+/// Uploads of other devices being received at once, and from one device.
+const MAX_PLACING: usize = 4;
+const MAX_PLACING_PER_SENDER: usize = 2;
+/// Bytes the working area may hold for all transfers together.
+const XFER_QUOTA: u64 = 2 * 1024 * 1024 * 1024;
+/// Answers waiting for the depot above this size are sent at once, not at the round's end.
+const UNSENT_BYTES: usize = 4 * 1024 * 1024;
 /// Operations of other devices kept in this device's log.
 const MAX_AUDIT: usize = 200;
 /// Feed pages read in one round; the rest waits for the next.
@@ -211,7 +229,6 @@ enum Sending {
 /// A file another device sent (`Upload`), to write into one of this device's shares.
 struct Placing {
     op: RemoteOp,
-    share: Share,
     path: ValidPath<Here>,
 }
 
@@ -338,9 +355,18 @@ struct Book {
     doomed: VecDeque<(ObjectName, Digest)>,
     sending: VecDeque<(Outgoing, Sending)>,
     receiving: VecDeque<(Incoming, Receiving)>,
+    /// Downloads asked of this device, sealed one at a time once a place to send is free.
+    waiting: VecDeque<(RemoteOp, Share)>,
+    /// Operations of other devices served this round.
+    served: u32,
     /// Downloaded files, until the UI saved them or they waited too long.
     ready: Vec<(OpId, Scratch, u64, MonoTime)>,
     audit: VecDeque<Audit>,
+    /// The sync items of the fleet: the root's own list on the root, the one its summary
+    /// brought on the others.
+    items: Vec<ItemInfo>,
+    /// This device's folders of items besides the configured one.
+    attached: Vec<(SyncItemId, String)>,
     refused: u64,
     /// The UI asked something since the last round.
     asked: bool,
@@ -460,6 +486,44 @@ impl Book {
     }
 }
 
+/// Pairs of an item and a text (its label, or this device's folder of it), as kept in the store.
+fn encode_pairs<'a>(
+    pairs: impl Iterator<Item = (SyncItemId, &'a str)>,
+) -> Result<Vec<u8>, BrowseError> {
+    let mut out = Vec::new();
+    for (item, text) in pairs {
+        out.extend(item.as_bytes());
+        out.extend(
+            u16::try_from(text.len())
+                .map_err(|_| BrowseError::Limit)?
+                .to_be_bytes(),
+        );
+        out.extend(text.as_bytes());
+    }
+    Ok(out)
+}
+
+fn decode_pairs(mut bytes: &[u8]) -> Result<Vec<(SyncItemId, String)>, BrowseError> {
+    let mut pairs = Vec::new();
+    while !bytes.is_empty() {
+        let (id, rest) = bytes
+            .split_first_chunk::<16>()
+            .ok_or(BrowseError::Malformed)?;
+        let (len, rest) = rest
+            .split_first_chunk::<2>()
+            .ok_or(BrowseError::Malformed)?;
+        let len = usize::from(u16::from_be_bytes(*len));
+        if rest.len() < len || pairs.len() >= MAX_ITEMS {
+            return Err(BrowseError::Malformed);
+        }
+        let (text, rest) = rest.split_at(len);
+        let text = String::from_utf8(text.to_vec()).map_err(|_| BrowseError::Malformed)?;
+        pairs.push((SyncItemId::from_bytes(*id), text));
+        bytes = rest;
+    }
+    Ok(pairs)
+}
+
 /// The log of other devices' operations: each entry is its operation's body, the time and the
 /// outcome.
 fn encode_audit(audit: &VecDeque<Audit>) -> Result<Vec<u8>, BrowseError> {
@@ -536,8 +600,10 @@ pub(crate) struct Round<'a, C, K> {
 pub struct RemoteSetup<'a> {
     pub state_dir: &'a Path,
     pub me: DeviceId,
-    /// The sync roots of this device and their items.
-    pub roots: &'a [(PathBuf, SyncItemId)],
+    /// The trust root: its summary lists the fleet's sync items.
+    pub root: DeviceId,
+    /// The sync item of the configuration file and its folder here.
+    pub primary: (&'a Path, SyncItemId),
     /// The freedesktop trash (Linux); Windows and Android keep theirs in each root.
     pub trash: &'a Path,
     pub clock: Arc<dyn Clock>,
@@ -545,10 +611,12 @@ pub struct RemoteSetup<'a> {
 
 pub struct Remote {
     me: DeviceId,
+    root: DeviceId,
     state_dir: PathBuf,
-    /// The sync roots of this device and their items: sharing one takes the item's ID, and
-    /// nothing inside one can be shared (its marker would cut that part out of sync).
-    roots: Vec<(PathBuf, SyncItemId)>,
+    /// The configured item and its folder (canonical). With the folders of `Book::attached`,
+    /// these are the sync roots: sharing one takes the item's ID, and nothing inside one can be
+    /// shared or attached (its marker would cut that part out of sync).
+    primary: (PathBuf, SyncItemId),
     trash: PathBuf,
     clock: Arc<dyn Clock>,
     area: Area,
@@ -593,15 +661,61 @@ impl Remote {
             Some(bytes) => decode_unsent(bytes).map_err(|e| failed(&e))?,
             None => Vec::new(),
         };
-        let roots = setup
-            .roots
-            .iter()
-            .filter_map(|(path, item)| std::fs::canonicalize(path).ok().map(|p| (p, *item)))
-            .collect();
+        let mut items: Vec<ItemInfo> = match saved.marks.get(ITEMS_MARK) {
+            Some(bytes) => decode_pairs(bytes)
+                .map_err(|e| failed(&e))?
+                .into_iter()
+                .map(|(id, label)| ItemInfo { id, label })
+                .collect(),
+            None => Vec::new(),
+        };
+        let attached = match saved.marks.get(ATTACHED_MARK) {
+            Some(bytes) => decode_pairs(bytes).map_err(|e| failed(&e))?,
+            None => Vec::new(),
+        };
+        let (primary_path, primary_item) = setup.primary;
+        let primary = (
+            std::fs::canonicalize(primary_path).unwrap_or_else(|_| primary_path.to_path_buf()),
+            primary_item,
+        );
+        // The root lists its configured item from the start, under its folder's name.
+        let mut new_list = None;
+        if setup.me == setup.root && !items.iter().any(|i| i.id == primary_item) {
+            let label = primary
+                .0
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Sync")
+                .to_owned();
+            items.insert(
+                0,
+                ItemInfo {
+                    id: primary_item,
+                    label,
+                },
+            );
+            new_list = Some(
+                encode_pairs(items.iter().map(|i| (i.id, i.label.as_str())))
+                    .map_err(|e| failed(&e))?,
+            );
+        }
+        let mut store = store;
+        if let Some(bytes) = new_list {
+            store
+                .commit_member(
+                    BOOK,
+                    &MemberWrite {
+                        marks: &[(ITEMS_MARK, &bytes)],
+                        ..MemberWrite::default()
+                    },
+                )
+                .map_err(|e| failed(&e))?;
+        }
         Ok(Self {
             me: setup.me,
+            root: setup.root,
             state_dir: state,
-            roots,
+            primary,
             trash: setup.trash.to_path_buf(),
             clock: setup.clock,
             area,
@@ -625,8 +739,12 @@ impl Remote {
                 doomed: VecDeque::new(),
                 sending: VecDeque::new(),
                 receiving: VecDeque::new(),
+                waiting: VecDeque::new(),
+                served: 0,
                 ready: Vec::new(),
                 audit,
+                items,
+                attached,
                 refused: 0,
                 asked: false,
                 busy_until: None,
@@ -668,14 +786,17 @@ impl Remote {
         if path.starts_with(&self.state_dir) {
             return Err("share.inside_state");
         }
-        if self
-            .roots
+        if self.holds_state(&path) && (perms.modify || perms.attach) {
+            return Err("share.holds_state");
+        }
+        let mut book = self.lock();
+        let roots = self.sync_roots(&book);
+        if roots
             .iter()
             .any(|(root, _)| path != *root && path.starts_with(root))
         {
             return Err("share.inside_sync_root");
         }
-        let mut book = self.lock();
         let mut shares = book.shares.clone();
         let id = match shares.iter().position(|s| s.path == text) {
             Some(known) => {
@@ -685,7 +806,7 @@ impl Remote {
             }
             None if shares.len() >= MAX_SHARES => return Err("share.too_many"),
             None => {
-                let id = match self.roots.iter().find(|(root, _)| *root == path) {
+                let id = match roots.iter().find(|(root, _)| *root == path) {
                     Some((_, item)) => *item,
                     None => SyncItemId::from_bytes(new_id()?),
                 };
@@ -701,6 +822,165 @@ impl Remote {
             return Err(code);
         }
         Ok(id)
+    }
+
+    /// Whether `folder` holds this device's state (a home folder, say): other devices may see
+    /// in it, never change it, or they could move the device key or plant a file that runs at
+    /// the next login (security review of S3, F2).
+    fn holds_state(&self, folder: &Path) -> bool {
+        self.state_dir.starts_with(folder)
+    }
+
+    /// The sync roots of this device: the configured item's folder and the attached ones.
+    fn sync_roots(&self, book: &Book) -> Vec<(PathBuf, SyncItemId)> {
+        let mut roots = vec![self.primary.clone()];
+        roots.extend(
+            book.attached
+                .iter()
+                .map(|(item, path)| (PathBuf::from(path), *item)),
+        );
+        roots
+    }
+
+    /// The configured sync item (its folder is in the configuration file).
+    pub fn primary(&self) -> SyncItemId {
+        self.primary.1
+    }
+
+    /// The fleet's sync items (the trust root's list; the configured one first there).
+    pub fn items(&self) -> Vec<ItemInfo> {
+        self.lock().items.clone()
+    }
+
+    /// This device's folders of items besides the configured one.
+    pub fn attached(&self) -> Vec<(SyncItemId, PathBuf)> {
+        self.lock()
+            .attached
+            .iter()
+            .map(|(item, path)| (*item, PathBuf::from(path)))
+            .collect()
+    }
+
+    /// The devices that sync `item`, as their summaries say (this one included).
+    pub fn holders(&self, item: SyncItemId) -> Vec<DeviceId> {
+        let book = self.lock();
+        let mut holders: Vec<DeviceId> = book
+            .others
+            .iter()
+            .filter(|(_, _, summary)| summary.attached.contains(&item))
+            .map(|(device, _, _)| *device)
+            .collect();
+        if item == self.primary.1 || book.attached.iter().any(|(i, _)| *i == item) {
+            holders.insert(0, self.me);
+        }
+        holders
+    }
+
+    /// A new sync item named `label`: made here on the trust root, asked of the root
+    /// elsewhere (`CreateItem`, the ID proposed by this device). Returns the new item's ID, and
+    /// the operation when it was asked.
+    pub fn create_item(&self, label: &str) -> Result<(SyncItemId, Option<OpId>), &'static str> {
+        let label = check_label(label)?;
+        let id = SyncItemId::from_bytes(new_id()?);
+        if self.me != self.root {
+            let op = self.ask(self.root, id, OpKind::CreateItem { label })?;
+            return Ok((id, Some(op)));
+        }
+        self.list_item(id, label)?;
+        Ok((id, None))
+    }
+
+    /// On the root: adds an item to the list it publishes; its loop makes the item's key.
+    fn list_item(&self, id: SyncItemId, label: String) -> Result<(), &'static str> {
+        let mut book = self.lock();
+        if book.items.iter().any(|i| i.id == id) {
+            return Err("item.exists");
+        }
+        if book.items.len() >= MAX_ITEMS {
+            return Err("item.too_many");
+        }
+        let mut items = book.items.clone();
+        items.push(ItemInfo { id, label });
+        let bytes =
+            encode_pairs(items.iter().map(|i| (i.id, i.label.as_str()))).map_err(|e| e.code())?;
+        book.save(&[(ITEMS_MARK, &bytes)]).map_err(|e| e.code())?;
+        book.items = items;
+        book.version += 1;
+        Ok(())
+    }
+
+    /// Makes `folder` this device's folder of `item` (a user action here, or another device's
+    /// `Attach`): never inside the state directory or another sync root, never one holding a
+    /// sync root, never another item's or share's root; its marker is written, or found from an
+    /// earlier time. The loop starts syncing it.
+    pub fn attach(&self, item: SyncItemId, folder: &Path) -> Result<(), &'static str> {
+        let path = std::fs::canonicalize(folder).map_err(|_| "item.not_found")?;
+        let text = path.to_str().ok_or("share.not_utf8")?.to_owned();
+        if text.len() > MAX_LOCAL_PATH {
+            return Err("share.path_too_long");
+        }
+        if path.starts_with(&self.state_dir) || self.state_dir.starts_with(&path) {
+            return Err("item.holds_state");
+        }
+        let mut book = self.lock();
+        if item == self.primary.1 || book.attached.iter().any(|(i, _)| *i == item) {
+            return Err("item.attached");
+        }
+        if !book.items.iter().any(|i| i.id == item) {
+            return Err("item.unknown");
+        }
+        if book.attached.len() >= MAX_ITEMS {
+            return Err("item.too_many");
+        }
+        let roots = self.sync_roots(&book);
+        if roots
+            .iter()
+            .any(|(root, _)| path.starts_with(root) || root.starts_with(&path))
+        {
+            return Err("item.overlaps_sync_root");
+        }
+        if book.shares.iter().any(|s| Path::new(&s.path) == path) {
+            return Err("item.is_share");
+        }
+        let mut attached = book.attached.clone();
+        attached.push((item, text));
+        // The record first: a marker is never written for an item this device could forget.
+        let bytes =
+            encode_pairs(attached.iter().map(|(i, p)| (*i, p.as_str()))).map_err(|e| e.code())?;
+        book.save(&[(ATTACHED_MARK, &bytes)])
+            .map_err(|e| e.code())?;
+        if let Err(code) = claim(&path, item) {
+            let before = encode_pairs(book.attached.iter().map(|(i, p)| (*i, p.as_str())))
+                .map_err(|e| e.code())?;
+            book.save(&[(ATTACHED_MARK, &before)])
+                .map_err(|e| e.code())?;
+            return Err(code);
+        }
+        book.attached = attached;
+        book.version += 1;
+        Ok(())
+    }
+
+    /// Stops syncing `item` here: nothing on disk changes (its marker stays), and attaching
+    /// the folder again later goes on from it.
+    pub fn detach(&self, item: SyncItemId) -> Result<(), &'static str> {
+        let mut book = self.lock();
+        let attached: Vec<_> = book
+            .attached
+            .iter()
+            .filter(|(i, _)| *i != item)
+            .cloned()
+            .collect();
+        if attached.len() == book.attached.len() {
+            return Err("item.not_attached");
+        }
+        let bytes =
+            encode_pairs(attached.iter().map(|(i, p)| (*i, p.as_str()))).map_err(|e| e.code())?;
+        book.save(&[(ATTACHED_MARK, &bytes)])
+            .map_err(|e| e.code())?;
+        book.attached = attached;
+        book.version += 1;
+        Ok(())
     }
 
     /// A new label or new permissions for a share.
@@ -721,6 +1001,9 @@ impl Remote {
             share.label = label;
         }
         if let Some(perms) = perms {
+            if self.holds_state(Path::new(&share.path)) && (perms.modify || perms.attach) {
+                return Err("share.holds_state");
+            }
             share.perms = perms;
         }
         book.commit_shares(shares)
@@ -761,6 +1044,18 @@ impl Remote {
         if matches!(kind, OpKind::Upload { .. }) {
             return Err("op.kind");
         }
+        // Whatever cannot be sealed is refused here, never left to block the queue (security
+        // review of S3, F6).
+        let probe = RemoteOp {
+            id: OpId::from_bytes([0; 16]),
+            from: self.me,
+            to,
+            share,
+            issued_ms: 0,
+            expires_ms: 0,
+            kind: kind.clone(),
+        };
+        encode_op(&probe).map_err(|_| "path.path_too_long")?;
         let mut book = self.lock();
         self.drop_unsent(&mut book);
         book.asked = true;
@@ -1002,6 +1297,7 @@ impl Remote {
         &self,
         at: &Round<'_, C, K>,
     ) -> Result<bool, RuntimeError> {
+        self.lock().served = 0;
         if self.lock().cursor.is_none() {
             self.catch_up(at).await?;
         }
@@ -1110,7 +1406,13 @@ impl Remote {
                 if !fits(OP_BYTES) {
                     return self.refuse();
                 }
-                self.serve(at, from, id, name).await
+                let served = self.serve(at, from, id, name).await;
+                // Large answers leave memory as they come, not at the end of the round.
+                let waiting: usize = self.lock().unsent.iter().map(|u| u.sealed.len()).sum();
+                if served.is_ok() && waiting >= UNSENT_BYTES {
+                    self.deliver(at).await?;
+                }
+                served
             }
             Some(Place::Result { target, asker, id }) if asker == self.me => {
                 if !fits(RESULT_BYTES) {
@@ -1161,6 +1463,7 @@ impl Remote {
         let Some(bytes) = fetch(at.channel, name).await? else {
             return Ok(());
         };
+        self.lock().served += 1;
         let op = open_op(&bytes, at.keyring, from, self.me, id)?;
         // Address and time first: an operation that breaks them never runs and is never
         // remembered, whatever expiry it claims; one long expired has nobody left to answer.
@@ -1173,7 +1476,8 @@ impl Remote {
         let admitted = {
             let mut book = self.lock();
             book.seen.prune(at.now_ms);
-            let admitted = admit(&op, self.me, at.now_ms, &book.seen, &book.shares).cloned();
+            let admitted =
+                admit(&op, self.me, at.now_ms, &book.seen, &book.shares).map(|s| s.cloned());
             if admitted == Err("op.replayed") {
                 return Ok(());
             }
@@ -1187,7 +1491,20 @@ impl Remote {
             admitted
         };
         let share = match admitted {
-            Ok(share) => share,
+            Ok(Some(share)) => share,
+            // About the fleet itself, not a share: a new sync item, only the root lists one.
+            Ok(None) => {
+                let outcome = match &op.kind {
+                    OpKind::CreateItem { label } if self.me == self.root => {
+                        match check_label(label).and_then(|label| self.list_item(op.share, label)) {
+                            Ok(()) => Outcome::Done(None),
+                            Err(code) => Outcome::Error(code.to_owned()),
+                        }
+                    }
+                    _ => Outcome::Error("op.not_root".to_owned()),
+                };
+                return self.reply(at, &op, outcome);
+            }
             Err(code) => return self.reply(at, &op, Outcome::Error(code.to_owned())),
         };
         let now = |done: Result<Outcome, &'static str>| {
@@ -1219,24 +1536,26 @@ impl Remote {
                     at.civil,
                 )),
             ),
-            OpKind::Download { path, expect } => {
-                let sealing = Sealing {
-                    area: &self.area,
-                    keyring: at.keyring,
-                    epoch: at.epoch,
-                    me: self.me,
-                };
-                match share_ops::download(&share, path, expect.as_ref(), op.id, &sealing) {
-                    Ok(job) => {
-                        self.lock()
-                            .sending
-                            .push_back((job, Sending::Answer(Box::new(op.clone()))));
-                        Ok(())
-                    }
-                    Err(code) => self.reply(at, &op, Outcome::Error(code.to_owned())),
+            OpKind::Download { .. } => {
+                // Sealed only when its turn comes (`transfer`): a flood of downloads costs a
+                // place in a short queue, never disk or time now.
+                let mut book = self.lock();
+                let theirs = book
+                    .waiting
+                    .iter()
+                    .filter(|(o, _)| o.from == op.from)
+                    .count();
+                if book.waiting.len() >= MAX_WAITING || theirs >= MAX_WAITING_PER_SENDER {
+                    drop(book);
+                    return self.reply(at, &op, Outcome::Error("op.busy".to_owned()));
                 }
+                book.waiting.push_back((op.clone(), share));
+                Ok(())
             }
             OpKind::Upload { dir, name, blob } => {
+                if let Err(code) = self.room_for_upload(op.from, *blob) {
+                    return self.reply(at, &op, Outcome::Error(code.to_owned()));
+                }
                 let incoming = share_ops::upload_target(&share, dir, name).and_then(|path| {
                     let source = xfer_name(op.from, op.id).map_err(|_| "op.name")?;
                     Incoming::new(&self.area, op.id, source, *blob)
@@ -1249,7 +1568,6 @@ impl Remote {
                             job,
                             Receiving::Place(Box::new(Placing {
                                 op: op.clone(),
-                                share,
                                 path,
                             })),
                         ));
@@ -1257,6 +1575,19 @@ impl Remote {
                     }
                     Err(code) => self.reply(at, &op, Outcome::Error(code.to_owned())),
                 }
+            }
+            OpKind::Attach { item, path } => {
+                let attached = share_ops::attach_target(&share, path)
+                    .and_then(|folder| self.attach(*item, &folder));
+                let outcome = match attached {
+                    Ok(()) => Outcome::Done(None),
+                    Err(code) => Outcome::Error(code.to_owned()),
+                };
+                self.reply(at, &op, outcome)
+            }
+            // Never with a share (`admit` says so): answered above.
+            OpKind::CreateItem { .. } => {
+                self.reply(at, &op, Outcome::Error("op.not_root".to_owned()))
             }
         }
     }
@@ -1363,6 +1694,14 @@ impl Remote {
                     );
                     book.retire(&self.area, o, OpState::Listed)
                 }
+                // A size beyond what a transfer may be, or other than the file the sender saw:
+                // not the content asked for (security review of S3, F7).
+                (Outcome::Blob(blob), OpKind::Download { expect, .. })
+                    if blob.size > MAX_TRANSFER
+                        || expect.is_some_and(|stamp| stamp.size != blob.size) =>
+                {
+                    book.retire(&self.area, o, OpState::Failed("browse.mismatch".to_owned()))
+                }
                 (Outcome::Blob(blob), OpKind::Download { .. }) => {
                     // The content comes next; the operation waits for it, off the depot.
                     let incoming = xfer_name(target, id)
@@ -1415,6 +1754,10 @@ impl Remote {
         };
         let summary = open_summary(&bytes, at.keyring, device, n)?;
         let mut book = self.lock();
+        // The fleet's sync items are what the root says; nobody else's list counts.
+        if device == self.root {
+            book.items.clone_from(&summary.items);
+        }
         book.others.retain(|(d, _, _)| *d != device);
         book.others.push((device, n, summary));
         Ok(())
@@ -1434,6 +1777,8 @@ impl Remote {
             if !old && book.published == Some(book.version) {
                 return Ok(());
             }
+            let mut attached = vec![self.primary.1];
+            attached.extend(book.attached.iter().map(|(item, _)| *item));
             let summary = Summary {
                 at_ms: at.now_ms,
                 shares: book
@@ -1442,6 +1787,13 @@ impl Remote {
                     .filter(|s| s.shared)
                     .map(Share::info)
                     .collect(),
+                // Only the root's list counts; the others never publish one.
+                items: if self.me == self.root {
+                    book.items.clone()
+                } else {
+                    Vec::new()
+                },
+                attached,
             };
             let next = book
                 .summary_n
@@ -1570,7 +1922,14 @@ impl Remote {
             let sealed = match sealed {
                 Some(bytes) => bytes,
                 None => {
-                    let bytes = seal_op(at.identity, at.keyring, at.epoch, &op)?;
+                    let bytes = match seal_op(at.identity, at.keyring, at.epoch, &op) {
+                        Ok(bytes) => bytes,
+                        Err(e) if e.class() == ErrorClass::Retryable => return Err(e.into()),
+                        Err(e) => {
+                            self.give_up(op.id, e.code());
+                            continue;
+                        }
+                    };
                     if let Some(o) = self.lock().outbound.iter_mut().find(|o| o.view.id == op.id) {
                         o.sealed = Some(bytes.clone());
                     }
@@ -1620,10 +1979,15 @@ impl Remote {
                 return Ok(());
             };
             for change in &page.changes {
+                // Enough served this round: the rest waits on the feed.
+                if self.lock().served >= MAX_SERVED_PER_ROUND {
+                    return Ok(());
+                }
                 if change.op == ChangeOp::Created {
                     self.found(at, &change.entry.name, change.entry.size, 0)
                         .await?;
                 }
+                self.lock().cursor = Some(change.seq);
             }
             self.lock().cursor = Some(last);
             if last >= page.head {
@@ -1665,10 +2029,18 @@ impl Remote {
     ) -> Result<(), RuntimeError> {
         let deadline = at.mono.checked_add(TRANSFER_BUDGET).unwrap_or(at.mono);
         let over = || at.clock.mono().since(deadline).is_some();
+        self.seal_next(at).await?;
         for _ in 0..MAX_TRANSFERS {
             let Some((mut job, why)) = self.lock().sending.pop_front() else {
                 break;
             };
+            // Another device's operation that can no longer be answered: its content goes.
+            if let Sending::Answer(op) = &why
+                && op.expires_ms.saturating_add(CLOCK_SLACK_MS) <= at.now_ms
+            {
+                self.not_sent(at, job, why, "op.expired").await?;
+                continue;
+            }
             match job.step(at.channel, at.clock, deadline).await {
                 Ok(true) => self.sent(at, job, why)?,
                 Ok(false) => self.lock().sending.push_back((job, why)),
@@ -1686,6 +2058,12 @@ impl Remote {
             let Some((mut job, why)) = self.lock().receiving.pop_front() else {
                 break;
             };
+            if let Receiving::Place(placing) = &why
+                && placing.op.expires_ms.saturating_add(CLOCK_SLACK_MS) <= at.now_ms
+            {
+                self.not_received(at, job, why, "op.expired")?;
+                continue;
+            }
             let id = job.id;
             match job.step(at.channel, at.clock, deadline).await {
                 Ok(true) => self.received(at, job, why)?,
@@ -1712,6 +2090,105 @@ impl Remote {
         Ok(())
     }
 
+    /// Another device's operation as allowed now: its sender still an active member, still in
+    /// time, its share still shared with the permission it needs. The share as it is now.
+    fn still_allowed<C: Channel, K: Keyring>(
+        &self,
+        at: &Round<'_, C, K>,
+        op: &RemoteOp,
+    ) -> Result<Share, &'static str> {
+        if !at.others.contains(&op.from) {
+            return Err("op.not_member");
+        }
+        if op.expires_ms.saturating_add(CLOCK_SLACK_MS) <= at.now_ms {
+            return Err("op.expired");
+        }
+        let book = self.lock();
+        let share = book
+            .shares
+            .iter()
+            .find(|s| s.shared && s.id == op.share)
+            .ok_or("op.no_share")?;
+        if op.kind.modifies() && !share.perms.modify {
+            return Err("op.not_permitted");
+        }
+        Ok(share.clone())
+    }
+
+    /// Bytes the transfers hold in the working area now.
+    fn xfer_bytes(book: &Book) -> u64 {
+        let sending: u64 = book.sending.iter().map(|(job, _)| job.bytes()).sum();
+        let receiving: u64 = book.receiving.iter().map(|(job, _)| job.total()).sum();
+        let ready: u64 = book.ready.iter().map(|(_, _, size, _)| *size).sum();
+        sending.saturating_add(receiving).saturating_add(ready)
+    }
+
+    /// Whether another device's upload of `blob` may start now: a few at once, fewer from one
+    /// device, within the working area's quota.
+    fn room_for_upload(&self, from: DeviceId, blob: BlobRef) -> Result<(), &'static str> {
+        let book = self.lock();
+        let placing: Vec<&RemoteOp> = book
+            .receiving
+            .iter()
+            .filter_map(|(_, why)| match why {
+                Receiving::Place(placing) => Some(&placing.op),
+                Receiving::Keep => None,
+            })
+            .collect();
+        let theirs = placing.iter().filter(|op| op.from == from).count();
+        let after =
+            Self::xfer_bytes(&book).saturating_add(cpfs_transfer::ciphertext_size(blob.size));
+        if placing.len() >= MAX_PLACING || theirs >= MAX_PLACING_PER_SENDER || after > XFER_QUOTA {
+            return Err("op.busy");
+        }
+        Ok(())
+    }
+
+    /// The next download asked of this device, sealed now that a place to send it is free;
+    /// one a round, so sealing a large file never holds a round up long.
+    async fn seal_next<C: Channel, K: Keyring>(
+        &self,
+        at: &Round<'_, C, K>,
+    ) -> Result<(), RuntimeError> {
+        let next = {
+            let mut book = self.lock();
+            if book.sending.len() >= MAX_SENDING {
+                return Ok(());
+            }
+            book.waiting.pop_front()
+        };
+        let Some((op, _)) = next else {
+            return Ok(());
+        };
+        let OpKind::Download { path, expect } = &op.kind else {
+            return Ok(());
+        };
+        let share = match self.still_allowed(at, &op) {
+            Ok(share) => share,
+            Err(code) => return self.reply(at, &op, Outcome::Error(code.to_owned())),
+        };
+        let sealing = Sealing {
+            area: &self.area,
+            keyring: at.keyring,
+            epoch: at.epoch,
+            me: self.me,
+        };
+        match share_ops::download(&share, path, expect.as_ref(), op.id, &sealing) {
+            Ok(job) => {
+                let mut book = self.lock();
+                if Self::xfer_bytes(&book).saturating_add(job.bytes()) > XFER_QUOTA {
+                    drop(book);
+                    job.finish(&self.area);
+                    return self.reply(at, &op, Outcome::Error("op.busy".to_owned()));
+                }
+                book.sending
+                    .push_back((job, Sending::Answer(Box::new(op.clone()))));
+                Ok(())
+            }
+            Err(code) => self.reply(at, &op, Outcome::Error(code.to_owned())),
+        }
+    }
+
     /// Content is up: a download's answer goes, or an upload's operation can go.
     fn sent<C: Channel, K: Keyring>(
         &self,
@@ -1723,6 +2200,11 @@ impl Remote {
         job.finish(&self.area);
         match why {
             Sending::Answer(op) => {
+                // Still allowed now, not only when it was asked (security review of S3, F5).
+                if let Err(code) = self.still_allowed(at, &op) {
+                    self.lock().doomed.push_back((name, digest));
+                    return self.reply(at, &op, Outcome::Error(code.to_owned()));
+                }
                 self.lock().answered.push((name, digest, Some(op.from), id));
                 self.reply(at, &op, Outcome::Blob(blob))
             }
@@ -1776,14 +2258,18 @@ impl Remote {
         let opened = job.open(&self.area, at.keyring);
         match why {
             Receiving::Place(placing) => {
-                let Placing { op, share, path } = *placing;
-                let outcome = match opened {
-                    Ok(mut plain) => {
+                let Placing { op, path, .. } = *placing;
+                let outcome = match (opened, self.still_allowed(at, &op)) {
+                    (Ok(plain), Err(code)) => {
+                        self.area.release(plain);
+                        Outcome::Error(code.to_owned())
+                    }
+                    (Ok(mut plain), Ok(share)) => {
                         let placed = share_ops::place(&share, &path, &mut plain);
                         self.area.release(plain);
                         placed.unwrap_or_else(|code| Outcome::Error(code.to_owned()))
                     }
-                    Err(e) => Outcome::Error(e.code().to_owned()),
+                    (Err(e), _) => Outcome::Error(e.code().to_owned()),
                 };
                 self.reply(at, &op, outcome)
             }
