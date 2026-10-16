@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core-types", "crates/path-model", "crates/identity-crypto", "crates/channel", "crates/index", "crates/sync-engine", "crates/platform-adapters", "crates/sim-harness", "crates/depot", "crates/transfer", "crates/core-runtime", "crates/agent-desktop"]
+members = ["crates/core-types", "crates/path-model", "crates/identity-crypto", "crates/channel", "crates/index", "crates/sync-engine", "crates/platform-adapters", "crates/sim-harness", "crates/depot", "crates/transfer", "crates/browse", "crates/core-runtime", "crates/agent-desktop"]
 exclude = ["spikes"]
 resolver = "3"
 
@@ -20,6 +20,7 @@ cpfs-platform-adapters = { path = "crates/platform-adapters" }
 cpfs-sim-harness = { path = "crates/sim-harness" }
 cpfs-depot = { path = "crates/depot" }
 cpfs-transfer = { path = "crates/transfer" }
+cpfs-browse = { path = "crates/browse" }
 cpfs-core-runtime = { path = "crates/core-runtime" }
 
 [workspace.lints.rust]

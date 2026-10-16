@@ -1,0 +1,20 @@
+[package]
+name = "cpfs-browse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Shares, browsing and remote operations between the devices of a fleet (CAPABILITY-MAP browse, ADR-010)."
+
+[dependencies]
+cpfs-core-types.workspace = true
+cpfs-path-model.workspace = true
+cpfs-identity-crypto.workspace = true
+cpfs-channel.workspace = true
+cpfs-transfer.workspace = true
+
+[dev-dependencies]
+proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

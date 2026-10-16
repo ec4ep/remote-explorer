@@ -87,11 +87,12 @@ pub fn parse_segment_name(name: &ObjectName, item: SyncItemId) -> Option<Segment
     (parts.next().is_none() && place.from <= place.to).then_some(place)
 }
 
-/// The item key of `epoch` wrapped to `recipient`, written by the hub.
+/// The fleet key of `epoch` wrapped to `recipient`, written by the trust root.
 pub fn fleet_keywrap_name(epoch: u64, recipient: DeviceId) -> Result<ObjectName, ChannelError> {
     ObjectName::parse(&format!("hub/fleet/kw/{epoch:016x}/{recipient}"))
 }
 
+/// The item key of `epoch` wrapped to `recipient`, written by the hub.
 pub fn keywrap_name(
     item: SyncItemId,
     epoch: u64,

@@ -133,13 +133,15 @@ Không bước nào được panic (AC-08).
 | 6 | `trust_list` | Gốc tin cậy | Khóa fleet | `fleet/` |
 | 7 | `join_request` | Máy mới | Không mã hóa | `fleet/` |
 | 8 | `vouch` | Máy đã mời | Khóa fleet | `fleet/` |
-| 9 | `snapshot` | Máy chủ của root | Khóa fleet | `snap/` |
+| 9 | `snapshot` | Máy chủ của root; từ ADR-010: bản tóm tắt share của máy đó | Khóa fleet | `snap/`; nay `dev/<máy>/browse/s-<n>` |
 | 10 | `dl_request` | Máy muốn tải | Khóa fleet | `req/` |
 | 11 | `dl_response` | Máy có file | Khóa fleet | `req/` |
 | 12 | `presence` | Chủ của nó | — (body rỗng) | `presence/` |
 | 13 | `invitation` | Máy mời | Không mã hóa, có `inv_mac` | `fleet/` |
 | 14 | `tl_head` | Gốc tin cậy | Khóa fleet | `fleet/` |
 | 15 | `hub_takeover` | Gốc tin cậy | Không mã hóa (chỉ có ID mờ) | `fleet/` |
+| 16 | `remote_op` | Máy gửi lệnh (ADR-010 §3) | Khóa fleet | `dev/<từ>/ops/<tới>/<id>` |
+| 17 | `remote_op_result` | Máy đã nhận lệnh | Khóa fleet | `dev/<tới>/opres/<từ>/<id>` |
 | — | blob (`CPB1`) | Thành viên | Khóa item (khóa fleet với tải lẻ) | `blob/`, `req/` |
 
 ## 5. Schema của body
@@ -255,6 +257,21 @@ Các quy ước chung:
 | `hub_takeover` (ký bởi gốc tin cậy) | `{ "item": "…", "new_hub": "…", "term": 4, "last_valid_seq": 1181, "last_valid_seg_hash": "…" }` |
 | `keywrap` | Ciphertext HPKE của khóa 32 byte |
 
+### 5.6 Thư mục chia sẻ và lệnh từ xa (ADR-010, crate `browse`)
+
+Body nhị phân, không phải JSON: byte đầu là version `1`; số nguyên big-endian độ rộng cố định; chuỗi là `len:u32 | UTF-8`. Mọi số đếm và độ dài được kiểm với giới hạn trước khi cấp phát; byte thừa, tag lạ và cờ khác 0/1 bị từ chối, nên mỗi giá trị chỉ có một cách mã hóa.
+
+| Object | Body |
+|---|---|
+| `snapshot` (tóm tắt share) | `at_ms:i64 \| n:u32 (≤ 64) \| n × (share16 \| label:str ≤ 256 \| quyền:u8)`; quyền: bit 0 sửa, bit 1 gắn, bit khác phải 0. Không bao giờ có đường dẫn trên đĩa |
+| `remote_op` | `id16 \| từ32 \| tới32 \| share16 \| phát_hành_ms:i64 \| hết_hạn_ms:i64 \| loại:u8 \| tham số`. Loại 1 `List`: `dir:str ≤ 32 768` (đường dẫn tương đối trong share, `""` là root) |
+| `remote_op_result` | `id16 \| máy_hỏi32 \| xong_ms:i64 \| kết_quả:u8 \| …`. Kết quả 1 `Listed`: `bị_cắt:u8 \| không_utf8:u32 \| n:u32 (≤ 20 000) \| n × (tên:str ≤ 1 024 \| loại:u8 (1 file, 2 thư mục, 3 symlink, 4 khác) \| dev:u64 \| ino:u64 \| size:u64 \| mtime_ns:i64)`. Kết quả 2 `Error`: `mã:str ≤ 64`, chỉ `[a-z0-9._]` |
+
+- **Domain:** scope fleet, `term = 0`. `object` là `id` của lệnh (với `remote_op` và `remote_op_result`), hoặc `0⁸ ‖ n:u64` (với bản tóm tắt thứ `n`).
+- **Mở một object:** tác giả trong envelope phải là máy mà tên trên depot nêu, và là gốc tin cậy hoặc thành viên **active** của trust list máy nhận đang giữ. `trust_n` không lớn hơn của máy nhận (lớn hơn thì theo trust list trước). Máy nhận phải có khóa fleet của epoch đó. Body phải nói đúng như tên: `id`, `từ`, `tới` hay `máy_hỏi`.
+- **Máy đích chỉ làm khi:** lệnh gửi cho nó; `0 < hết_hạn − phát_hành ≤ 24 h`; `phát_hành ≤ bây_giờ + 10 phút`; chưa hết hạn; `id` chưa từng làm (lưu bền tới khi hết hạn quá 10 phút); share đang được chia sẻ trên chính máy đó; path qua được `RelPath` và profile tên của máy đó (tên `.cpfs*` không bao giờ tới được). Sai một điều thì trả `Error` với mã `op.*` hay `path.*`, không chạm đĩa.
+- **Tên trên depot không bao giờ dùng lại**, kể cả sau khi xóa. Vì vậy mỗi bản tóm tắt lấy số `n` kế tiếp, và bản cũ bị xóa sau khi bản mới đã lên.
+
 ## 6. Idempotency, thứ tự, không kẹt
 
 Chi tiết ở ADR-004 §3, §6, §8.
@@ -344,7 +361,9 @@ Mã có dạng `<nhóm>.<tên>` (CT7). Chỉ được thêm, không được đ�
 | `batch` | 1 MiB, tối đa 1 000 đề xuất |
 | `segment` | 4 MiB, tối đa 5 000 sự kiện |
 | `checkpoint` | 16 MiB mỗi phần, tối đa 4 096 phần |
-| `snapshot` | 64 MiB |
+| `snapshot` | 64 MiB; bản tóm tắt share 8 MiB, tối đa 64 share |
+| `remote_op` | 1 MiB |
+| `remote_op_result` | 8 MiB; danh sách tối đa 20 000 mục và 7 MiB, quá thì cắt và báo `bị_cắt` |
 | `name`, path | PM1, PM2 |
 | Đoạn STREAM | 64 KiB bản rõ |
 | Chunk upload, khúc download | Bắt đầu từ 1 MiB, tăng tới 16 MiB theo throughput đo được; bội số của 256 KiB (ADR-004 §1) |

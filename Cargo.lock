@@ -180,6 +180,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpfs-browse"
+version = "0.1.0"
+dependencies = [
+ "cpfs-channel",
+ "cpfs-core-types",
+ "cpfs-identity-crypto",
+ "cpfs-path-model",
+ "cpfs-transfer",
+ "proptest",
+]
+
+[[package]]
 name = "cpfs-channel"
 version = "0.1.0"
 dependencies = [
