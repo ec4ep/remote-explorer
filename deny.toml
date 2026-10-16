@@ -48,17 +48,18 @@ deny = [
   # Chiều phụ thuộc theo CAPABILITY-MAP §2–3 (đã duyệt ở G1.3). Mỗi dòng: chỉ những crate trong
   # `wrappers` được phụ thuộc trực tiếp vào crate đó. core-types được mọi crate dùng, nên không có dòng.
   { name = "cpfs-path-model", wrappers = ["cpfs-index", "cpfs-platform-adapters", "cpfs-scanner", "cpfs-sync-engine", "cpfs-browse", "cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3" },
-  { name = "cpfs-identity-crypto", wrappers = ["cpfs-transfer", "cpfs-browse", "cpfs-core-runtime", "cpfs-depot"], reason = "CAPABILITY-MAP §3" },
+  { name = "cpfs-identity-crypto", wrappers = ["cpfs-transfer", "cpfs-browse", "cpfs-core-runtime", "cpfs-depot", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3; sim-harness chỉ trong test (S-OQ7, duyệt 2026-10-16)" },
   { name = "cpfs-channel", wrappers = ["cpfs-transfer", "cpfs-browse", "cpfs-core-runtime", "cpfs-sim-harness", "cpfs-depot"], reason = "CAPABILITY-MAP §3" },
   { name = "cpfs-index", wrappers = ["cpfs-scanner", "cpfs-sync-engine", "cpfs-transfer", "cpfs-browse", "cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3" },
   { name = "cpfs-platform-adapters", wrappers = ["cpfs-scanner", "cpfs-transfer", "cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3" },
-  { name = "cpfs-scanner", wrappers = ["cpfs-core-runtime"], reason = "CAPABILITY-MAP §3 (sim-harness thêm vào nếu S-OQ7 được duyệt)" },
+  { name = "cpfs-scanner", wrappers = ["cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3; sim-harness chỉ trong test (S-OQ7, duyệt 2026-10-16)" },
   { name = "cpfs-sync-engine", wrappers = ["cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3" },
-  { name = "cpfs-transfer", wrappers = ["cpfs-browse", "cpfs-core-runtime"], reason = "CAPABILITY-MAP §3 (sim-harness thêm vào nếu S-OQ7 được duyệt)" },
+  { name = "cpfs-transfer", wrappers = ["cpfs-browse", "cpfs-core-runtime", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3; sim-harness chỉ trong test (S-OQ7, duyệt 2026-10-16)" },
   { name = "cpfs-browse", wrappers = ["cpfs-core-runtime"], reason = "CAPABILITY-MAP §3" },
-  { name = "cpfs-core-runtime", wrappers = ["cpfs-agent-desktop", "cpfs-core-ffi"], reason = "CAPABILITY-MAP §3 (sim-harness thêm vào nếu S-OQ7 được duyệt)" },
-  { name = "cpfs-agent-desktop", wrappers = [], reason = "binary, không ai được phụ thuộc vào" },
-  { name = "cpfs-core-ffi", wrappers = [], reason = "cdylib cho Android, không ai được phụ thuộc vào" },
+  { name = "cpfs-core-runtime", wrappers = ["cpfs-agent-desktop", "cpfs-core-ffi", "cpfs-sim-harness"], reason = "CAPABILITY-MAP §3; sim-harness chỉ trong test (S-OQ7, duyệt 2026-10-16)" },
+  # cpfs-agent-desktop (binary) và cpfs-core-ffi (cdylib) không có dòng: `wrappers = []` cấm cả
+  # chính crate đó (đã kiểm 2026-10-15); một binary không có lib để ai phụ thuộc vào. Chủ dự án
+  # duyệt bỏ hai dòng ngày 2026-10-16.
 ]
 
 [sources]

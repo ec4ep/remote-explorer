@@ -44,7 +44,7 @@
 | `agent-desktop` | Host trên Ubuntu (`systemd --user` + linger) và Windows (process của user lúc logon); file cấu hình; Web UI chỉ bind `127.0.0.1` (trạng thái, conflict, thùng rác, browse, pairing, đăng nhập OAuth loopback) | `core-runtime` | A2, D6, B4, B5, `03` mục 4 và 5 |
 | `core-ffi` | Lớp UniFFI bọc `core-runtime` cho Kotlin | `core-runtime` | D10, `04` mục 2.1 (UniFFI chạy trên máy thật) |
 | `android-app` | App Kotlin/Compose: WorkManager periodic, UIDT "Sync ngay", FGS ngắn (**không** có service thường trú); hướng dẫn cấp All files access và chỉnh cài đặt ColorOS; OAuth trên Android; hiển thị "lần sync cuối"; xử lý window insets | `core-ffi` | D10, A2, A3, A6, B1–B3, R8, `04` mục 2 |
-| `sim-harness` | *(chỉ dùng trong test)* Mô phỏng 3 thiết bị với clock, network và FS giả; sinh chuỗi thao tác ngẫu nhiên; kiểm các bất biến I1–I5 | `sync-engine`, `index`, `path-model`, cùng bản giả của `channel` và `platform-adapters` | HANDOFF 5.2 |
+| `sim-harness` | *(chỉ dùng trong test)* Mô phỏng 3 thiết bị với clock, network và FS giả; sinh chuỗi thao tác ngẫu nhiên; kiểm các bất biến I1–I5 | `sync-engine`, `index`, `path-model`, cùng bản giả của `channel` và `platform-adapters`; từ S-OQ7 (duyệt 2026-10-16, D48) cả `scanner`, `transfer`, `core-runtime`, `identity-crypto` thật | HANDOFF 5.2 |
 
 ## 3. Đồ thị phụ thuộc (chỉ một chiều, không có vòng)
 
@@ -55,7 +55,7 @@ core-types ─┬─► path-model ─┬─► index ────────�
             └─► channel ───────────────────────────┴─► transfer ─────┤                 └─► core-ffi ─► android-app
                                                         └─► browse ──┘
 depot (binary trên Windows) ─► core-types, identity-crypto, channel (kiểu giao thức)
-sim-harness (chỉ test) ─► sync-engine, index, path-model, bản giả của channel và platform-adapters
+sim-harness (chỉ test) ─► sync-engine, index, path-model, bản giả của channel và platform-adapters; từ S-OQ7: scanner, transfer, core-runtime, identity-crypto
 ```
 
 ## 4. Thứ tự build (làm phần rủi ro trước, tôn trọng phụ thuộc)

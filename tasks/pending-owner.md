@@ -21,6 +21,8 @@ Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39
 
 ## Cần chủ dự án duyệt (gom 2026-10-15)
 
+> **2026-10-16: chủ dự án duyệt cả bảng (D48).** Floor-guard `8e8c74b`; `deny.toml` và S-OQ7 commit riêng sau đó. H8 vẫn chờ depot thật chạy trên Windows; agent báo trước khi gửi dữ liệu giả.
+
 | Mục | Đề xuất của agent | Vì sao cần duyệt |
 |---|---|---|
 | Che chuỗi bí mật trong báo cáo của floor-guard | `tools/floor-guard.mjs` dòng 107 chỉ che chuỗi ≥ 20 ký tự có **cả chữ lẫn số**. Token chỉ gồm chữ không bị che: ca đối chứng G30 (token giả ngẫu nhiên) fail khoảng 0,2% số lần chạy, đã gặp một lần ở `check.sh task` 2026-10-15 (chạy lại thì qua). Đề xuất: che mọi chuỗi ≥ 20 ký tự có chữ và (có số **hoặc** dài ≥ 32), và cho G30 thêm một token chỉ gồm chữ. Đây là siết bar | Mọi sửa đổi file guard đều bị chính guard chặn (`guard-changed`), phải chủ dự án review và commit riêng |
