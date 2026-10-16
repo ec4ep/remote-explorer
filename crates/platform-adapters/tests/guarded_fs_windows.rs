@@ -27,8 +27,15 @@ fn item(n: u8) -> SyncItemId {
 fn now() -> CivilDateTime {
     CivilDateTime::new(2026, 10, 16, 12, 0, 0).unwrap()
 }
+/// Runs `line` through `cmd /C` exactly as written: Rust's own argument quoting (`\"`) is not
+/// something `cmd` understands (first owner run, 2026-10-16).
 fn cmd(line: &str) {
-    let status = Command::new("cmd").args(["/C", line]).status().unwrap();
+    use std::os::windows::process::CommandExt;
+    let status = Command::new("cmd")
+        .raw_arg("/C")
+        .raw_arg(line)
+        .status()
+        .unwrap();
     assert!(status.success(), "{line}");
 }
 fn read(mut file: fs::File) -> String {
