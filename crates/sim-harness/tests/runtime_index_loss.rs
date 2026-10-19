@@ -92,3 +92,21 @@ fn a_restarted_hub_goes_on_from_its_store() {
     assert_eq!(tree.len(), 2, "{tree:?}");
     assert_eq!(w.fs(1).unwrap().tree(), tree);
 }
+
+/// Found by the deep random runs: a delete still on its way when the index goes is sent again
+/// by the new index; the hub takes the first, finds the second stale, and the device takes up
+/// the deletion instead of waiting on a rebuild nobody does.
+#[test]
+fn a_delete_sent_twice_across_an_index_loss_settles() {
+    let mut w = RuntimeWorld::new(&[DeviceKind::Ubuntu, DeviceKind::Windows]).unwrap();
+    create(&mut w, 0, "D", Some(1));
+    w.sync(0).unwrap();
+    w.hub().unwrap();
+    assert!(w.user(0, &UserOp::Delete { path: "D".into() }));
+    w.sync(0).unwrap();
+    w.lose_index(0).unwrap();
+    w.sync(0).unwrap();
+    settled(&mut w);
+    assert!(w.fs(0).unwrap().tree().is_empty());
+    assert!(w.fs(1).unwrap().tree().is_empty());
+}

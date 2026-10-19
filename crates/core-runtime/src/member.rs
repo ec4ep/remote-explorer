@@ -999,7 +999,12 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 self.unmap(p.entry);
                 self.set_synced(p.entry, None);
             }
-            AfterReject::Refetch | AfterReject::Recreate => {
+            // `proposal.stale`, `entry.unknown`: this device's record of the entry is behind
+            // what it proposed before (an index lost while a proposal was on its way, R3). It
+            // is dropped, and the next round compares the disk with the canonical state again,
+            // from its latest version: the same is taken up, anything else goes out as a new
+            // item, kept beside the canonical one (ADR-008 §6).
+            AfterReject::Refetch | AfterReject::Recreate | AfterReject::Rebuild => {
                 self.unmap(p.entry);
                 self.set_synced(p.entry, None);
             }
@@ -1015,9 +1020,6 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     self.map(id, entry);
                     self.set_synced(entry, Some(synced));
                 }
-            }
-            AfterReject::Rebuild => {
-                self.findings.insert("rebuild".into());
             }
             AfterReject::Hold(code) => {
                 self.findings.insert(format!("hold {}", code.code()));
