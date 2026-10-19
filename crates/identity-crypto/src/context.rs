@@ -57,6 +57,16 @@ impl EpochKey {
             bytes: Zeroizing::new(bytes),
         })
     }
+    /// A second handle on the same key, for work done beside its owner (sealing on another
+    /// thread, D62); the copy is zeroized when dropped like the first.
+    pub fn duplicate(&self) -> Self {
+        Self {
+            root: self.root,
+            scope: self.scope,
+            epoch: self.epoch,
+            bytes: Zeroizing::new(*self.bytes),
+        }
+    }
     pub(crate) fn for_domain(&self, domain: &Domain) -> Result<&[u8; 32], CryptoError> {
         domain.validate()?;
         if self.root != domain.root || self.scope != domain.scope || self.epoch != domain.epoch {

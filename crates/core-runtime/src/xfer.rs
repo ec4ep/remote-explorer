@@ -14,7 +14,8 @@ use cpfs_channel::{
     Channel, ChunkSizer,
     proto::{Digest, ObjectName},
 };
-use cpfs_core_types::{Classify, Clock, MonoTime, SyncItemId};
+use cpfs_core_types::{Classify, Clock, DeviceId, MonoTime, SyncItemId};
+use cpfs_identity_crypto::{EpochKey, PublicIdentity, Scope};
 use cpfs_platform_adapters::guarded_fs::{GuardError, GuardedRoot, Scratch};
 use cpfs_transfer::{
     Keyring, Progress, Upload, ciphertext_size, digest_of, fetch_blob_until, send_blob_until,
@@ -23,6 +24,42 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
 };
+
+/// The one fleet key a sealing thread needs, its own copy (D62): the rounds go on with the
+/// keyring while a large file is sealed beside them.
+pub(crate) struct FleetSealKey {
+    root: DeviceId,
+    epoch: u64,
+    key: EpochKey,
+}
+
+impl FleetSealKey {
+    pub(crate) fn of(keyring: &impl Keyring, epoch: u64) -> Option<Self> {
+        Some(Self {
+            root: keyring.root(),
+            epoch,
+            key: keyring.key(Scope::Fleet, epoch)?.duplicate(),
+        })
+    }
+}
+
+impl Keyring for FleetSealKey {
+    fn root(&self) -> DeviceId {
+        self.root
+    }
+    fn key(&self, scope: Scope, epoch: u64) -> Option<&EpochKey> {
+        (scope == Scope::Fleet && epoch == self.epoch).then_some(&self.key)
+    }
+    fn trust_n(&self) -> u64 {
+        0
+    }
+    fn member(&self, _device: DeviceId) -> Option<PublicIdentity> {
+        None
+    }
+    fn hub(&self, _item: SyncItemId, _term: u64) -> Option<PublicIdentity> {
+        None
+    }
+}
 
 /// The marker of the working area.
 const AREA: SyncItemId = SyncItemId::from_bytes([0xfe; 16]);
@@ -287,5 +324,34 @@ impl Incoming {
     /// Gives its working file back to the area.
     pub(crate) fn finish(self, area: &Area) {
         area.release(self.cipher);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Fleet;
+    use cpfs_identity_crypto::{Identity, TrustState};
+
+    #[test]
+    fn a_seal_key_is_only_the_fleet_key_of_its_epoch() {
+        let root = Identity::from_secrets([1; 32], [2; 32]);
+        let device = root.public().device_id();
+        let mut fleet = Fleet::new(root.public(), TrustState::for_root(&root));
+        let key = EpochKey::from_bytes(device, Scope::Fleet, 3, [7; 32]).unwrap();
+        fleet.add_key(Scope::Fleet, 3, key);
+        assert!(FleetSealKey::of(&fleet, 2).is_none());
+        let seal = FleetSealKey::of(&fleet, 3).unwrap();
+        assert_eq!(seal.root(), device);
+        assert!(seal.key(Scope::Fleet, 3).is_some());
+        assert!(seal.key(Scope::Fleet, 4).is_none());
+        assert!(
+            seal.key(Scope::Item(SyncItemId::from_bytes([1; 16])), 3)
+                .is_none()
+        );
+        // Nothing else of the keyring comes along.
+        assert_eq!(seal.trust_n(), 0);
+        assert!(seal.member(device).is_none());
+        assert!(seal.hub(SyncItemId::from_bytes([1; 16]), 1).is_none());
     }
 }

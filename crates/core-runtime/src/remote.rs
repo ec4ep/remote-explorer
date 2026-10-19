@@ -12,8 +12,8 @@
 use crate::{
     RuntimeError,
     agent::{Here, private_dir},
-    share_ops::{self, Sealing},
-    xfer::{Area, Incoming, Outgoing, claim},
+    share_ops,
+    xfer::{Area, FleetSealKey, Incoming, Outgoing, claim},
 };
 use cpfs_browse::{
     BlobRef, BrowseError, Entry, ItemInfo, Listed, MAX_ITEMS, MAX_LABEL, MAX_LOCAL_PATH, MAX_PATH,
@@ -103,6 +103,22 @@ const MAX_SENDING: usize = 2;
 /// Uploads of other devices being received at once, and from one device.
 const MAX_PLACING: usize = 4;
 const MAX_PLACING_PER_SENDER: usize = 2;
+/// Files sealed at once on threads beside the rounds (D62).
+const MAX_SEALERS: usize = 2;
+
+/// Content being sealed on a thread, and what it is for.
+struct Sealer {
+    done: std::thread::JoinHandle<Result<Outgoing, &'static str>>,
+    why: Sealed,
+}
+
+enum Sealed {
+    /// The answer to another device's download.
+    Answer(Box<RemoteOp>),
+    /// The content of this device's upload.
+    Ask(OpId),
+}
+
 /// Bytes the working area may hold for all transfers together.
 const XFER_QUOTA: u64 = 2 * 1024 * 1024 * 1024;
 /// Answers waiting for the depot above this size are sent at once, not at the round's end.
@@ -359,6 +375,8 @@ struct Book {
     /// On the root: revoked devices with nothing of the remote features left on the depot.
     cleaned: Vec<DeviceId>,
     sending: VecDeque<(Outgoing, Sending)>,
+    /// Content being sealed on threads beside the rounds (D62).
+    sealers: Vec<Sealer>,
     receiving: VecDeque<(Incoming, Receiving)>,
     /// Downloads asked of this device, sealed one at a time once a place to send is free.
     waiting: VecDeque<(RemoteOp, Share)>,
@@ -643,7 +661,8 @@ pub struct Remote {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     app_trash: bool,
     clock: Arc<dyn Clock>,
-    area: Area,
+    /// Shared with the sealing threads (D62).
+    area: Arc<Area>,
     book: Mutex<Book>,
 }
 
@@ -748,7 +767,7 @@ impl Remote {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             app_trash: setup.app_trash,
             clock: setup.clock,
-            area,
+            area: Arc::new(area),
             book: Mutex::new(Book {
                 store,
                 shares,
@@ -767,6 +786,7 @@ impl Remote {
                 unsent,
                 deferred: Vec::new(),
                 doomed: VecDeque::new(),
+                sealers: Vec::new(),
                 cleaned,
                 sending: VecDeque::new(),
                 receiving: VecDeque::new(),
@@ -1378,6 +1398,7 @@ impl Remote {
             self.catch_up(at).await?;
         }
         self.publish(at).await?;
+        self.harvest(at)?;
         self.prepare(at)?;
         self.send(at).await?;
         self.follow(at).await?;
@@ -1396,6 +1417,7 @@ impl Remote {
         Ok(busy
             || !book.outbound.is_empty()
             || !book.sending.is_empty()
+            || !book.sealers.is_empty()
             || !book.receiving.is_empty())
     }
 
@@ -1911,11 +1933,15 @@ impl Remote {
         Ok(())
     }
 
-    /// Uploads whose content arrived from the UI: sealed under the fleet key and handed to the
-    /// transfers; the operation goes once the content is on the depot.
+    /// Uploads whose content arrived from the UI go to be sealed under the fleet key on a thread
+    /// beside the rounds; once sealed they join the transfers, and the operation goes once the
+    /// content is on the depot (D62).
     fn prepare<C: Channel, K: Keyring>(&self, at: &Round<'_, C, K>) -> Result<(), RuntimeError> {
         loop {
             let mut book = self.lock();
+            if book.sealers.len() >= MAX_SEALERS {
+                return Ok(());
+            }
             let Some(o) = book
                 .outbound
                 .iter_mut()
@@ -1929,34 +1955,92 @@ impl Remote {
             else {
                 return Ok(());
             };
-            let sealed = xfer_name(self.me, id)
-                .map_err(RuntimeError::from)
-                .and_then(|name| {
-                    Outgoing::seal(
-                        &self.area,
-                        plain.file(),
-                        size,
-                        at.keyring,
-                        at.epoch,
-                        id,
-                        name,
-                    )
-                });
-            self.area.release(plain);
-            match sealed {
-                Ok(job) => {
-                    o.view.state = OpState::Sending;
-                    book.sending.push_back((job, Sending::Ask));
-                }
-                Err(e) => {
-                    let Some(i) = book.outbound.iter().position(|o| o.view.id == id) else {
-                        return Ok(());
-                    };
-                    let o = book.outbound.remove(i);
-                    book.retire(&self.area, o, OpState::Failed(e.code().to_owned()));
+            let key = FleetSealKey::of(at.keyring, at.epoch);
+            let (epoch, name) = (at.epoch, xfer_name(self.me, id));
+            let started = self.spawn_seal(Sealed::Ask(id), move |area| {
+                let key = key.ok_or(BrowseError::MissingKey.code())?;
+                let name = name.map_err(|e| e.code())?;
+                let sealed = Outgoing::seal(area, plain.file(), size, &key, epoch, id, name);
+                area.release(plain);
+                sealed.map_err(|e| e.code())
+            });
+            match started {
+                Ok(sealer) => book.sealers.push(sealer),
+                Err(code) => {
+                    if let Some(i) = book.outbound.iter().position(|o| o.view.id == id) {
+                        let o = book.outbound.remove(i);
+                        book.retire(&self.area, o, OpState::Failed(code.to_owned()));
+                    }
                 }
             }
         }
+    }
+
+    /// Runs `work` on a thread of its own with the working area; `why` says what to do with
+    /// the sealed content once it is done.
+    fn spawn_seal(
+        &self,
+        why: Sealed,
+        work: impl FnOnce(&Area) -> Result<Outgoing, &'static str> + Send + 'static,
+    ) -> Result<Sealer, &'static str> {
+        let area = Arc::clone(&self.area);
+        std::thread::Builder::new()
+            .name("cpfs-seal".into())
+            .spawn(move || work(&area))
+            .map(|done| Sealer { done, why })
+            .map_err(|_| "op.seal_thread")
+    }
+
+    /// Content sealed since the last round: a download's answer joins the transfers within the
+    /// working area's quota, an upload's content joins them with its operation.
+    fn harvest<C: Channel, K: Keyring>(&self, at: &Round<'_, C, K>) -> Result<(), RuntimeError> {
+        let finished: Vec<Sealer> = {
+            let mut book = self.lock();
+            let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut book.sealers)
+                .into_iter()
+                .partition(|s| s.done.is_finished());
+            book.sealers = running;
+            done
+        };
+        for sealer in finished {
+            let sealed = sealer.done.join().unwrap_or(Err("op.seal_failed"));
+            match (sealer.why, sealed) {
+                (Sealed::Answer(op), Ok(job)) => {
+                    let mut book = self.lock();
+                    if Self::xfer_bytes(&book).saturating_add(job.bytes()) > XFER_QUOTA {
+                        drop(book);
+                        job.finish(&self.area);
+                        self.reply(at, &op, Outcome::Error("op.busy".to_owned()))?;
+                    } else {
+                        book.sending.push_back((job, Sending::Answer(op)));
+                    }
+                }
+                (Sealed::Answer(op), Err(code)) => {
+                    self.reply(at, &op, Outcome::Error(code.to_owned()))?;
+                }
+                (Sealed::Ask(id), sealed) => {
+                    let mut book = self.lock();
+                    let Some(i) = book.outbound.iter().position(|o| o.view.id == id) else {
+                        // Given up meanwhile: what was sealed goes.
+                        if let Ok(job) = sealed {
+                            job.finish(&self.area);
+                        }
+                        continue;
+                    };
+                    match sealed {
+                        Ok(job) => {
+                            book.outbound[i].view.state = OpState::Sending;
+                            book.sending.push_back((job, Sending::Ask));
+                        }
+                        Err(code) => {
+                            let o = book.outbound.remove(i);
+                            book.retire(&self.area, o, OpState::Failed(code.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What the UI queued, in order, once its content (if any) is on the depot.
@@ -2229,7 +2313,12 @@ impl Remote {
     ) -> Result<(), RuntimeError> {
         let next = {
             let mut book = self.lock();
-            if book.sending.len() >= MAX_SENDING {
+            let answers = book
+                .sealers
+                .iter()
+                .filter(|s| matches!(s.why, Sealed::Answer(_)))
+                .count();
+            if book.sending.len() + answers >= MAX_SENDING || book.sealers.len() >= MAX_SEALERS {
                 return Ok(());
             }
             book.waiting.pop_front()
@@ -2244,22 +2333,21 @@ impl Remote {
             Ok(share) => share,
             Err(code) => return self.reply(at, &op, Outcome::Error(code.to_owned())),
         };
-        let sealing = Sealing {
-            area: &self.area,
-            keyring: at.keyring,
-            epoch: at.epoch,
-            me: self.me,
+        // Checked here, at once; read and sealed beside the rounds (D62).
+        let (mut file, size) = match share_ops::download_source(&share, path, expect.as_ref()) {
+            Ok(source) => source,
+            Err(code) => return self.reply(at, &op, Outcome::Error(code.to_owned())),
         };
-        match share_ops::download(&share, path, expect.as_ref(), op.id, &sealing) {
-            Ok(job) => {
-                let mut book = self.lock();
-                if Self::xfer_bytes(&book).saturating_add(job.bytes()) > XFER_QUOTA {
-                    drop(book);
-                    job.finish(&self.area);
-                    return self.reply(at, &op, Outcome::Error("op.busy".to_owned()));
-                }
-                book.sending
-                    .push_back((job, Sending::Answer(Box::new(op.clone()))));
+        let key = FleetSealKey::of(at.keyring, at.epoch);
+        let (epoch, id, name) = (at.epoch, op.id, xfer_name(self.me, op.id));
+        let started = self.spawn_seal(Sealed::Answer(Box::new(op.clone())), move |area| {
+            let key = key.ok_or(BrowseError::MissingKey.code())?;
+            let name = name.map_err(|e| e.code())?;
+            Outgoing::seal(area, &mut file, size, &key, epoch, id, name).map_err(|e| e.code())
+        });
+        match started {
+            Ok(sealer) => {
+                self.lock().sealers.push(sealer);
                 Ok(())
             }
             Err(code) => self.reply(at, &op, Outcome::Error(code.to_owned())),

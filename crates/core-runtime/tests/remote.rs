@@ -170,9 +170,11 @@ fn docs(base: &Path) -> std::path::PathBuf {
     docs
 }
 
-/// Rounds of both remote loops, phone first, until `op` is finished.
+/// Rounds of both remote loops, phone first, until `op` is finished. Content is sealed on a
+/// thread beside the rounds (D62): a few short pauses let it finish.
 async fn until_finished(t: &mut Two, op: OpId) -> OpState {
-    for _ in 0..4 {
+    for _ in 0..400 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         t.phone.remote_round().await.unwrap();
         t.root.remote_round().await.unwrap();
         t.phone.remote_round().await.unwrap();

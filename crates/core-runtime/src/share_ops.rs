@@ -2,18 +2,14 @@
 //! checked against this device's name rules, every access through the bounded path layer from
 //! the share's own marked root, a change only on the very entry the sender saw (`expect`),
 //! nothing ever overwritten, and nothing deleted for good: a delete moves to the trash.
-use crate::{
-    agent::Here,
-    xfer::{Area, Outgoing},
-};
+use crate::agent::Here;
 use cpfs_browse::{
-    Entry, EntryKind, MAX_ENTRIES, MAX_TRANSFER, OpId, Outcome, Share, Stamp, fit_listing,
-    local_child, local_path, xfer_name,
+    Entry, EntryKind, MAX_ENTRIES, MAX_TRANSFER, Outcome, Share, Stamp, fit_listing, local_child,
+    local_path,
 };
-use cpfs_core_types::{CivilDateTime, Classify, DeviceId};
+use cpfs_core_types::{CivilDateTime, Classify};
 use cpfs_path_model::{Name, NameKey, ValidPath};
 use cpfs_platform_adapters::guarded_fs::{GuardedRoot, Kind, Meta, Scratch};
-use cpfs_transfer::Keyring;
 use std::path::{Path, PathBuf};
 
 fn open_share(share: &Share) -> Result<GuardedRoot<Here>, &'static str> {
@@ -133,24 +129,14 @@ pub(crate) fn delete(
     Ok(Outcome::Done(None))
 }
 
-/// What sealing content for another device takes: the working area, the fleet key of `epoch`,
-/// and this device (whose name the content goes under).
-pub(crate) struct Sealing<'a, K> {
-    pub(crate) area: &'a Area,
-    pub(crate) keyring: &'a K,
-    pub(crate) epoch: u64,
-    pub(crate) me: DeviceId,
-}
-
-/// A file's content sealed for operation `id`, ready to go to the depot under this device's
-/// name; only a regular file, still as the sender saw it (when it says), within the size limit.
-pub(crate) fn download<K: Keyring>(
+/// The file an operation asks to download, opened, with its size: only a regular file, still
+/// as the sender saw it (when it says), within the size limit. Sealing it is left to a thread
+/// beside the rounds (D62).
+pub(crate) fn download_source(
     share: &Share,
     path: &str,
     expect: Option<&Stamp>,
-    id: OpId,
-    with: &Sealing<'_, K>,
-) -> Result<Outgoing, &'static str> {
+) -> Result<(std::fs::File, u64), &'static str> {
     let root = open_share(share)?;
     let (from, meta) = existing(&root, path)?;
     if meta.kind != Kind::File {
@@ -162,7 +148,7 @@ pub(crate) fn download<K: Keyring>(
     if meta.size > MAX_TRANSFER {
         return Err("op.too_large");
     }
-    let mut file = root.open_read(&from).map_err(|e| e.code())?;
+    let file = root.open_read(&from).map_err(|e| e.code())?;
     // What is sealed is the very file opened, still as it was when checked: same size and
     // modification time (security review of S3, F8).
     let opened = file.metadata().map_err(|_| "fs.io")?;
@@ -175,17 +161,7 @@ pub(crate) fn download<K: Keyring>(
     if size != meta.size || mtime_ns.is_some_and(|m| m != meta.mtime_ns) {
         return Err("op.changed");
     }
-    let name = xfer_name(with.me, id).map_err(|_| "op.name")?;
-    Outgoing::seal(
-        with.area,
-        &mut file,
-        size,
-        with.keyring,
-        with.epoch,
-        id,
-        name,
-    )
-    .map_err(|e| e.code())
+    Ok((file, size))
 }
 
 /// Where an uploaded file goes: a free name in a folder of the share.

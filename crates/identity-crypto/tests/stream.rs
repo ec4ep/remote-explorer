@@ -153,3 +153,44 @@ fn source_changes_bad_manifest_domain_and_reordering_cannot_publish() {
         .is_err()
     );
 }
+
+/// A duplicate key opens what the first sealed, and only within the same binding (D62).
+#[test]
+fn a_duplicate_key_is_the_same_key() {
+    let d = Domain {
+        root: DeviceId::from_bytes([1; 32]),
+        scope: Scope::Fleet,
+        object: [3; 16],
+        epoch: 2,
+        term: 0,
+        trust_n: 0,
+    };
+    let key = EpochKey::from_bytes(d.root, d.scope, d.epoch, [9; 32]).unwrap();
+    let copy = key.duplicate();
+    drop(key);
+    let plain = b"sealed beside the round".to_vec();
+    let mut packet = Vec::new();
+    let sealed = encrypt_blob(
+        &mut Cursor::new(&plain),
+        &mut packet,
+        &copy,
+        &d,
+        plain.len() as u64,
+    )
+    .unwrap();
+    let other = EpochKey::from_bytes(d.root, d.scope, d.epoch, [9; 32]).unwrap();
+    let mut out = Vec::new();
+    decrypt_blob(
+        &mut Cursor::new(&packet),
+        &mut out,
+        &other,
+        &d,
+        sealed.size,
+        sealed.hash,
+    )
+    .unwrap();
+    assert_eq!(out, plain);
+    let mut moved = d.clone();
+    moved.epoch = 3;
+    assert!(encrypt_blob(&mut Cursor::new(&plain), &mut Vec::new(), &copy, &moved, 1).is_err());
+}
