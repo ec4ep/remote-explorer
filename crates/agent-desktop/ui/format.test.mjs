@@ -16,6 +16,10 @@ import {
   formatSize,
   formatTime,
   itemMessage,
+  plainName,
+  trashLine,
+  trashMessage,
+  trashMs,
   joinLocal,
   kindLabel,
   listingLine,
@@ -166,4 +170,23 @@ test("sync folder codes read as sentences, the rest as share messages", () => {
   assert.match(itemMessage("share.not_found"), /Không tìm thấy/);
   assert.equal(itemMessage("x.y"), "Lỗi: x.y");
   assert.equal(opLabel("attach"), "Gắn thư mục đồng bộ");
+});
+
+test("trash entries say when they went and when they go for good", () => {
+  assert.equal(trashMs("2026-10-15 09:30:00"), Date.UTC(2026, 9, 15, 9, 30));
+  assert.ok(Number.isNaN(trashMs(null)));
+  const at = Date.UTC(2026, 9, 15, 9, 30);
+  assert.equal(
+    trashLine({ deleted: "2026-10-15 09:30:00", dir: false, size: 2048 }, 30),
+    `2,0 KB · xóa lúc ${formatTime(at)} · tự xóa hẳn từ ${formatTime(at + 30 * 86_400_000)}`,
+  );
+  assert.equal(trashLine({ deleted: null, dir: true, size: 0 }, 30), "thư mục · không rõ lúc xóa: không tự xóa hẳn");
+  assert.equal(trashMessage("trash.outside_roots"), "Chỗ cũ không thuộc thư mục đồng bộ nào trên máy này.");
+  assert.equal(trashMessage("fs.no_space"), "Máy kia hết chỗ trống.");
+});
+
+test("names in dialogs cannot hide or reverse text", () => {
+  assert.equal(plainName("Bài hát.mp3"), "Bài hát.mp3");
+  assert.equal(plainName("a\nOK\u202Etxt.exe"), "a?OK?txt.exe");
+  assert.equal(plainName("\u2066x\u2069\u200F"), "?x??");
 });

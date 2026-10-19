@@ -18,10 +18,13 @@ import {
   opMessage,
   opPending,
   opStateLine,
+  plainName,
   shareMessage,
   sortEntries,
   stateLine,
   tokenFromHash,
+  trashLine,
+  trashMessage,
 } from "./format.js";
 
 const TOKEN_KEY = "cpfs-ui-token";
@@ -90,13 +93,14 @@ let tab = "overview";
 function show(name) {
   tab = name;
   for (const b of document.querySelectorAll(".tab")) b.classList.toggle("active", b.dataset.tab === name);
-  for (const id of ["overview", "items", "shares", "browse", "audit"]) byId(`tab-${id}`).hidden = id !== name;
+  for (const id of ["overview", "items", "shares", "browse", "audit", "trash"]) byId(`tab-${id}`).hidden = id !== name;
   if (name === "shares") {
     loadShares();
     pick(picker.path);
   }
   if (name === "browse") loadTree();
   if (name === "audit") loadAudit();
+  if (name === "trash") loadTrash();
   if (name === "items") {
     loadItems();
     itemPicker.go(itemPicker.state.path);
@@ -117,6 +121,8 @@ function renderStatus(status) {
   items.replaceChildren();
   if (!status?.agent) return;
   const agent = status.agent;
+  document.querySelector('[data-tab="trash"]').hidden = !agent.app_trash;
+  if (agent.trash_error) me.append(el("div", `Dọn thùng rác: ${agent.trash_error} (sẽ thử lại)`, "warn"));
   me.append(
     el("div", `${kindLabel(agent.kind)} · ${agent.device}${agent.root ? " · máy gốc" : ""}`),
     el("div", `Depot: ${agent.depot}`, "muted"),
@@ -463,8 +469,13 @@ async function track(op, kind, name, place) {
     renderActivity();
     if (state.state === "ready") {
       try {
-        await saveFile(op, name, state.progress.size);
-        item.line = "Đã lưu (thư mục Tải xuống)";
+        if (window.CpfsAndroid) {
+          await saveOnAndroid(op, name, state.progress.size);
+          item.line = "Đã lưu (Download/CPFS)";
+        } else {
+          await saveFile(op, name, state.progress.size);
+          item.line = "Đã lưu (thư mục Tải xuống)";
+        }
       } catch (e) {
         Object.assign(item, { line: opMessage(codeOf(e)), warn: true });
       }
@@ -509,6 +520,26 @@ async function saveFile(op, name, size) {
   await api(`ops/${op}/file`, "DELETE");
 }
 
+/** Downloads waiting for the Android app to save them, by operation (D58). */
+const androidSaves = new Map();
+
+/** The Android app reads the file from the agent itself and saves it under Download/CPFS. */
+function saveOnAndroid(op, name, size) {
+  return new Promise((resolve, reject) => {
+    androidSaves.set(op, { resolve, reject });
+    window.CpfsAndroid.save(op, name, size);
+  });
+}
+
+/** Called by the Android app when a save ends: an empty code means it was saved. */
+window.cpfsAndroidSaved = (op, code) => {
+  const waiting = androidSaves.get(op);
+  if (!waiting) return;
+  androidSaves.delete(op);
+  if (code) waiting.reject(new ApiError(code));
+  else waiting.resolve();
+};
+
 function here() {
   return { device: view.device.id, share: view.share };
 }
@@ -547,7 +578,7 @@ function renameEntry(entry) {
 
 function deleteEntry(entry) {
   const what = entry.kind === "dir" ? "thư mục" : "file";
-  if (!window.confirm(`Chuyển ${what} "${entry.name}" vào thùng rác của máy kia?`)) return;
+  if (!window.confirm(`Chuyển ${what} "${plainName(entry.name)}" vào thùng rác của máy kia?`)) return;
   run("delete", entry.name, { op: "delete", path: childPath(view.dir, entry.name), stamp: entry.stamp });
 }
 
@@ -688,7 +719,7 @@ async function attachHere() {
   const item = select.value;
   if (!item || !view) return;
   const label = select.selectedOptions[0]?.textContent ?? "";
-  if (!window.confirm(`Đồng bộ thư mục "${view.dir}" của máy kia với "${label}"?`)) return;
+  if (!window.confirm(`Đồng bộ thư mục "${plainName(view.dir)}" của máy kia với "${plainName(label)}"?`)) return;
   run("attach", view.dir, { op: "attach", item, path: view.dir });
 }
 
@@ -734,3 +765,62 @@ if (!token) {
   refresh();
   setInterval(refresh, 5000);
 }
+
+// ---- The app's trash (Android, D58)
+
+async function loadTrash() {
+  const list = byId("trash-list");
+  byId("trash-message").textContent = "";
+  try {
+    const data = await api("trash");
+    byId("trash-note").textContent =
+      `Những gì đồng bộ xóa trên máy này nằm ở đây ${data.keep_days} ngày rồi tự xóa hẳn. ` +
+      "Khôi phục đưa mục về chỗ cũ, không ghi đè file nào; rồi nó được đồng bộ lại như file mới.";
+    const cards = data.entries.map((entry) => trashCard(entry, data.keep_days));
+    if (data.more) cards.push(el("p", "Còn nữa: dọn bớt rồi tải lại để xem tiếp.", "muted"));
+    list.replaceChildren(...(cards.length ? cards : [el("p", "Thùng rác trống.", "muted")]));
+  } catch (e) {
+    list.replaceChildren(el("p", trashMessage(codeOf(e)), "warn"));
+  }
+}
+
+function trashCard(entry, keepDays) {
+  const card = el("div", undefined, "card");
+  const restore = button("Khôi phục", async () => {
+    try {
+      const { restored } = await api("trash/restore", "POST", { name: entry.name });
+      byId("trash-message").textContent = "";
+      card.replaceChildren(el("div", `Đã khôi phục: ${restored}`, "muted"));
+    } catch (e) {
+      card.append(el("p", trashMessage(codeOf(e)), "warn"));
+    }
+  }, "small");
+  const purge = button("Xóa hẳn…", async () => {
+    if (!window.confirm(`Xóa hẳn "${plainName(entry.name)}"? Không lấy lại được.`)) return;
+    try {
+      await api("trash/purge", "POST", { name: entry.name });
+      card.remove();
+    } catch (e) {
+      card.append(el("p", trashMessage(codeOf(e)), "warn"));
+    }
+  }, "small");
+  card.append(
+    el("div", entry.name),
+    el("div", entry.path ?? "(không rõ chỗ cũ)", "path"),
+    el("div", trashLine(entry, keepDays), "muted"),
+    row(restore, purge),
+  );
+  return card;
+}
+
+byId("trash-reload").addEventListener("click", loadTrash);
+byId("trash-empty").addEventListener("click", async () => {
+  if (!window.confirm("Xóa hẳn mọi thứ trong thùng rác của app? Không lấy lại được.")) return;
+  try {
+    const { purged, left } = await api("trash/purge", "POST", { all: true });
+    await loadTrash();
+    byId("trash-message").textContent = left ? `Đã xóa ${purged} mục; ${left} mục để lại (đang thay đổi hoặc chứa ổ khác).` : "";
+  } catch (e) {
+    byId("trash-message").textContent = trashMessage(codeOf(e));
+  }
+});

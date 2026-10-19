@@ -1,8 +1,10 @@
-//! The agent inside the Android app (D57), behind six JNI methods of `vn.cpfs.app.Native`:
+//! The agent inside the Android app (D57), behind seven JNI methods of `vn.cpfs.app.Native`:
 //!
 //! - `showKey(config)`: this device's key lines, from a configuration that names at least its
 //!   `state_dir` (the root's key is not known yet when the phone is first set up);
-//! - `uiAddress(config)`: the configuration checked, and the local UI's address with its token;
+//! - `check(config)`: the configuration checked;
+//! - `uiAddress(config)`: the address of the UI this process serves, with its token, once it
+//!   listens (on a port the system picks at each start);
 //! - `markRoot(config)`: the item's folder marked for the item, when it is not yet (the user
 //!   chose it by saving the configuration);
 //! - `run(config, rounds, ui)`: the agent's loop on the calling thread, `rounds` sync rounds or,
@@ -21,7 +23,10 @@ use std::{
     collections::VecDeque,
     fmt,
     io::Write,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU16, Ordering},
+    },
 };
 
 /// Log lines kept for `logs()` until Kotlin reads them; older ones go first.
@@ -31,6 +36,11 @@ static LOG: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// The running loop's shared state, while one runs.
 static RUNNING: Mutex<Option<Arc<ui::Shared>>> = Mutex::new(None);
+
+/// The port this process's UI listens on, 0 while it does not. The system picks it at each
+/// start, and Kotlin learns it only from here: another app cannot sit on a known port and
+/// take the token meant for the agent (security review of D58, H1).
+static UI_PORT: AtomicU16 = AtomicU16::new(0);
 
 /// One log line, kept when the writer goes (`say!`, `say_err!`).
 pub struct Out {
@@ -125,7 +135,8 @@ fn config(text: &str) -> Result<cpfs_core_runtime::AgentConfig, Failed> {
 
 /// The agent's loop; "busy" when one runs already, "stopped" or "done" after it.
 pub fn run(text: &str, rounds: usize, with_ui: bool) -> Result<&'static str, String> {
-    let config = config(text).map_err(|e| e.0)?;
+    let mut config = config(text).map_err(|e| e.0)?;
+    config.ui_port = 0;
     let shared = Arc::new(ui::Shared::default());
     {
         let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -140,8 +151,8 @@ pub fn run(text: &str, rounds: usize, with_ui: bool) -> Result<&'static str, Str
         .map_err(|e| format!("runtime: {e}"));
     let result = runtime.and_then(|runtime| {
         runtime.block_on(async {
-            if with_ui {
-                host::start_ui(&config, &shared).await;
+            if with_ui && let Some(port) = host::start_ui(&config, &shared).await {
+                UI_PORT.store(port, Ordering::SeqCst);
             }
             let interval = config.interval;
             let limit = (rounds > 0).then_some(rounds);
@@ -152,8 +163,19 @@ pub fn run(text: &str, rounds: usize, with_ui: bool) -> Result<&'static str, Str
             }
         })
     });
+    UI_PORT.store(0, Ordering::SeqCst);
     *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = None;
     result
+}
+
+/// The address of the UI this process serves, with its token; `ui.not_ready` while none
+/// listens.
+pub fn ui_address(text: &str) -> Result<String, String> {
+    let config = config(text).map_err(|e| e.0)?;
+    match UI_PORT.load(Ordering::SeqCst) {
+        0 => Err("ui.not_ready".into()),
+        port => host::ui_address(&config, port),
+    }
 }
 
 /// Asks the running loop, if any, to stop.
@@ -204,8 +226,19 @@ pub extern "system" fn Java_vn_cpfs_app_Native_uiAddress<'local>(
     _class: JClass<'local>,
     config_text: JString<'local>,
 ) -> JString<'local> {
+    answer(unowned, |env| Ok(ui_address(&text(env, &config_text)?)?))
+}
+
+#[allow(unsafe_code, reason = "JNI entry point, named for the JVM (D57)")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_vn_cpfs_app_Native_check<'local>(
+    unowned: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    config_text: JString<'local>,
+) -> JString<'local> {
     answer(unowned, |env| {
-        Ok(host::ui_address(&config(&text(env, &config_text)?)?)?)
+        config(&text(env, &config_text)?)?;
+        Ok(String::new())
     })
 }
 
@@ -321,6 +354,38 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_listens_on_a_port_the_system_picks_and_only_while_it_runs() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let base = tempfile::tempdir().unwrap();
+        let text = phone(base.path(), "android");
+        assert_eq!(ui_address(&text).err().as_deref(), Some("ui.not_ready"));
+        let running = {
+            let text = text.clone();
+            std::thread::spawn(move || run(&text, 0, true))
+        };
+        let mut address = Err(String::new());
+        for _ in 0..500 {
+            address = ui_address(&text);
+            if address.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let address = address.unwrap();
+        // Not the configured port (1): the one the system gave.
+        let port: u16 = address
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|rest| rest.split('/').next())
+            .and_then(|p| p.parse().ok())
+            .unwrap();
+        assert!(port > 1);
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
+        stop();
+        assert_eq!(running.join().unwrap(), Ok("stopped"));
+        assert_eq!(ui_address(&text).err().as_deref(), Some("ui.not_ready"));
+    }
+
+    #[test]
     fn the_log_keeps_the_newest_lines() {
         let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         for i in 0..LOG_LINES + 10 {
@@ -396,8 +461,14 @@ mod jvm {
             assert!(call(env, |u, c| Java_vn_cpfs_app_Native_showKey(u, c, input)).is_err());
 
             let input = JString::from_str(env, &phone)?;
+            let checked = call(env, |u, c| Java_vn_cpfs_app_Native_check(u, c, input));
+            assert_eq!(checked.as_deref(), Ok(""));
+            let input = JString::from_str(env, "kind = android\n")?;
+            assert!(call(env, |u, c| Java_vn_cpfs_app_Native_check(u, c, input)).is_err());
+            // No UI listens in this process yet: no address to give.
+            let input = JString::from_str(env, &phone)?;
             let address = call(env, |u, c| Java_vn_cpfs_app_Native_uiAddress(u, c, input));
-            assert!(address.unwrap().starts_with("http://127.0.0.1:1/#token="));
+            assert!(address.is_err());
 
             // The folder is marked once, then found marked; another item's folder is refused.
             for _ in 0..2 {

@@ -17,6 +17,7 @@
       <button type="button" data-tab="shares" class="tab">Thư mục chia sẻ</button>
       <button type="button" data-tab="browse" class="tab">Duyệt máy khác</button>
       <button type="button" data-tab="audit" class="tab">Nhật ký</button>
+      <button type="button" data-tab="trash" class="tab" hidden>Thùng rác</button>
     </nav>
   </header>
 
@@ -126,6 +127,18 @@
       <h2>Máy khác đã làm gì trên máy này</h2>
       <p class="muted">Tải về, tải lên, tạo thư mục, đổi tên và xóa vào thùng rác mà máy khác yêu cầu trong các thư mục máy này chia sẻ. Tên file chỉ hiện ở đây, không ghi vào log.</p>
       <ul id="audit" class="activity"></ul>
+    </section>
+  </main>
+  <main id="tab-trash" hidden>
+    <section>
+      <h2>Thùng rác của app</h2>
+      <p id="trash-note" class="muted"></p>
+      <div class="row">
+        <button type="button" id="trash-reload">Tải lại</button>
+        <button type="button" id="trash-empty">Dọn hết thùng rác…</button>
+      </div>
+      <p id="trash-message" class="warn"></p>
+      <div id="trash-list"></div>
     </section>
   </main>
 </body>

@@ -41,6 +41,8 @@
 
 ### 2. Thùng rác của app trên Android (và dự phòng trên Windows)
 
+> **Cập nhật 2026-10-19 (D58):** trên Android thùng rác app dùng bố cục freedesktop (`files/` + `info/*.trashinfo`) thay cho thư mục con + `item.json`, và `.trashinfo` là bản ghi (không có bản ghi riêng trong index). Khôi phục, xóa hẳn và hạn 30 ngày làm như D58 mô tả.
+
 - **Cấu trúc.** Mỗi file bị xóa là một thư mục con `<trash-id>/`, chứa:
   - chính file đó, giữ tên gốc;
   - `item.json`: `item_id`, `entry_id`, phiên bản nội dung, path tương đối gốc, `deleted_at` (đồng hồ của chính máy, D15), lý do (`deleted` hoặc `replaced`).

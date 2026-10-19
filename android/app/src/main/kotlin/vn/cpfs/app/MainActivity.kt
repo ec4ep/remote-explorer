@@ -31,6 +31,7 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.File
+import org.json.JSONObject
 
 /**
  * Three screens: the first setup (this phone's key, the configuration), the request for access
@@ -39,6 +40,7 @@ import java.io.File
 class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private var web: WebView? = null
+    private var loaded: String? = null
     private var chooser: ValueCallback<Array<Uri>>? = null
     private var tries = 0
 
@@ -58,7 +60,9 @@ class MainActivity : Activity() {
 
     /** The first screen: this phone's key to admit it on the root, and the configuration. */
     private fun setup(current: String?) {
+        web?.destroy()
         web = null
+        loaded = null
         val stateDir = Agent.stateDir(this).path
         val column = column()
         column.addView(text(getString(R.string.setup_title), 20f))
@@ -94,7 +98,7 @@ class MainActivity : Activity() {
         column.addView(button(getString(R.string.setup_save)) {
             val text = AgentConf.withLocal(edit.text.toString(), stateDir)
             try {
-                Native.uiAddress(text)
+                Native.check(text)
                 // Saving is the user's choice of the sync folder: made if missing, then marked.
                 AgentConf.value(text, "item_root")?.let { File(it).mkdirs() }
                 Native.markRoot(text)
@@ -109,7 +113,9 @@ class MainActivity : Activity() {
 
     /** Without access to all files the agent does not run (I9). */
     private fun storage() {
+        web?.destroy()
         web = null
+        loaded = null
         val column = column()
         column.addView(text(getString(R.string.storage_title), 20f))
         column.addView(text(getString(R.string.storage_text), 14f))
@@ -124,10 +130,10 @@ class MainActivity : Activity() {
         setContentView(column)
     }
 
-    /** The agent runs in its service; its UI opens here once it listens. */
+    /** The agent runs in its service; its UI opens here once this process listens for it. */
     private fun agent(config: String) {
-        val address = try {
-            Native.uiAddress(config)
+        try {
+            Native.check(config)
         } catch (e: RuntimeException) {
             Agent.log("configuration refused", e)
             setup(config)
@@ -135,8 +141,33 @@ class MainActivity : Activity() {
         }
         SyncJob.schedule(this)
         SyncService.start(this)
-        if (web != null) return
+        if (web == null) setContentView(text(getString(R.string.ui_waiting), 16f))
         tries = 0
+        waitForUi(config)
+    }
+
+    /**
+     * Asks the agent of this process where its UI listens, until it does: the port changes at
+     * each start and only the agent knows it, so no other app can stand in for it (D58, H1).
+     */
+    private fun waitForUi(config: String) {
+        val address = try {
+            Native.uiAddress(config)
+        } catch (e: RuntimeException) {
+            null
+        }
+        when {
+            address == null && tries < LOAD_TRIES -> {
+                tries += 1
+                main.postDelayed({ waitForUi(config) }, LOAD_RETRY_MS)
+            }
+            address == null -> setContentView(text(getString(R.string.ui_failed), 16f))
+            address != loaded -> open(config, address)
+        }
+    }
+
+    private fun open(config: String, address: String) {
+        web?.destroy()
         val view = WebView(this)
         view.settings.apply {
             javaScriptEnabled = true
@@ -155,10 +186,11 @@ class MainActivity : Activity() {
                 request: WebResourceRequest,
                 error: WebResourceError,
             ) {
-                // The agent opens its UI a moment after it starts: try again for a while.
+                // Never load the old address again blindly: ask the agent where its UI is now.
                 if (request.isForMainFrame && tries < LOAD_TRIES) {
                     tries += 1
-                    main.postDelayed({ web?.loadUrl(address) }, LOAD_RETRY_MS)
+                    loaded = null
+                    main.postDelayed({ waitForUi(config) }, LOAD_RETRY_MS)
                 }
             }
         }
@@ -174,9 +206,36 @@ class MainActivity : Activity() {
                 return true
             }
         }
+        // The page's "Tải về" saves through the app (D58); it talks only to where the agent of
+        // this process says its UI is, at the moment it does.
+        val now = {
+            try {
+                Native.uiAddress(config)
+            } catch (e: RuntimeException) {
+                null
+            }
+        }
+        val downloads = Downloads(this, now) { op, code ->
+            main.post {
+                val call = "window.cpfsAndroidSaved(${JSONObject.quote(op)}, ${JSONObject.quote(code)})"
+                web?.evaluateJavascript(call, null)
+            }
+        }
+        view.addJavascriptInterface(downloads, "CpfsAndroid")
+        // When the agent stops ("Thoát" in the page, the system's time limit), the page goes:
+        // it must not keep calling a port nobody holds any more.
+        SyncService.onStopped = { main.post { closeUi() } }
         setContentView(view)
         web = view
+        loaded = address
         view.loadUrl(address)
+    }
+
+    private fun closeUi() {
+        web?.destroy()
+        web = null
+        loaded = null
+        finish()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -197,11 +256,13 @@ class MainActivity : Activity() {
     override fun onOptionsItemSelected(item: MenuItem): Boolean =
         when (item.itemId) {
             MENU_CONFIG -> {
+                SyncService.onStopped = null
                 SyncService.stop(this)
                 setup(Agent.config(this))
                 true
             }
             MENU_STOP -> {
+                SyncService.onStopped = null
                 SyncService.stop(this)
                 finish()
                 true
@@ -224,6 +285,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        SyncService.onStopped = null
+        web?.destroy()
         onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
         super.onDestroy()
     }

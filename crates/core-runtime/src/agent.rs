@@ -217,6 +217,8 @@ pub struct AgentStatus {
     pub findings: Vec<String>,
     /// The sync items besides the configured one (ADR-010 §6).
     pub extras: Vec<ItemStatus>,
+    /// Why the last sweep of the app's trash failed (Android, D15), if it did.
+    pub trash_error: Option<String>,
 }
 
 /// This device's public identity as 128 hex digits: what the owner gives the root to admit it.
@@ -449,7 +451,16 @@ pub struct Agent {
     fleet_error: Option<&'static str>,
     /// The sync items besides the configured one (ADR-010 §6).
     extras: Vec<items::Extra>,
+    /// When the app's trash was last swept of entries past their 30 days (Android, D15).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    trash_at: Option<MonoTime>,
+    /// Why the last sweep of the app's trash failed, or how many entries it had to leave.
+    trash_error: Option<String>,
 }
+
+/// How often the app's trash is swept of entries past their 30 days.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const TRASH_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl Agent {
     fn client(
@@ -689,6 +700,9 @@ impl Agent {
             root: config.root.device_id(),
             primary: (&config.item_root, config.item),
             trash: &config.home_trash,
+            // The app's own trash only in the Android app: elsewhere `home_trash` is the
+            // system's, which the app never empties (security review of D58, L5).
+            app_trash: cfg!(target_os = "android") && config.kind == DeviceKind::Android,
             clock: clock.clone(),
         });
         let mut agent = Self {
@@ -712,6 +726,9 @@ impl Agent {
             remote: remote.ok().map(Arc::new),
             fleet_error: None,
             extras: Vec::new(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            trash_at: None,
+            trash_error: None,
         };
         agent.note_clock().map_err(|e| failed("clock", e))?;
         if agent.is_root() {
@@ -843,6 +860,7 @@ impl Agent {
             pending: self.member.pending(),
             findings: self.member.findings.iter().cloned().collect(),
             extras: self.extra_status(),
+            trash_error: self.trash_error.clone(),
         }
     }
 
@@ -1187,6 +1205,39 @@ impl Agent {
             busy |= hub.round(store, &self.fleet, &*clock).await?.events > 0;
         }
         busy |= self.round_extras().await?;
+        self.sweep_trash();
         Ok(busy)
+    }
+
+    /// On Android, once an hour: what sync trashed 30 days ago or more goes for good (D15).
+    /// A failure never stops sync; the status says what went wrong.
+    fn sweep_trash(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // Only the Android app owns its trash (security review of D58, L5).
+            if !cfg!(target_os = "android") || self.config.kind != DeviceKind::Android {
+                return;
+            }
+            let now = self.clock.mono();
+            if self
+                .trash_at
+                .is_some_and(|at| now.since(at).is_some_and(|d| d < TRASH_EVERY))
+            {
+                return;
+            }
+            self.trash_at = Some(now);
+            let place = crate::app_trash::Place {
+                primary: (&self.config.item_root, self.config.item),
+                trash: &self.config.home_trash,
+            };
+            self.trash_error = match self.clock.wall() {
+                Err(_) => Some("runtime.clock".to_owned()),
+                Ok(wall) => match place.expire(wall) {
+                    Ok(swept) if swept.left == 0 => None,
+                    Ok(swept) => Some(format!("trash.left={}", swept.left)),
+                    Err(code) => Some(code.to_owned()),
+                },
+            };
+        }
     }
 }

@@ -604,8 +604,11 @@ pub struct RemoteSetup<'a> {
     pub root: DeviceId,
     /// The sync item of the configuration file and its folder here.
     pub primary: (&'a Path, SyncItemId),
-    /// The freedesktop trash (Linux); Windows and Android keep theirs in each root.
+    /// The freedesktop trash (Linux), the app's trash (Android); Windows keeps its own in each
+    /// root.
     pub trash: &'a Path,
+    /// The trash is the app's own (Android): the local UI lists, restores and purges it (D58).
+    pub app_trash: bool,
     pub clock: Arc<dyn Clock>,
 }
 
@@ -618,6 +621,8 @@ pub struct Remote {
     /// shared or attached (its marker would cut that part out of sync).
     primary: (PathBuf, SyncItemId),
     trash: PathBuf,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    app_trash: bool,
     clock: Arc<dyn Clock>,
     area: Area,
     book: Mutex<Book>,
@@ -717,6 +722,8 @@ impl Remote {
             state_dir: state,
             primary,
             trash: setup.trash.to_path_buf(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            app_trash: setup.app_trash,
             clock: setup.clock,
             area,
             book: Mutex::new(Book {
@@ -859,6 +866,48 @@ impl Remote {
             .iter()
             .map(|(item, path)| (*item, PathBuf::from(path)))
             .collect()
+    }
+
+    /// The app's trash (D58), reached through the configured sync folder; refused where the
+    /// trash is the system's.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn app_trash(&self) -> Result<crate::app_trash::Place<'_>, &'static str> {
+        if !self.app_trash {
+            return Err("trash.not_managed");
+        }
+        Ok(crate::app_trash::Place {
+            primary: (&self.primary.0, self.primary.1),
+            trash: &self.trash,
+        })
+    }
+
+    /// The entries of the app's trash, newest first; `true` when more were left out.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn trash_list(&self) -> Result<(Vec<crate::app_trash::TrashItem>, bool), &'static str> {
+        self.app_trash()?.list()
+    }
+
+    /// Moves the entry `name` back into the sync folder it came from, never replacing anything;
+    /// where it went, relative to that folder.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn trash_restore(&self, name: &str) -> Result<String, &'static str> {
+        let mut roots = vec![(self.primary.0.clone(), self.primary.1)];
+        roots.extend(self.attached().into_iter().map(|(item, path)| (path, item)));
+        self.app_trash()?.restore(&roots, name)
+    }
+
+    /// Deletes the entry `name` for good, or everything in the trash when `name` is `None`;
+    /// how many went and how many could not go now.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn trash_purge(&self, name: Option<&str>) -> Result<crate::app_trash::Swept, &'static str> {
+        let trash = self.app_trash()?;
+        match name {
+            Some(name) => trash.purge(name).map(|()| crate::app_trash::Swept {
+                purged: 1,
+                ..Default::default()
+            }),
+            None => trash.purge_all(),
+        }
     }
 
     /// The devices that sync `item`, as their summaries say (this one included).

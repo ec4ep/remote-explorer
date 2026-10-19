@@ -250,3 +250,37 @@ const ITEM_MESSAGES = {
 export function itemMessage(code) {
   return ITEM_MESSAGES[code] ?? shareMessage(code);
 }
+
+/** Unix ms of a trash date as the agent gives it ("2026-10-15 09:30:00", UTC); NaN if none. */
+export function trashMs(deleted) {
+  return deleted ? Date.parse(`${deleted.replace(" ", "T")}Z`) : NaN;
+}
+
+/** One line under an entry of the app's trash: when it went, and when it goes for good. */
+export function trashLine(entry, keepDays) {
+  const at = trashMs(entry.deleted);
+  const size = entry.dir ? "thư mục" : formatSize(entry.size);
+  if (Number.isNaN(at)) return `${size} · không rõ lúc xóa: không tự xóa hẳn`;
+  const until = formatTime(at + keepDays * 86_400_000);
+  return `${size} · xóa lúc ${formatTime(at)} · tự xóa hẳn từ ${until}`;
+}
+
+const TRASH_MESSAGES = {
+  "trash.not_found": "Mục này không còn trong thùng rác.",
+  "trash.no_origin": "Không rõ mục này ở đâu trước khi xóa: chép lại bằng trình quản lý tệp.",
+  "trash.outside_roots": "Chỗ cũ không thuộc thư mục đồng bộ nào trên máy này.",
+  "trash.no_free_name": "Không tìm được tên trống để khôi phục.",
+  "trash.not_managed": "Máy này dùng thùng rác của hệ điều hành.",
+  "fs.raced": "Mục vừa bị thay đổi; hãy tải lại danh sách.",
+  "fs.mount_boundary": "Trong mục có một ổ khác gắn vào: để nguyên, không xóa.",
+};
+
+/** Why something about the trash did not work. */
+export function trashMessage(code) {
+  return TRASH_MESSAGES[code] ?? opMessage(code);
+}
+
+/** A name as a dialog may show it: control characters and direction marks as "?" (D58, L8). */
+export function plainName(name) {
+  return String(name).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
+}

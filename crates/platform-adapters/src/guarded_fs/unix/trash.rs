@@ -6,8 +6,8 @@
 //! caller always gets the handle to record (review of 2026-10-15). Moving into the trash is
 //! the one move that leaves the root, so it lives in the bounded path layer.
 use super::{
-    DIR_FLAGS, GuardError, GuardedRoot, Ident, Kind, MARKER, Meta, entry_meta, errno, meta,
-    mount_id, open_child_dir,
+    DIR_FLAGS, GuardError, GuardedRoot, Ident, Kind, MARKER, Meta, READ_FLAGS, entry_meta, errno,
+    meta, mount_id, open_child_dir,
     write::{Displaced, Held, rename_flags, unlink_if_inode},
 };
 use cpfs_core_types::CivilDateTime;
@@ -15,17 +15,17 @@ use cpfs_path_model::{Name, Profile, ValidPath, truncate_name};
 use rustix::{
     fs::{
         AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, StatxFlags, fchmod, fstat, fsync,
-        makedev, mkdirat, openat, statat, statx,
+        makedev, mkdirat, openat, statat, statx, unlinkat,
     },
     io::Errno,
     process::getuid,
 };
 use std::{
-    ffi::CStr,
+    ffi::{CStr, OsStr},
     fmt,
     fs::File,
-    io::{self, Write},
-    os::fd::OwnedFd,
+    io::{self, Read, Write},
+    os::{fd::OwnedFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
 };
 
@@ -33,6 +33,10 @@ const INFO_SUFFIX: &str = ".trashinfo";
 /// Names in `files/` and `info/` stay under 255 bytes with the suffix (spike T6).
 const MAX_TRASH_NAME: usize = 200;
 const MAX_ATTEMPTS: u32 = 1000;
+/// A `.trashinfo` larger than this is not one this layer wrote: it is read no further.
+const MAX_INFO: u64 = 8 * 1024;
+/// Directories deeper than this in the trash are left for the user (purge, D58).
+const MAX_DEPTH: usize = 256;
 
 /// Birth time when the file system reports it: a long-lived handle must not mistake a
 /// reused inode number for its entry.
@@ -147,6 +151,26 @@ pub struct Restored {
     pub info_removed: bool,
 }
 
+/// An entry of the trash as its `.trashinfo` describes it (D58). `original` and `deleted` come
+/// from a file other programs can write: `original` is checked against a root before any
+/// restore (I6), and a missing or malformed date never makes an entry old.
+pub struct TrashEntry {
+    pub trashed: Trashed,
+    /// Where the entry was, from `Path=`, absolute.
+    pub original: Option<PathBuf>,
+    /// `DeletionDate=`, on the clock of the device that trashed it.
+    pub deleted: Option<CivilDateTime>,
+    pub kind: Kind,
+    pub size: u64,
+}
+
+impl fmt::Debug for TrashEntry {
+    /// Names and paths stay out of logs (PM13).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TrashEntry({:?}, {} bytes)", self.kind, self.size)
+    }
+}
+
 fn valid_trash_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
@@ -171,6 +195,64 @@ fn escape(path: &str) -> String {
 fn deletion_date(at: CivilDateTime) -> String {
     let (y, m, d, h, min, s) = at.parts();
     format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}")
+}
+
+/// The bytes of an RFC 2396 escaped `Path=` value; `None` when an escape is malformed.
+fn unescape(value: &str) -> Option<Vec<u8>> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+/// `Path=` and `DeletionDate=` of a `.trashinfo` body; whatever is malformed is `None`.
+fn parse_info(body: &str) -> (Option<Vec<u8>>, Option<CivilDateTime>) {
+    let mut path = None;
+    let mut date = None;
+    for line in body.lines() {
+        if let Some(value) = line.strip_prefix("Path=") {
+            path = unescape(value);
+        } else if let Some(value) = line.strip_prefix("DeletionDate=") {
+            date = parse_date(value);
+        }
+    }
+    (path, date)
+}
+
+/// `YYYY-MM-DDThh:mm:ss`, as [`deletion_date`] writes it.
+fn parse_date(value: &str) -> Option<CivilDateTime> {
+    let b = value.as_bytes();
+    if b.len() != 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let n = |range: std::ops::Range<usize>| value.get(range)?.parse::<u32>().ok();
+    let year = u16::try_from(n(0..4)?).ok()?;
+    let at = |r| n(r).and_then(|v| u8::try_from(v).ok());
+    CivilDateTime::new(
+        year,
+        at(5..7)?,
+        at(8..10)?,
+        at(11..13)?,
+        at(14..16)?,
+        at(17..19)?,
+    )
+    .ok()
 }
 
 /// A short random name for entries whose own name cannot be used in the trash.
@@ -308,6 +390,260 @@ impl TrashBin {
         }
         Ok(())
     }
+
+    /// The entries that have both their `files/` entry and their `.trashinfo`, at most `limit`
+    /// of them in directory order; `true` when more were left out. An entry that cannot be read
+    /// now is skipped, never failing the rest. The trash is read, never changed.
+    pub fn entries(&self, limit: usize) -> Result<(Vec<TrashEntry>, bool), GuardError> {
+        self.check()?;
+        let mut dir = Dir::read_from(&self.info).map_err(errno)?;
+        let mut found = Vec::new();
+        while let Some(item) = dir.read() {
+            let Ok(item) = item else {
+                continue;
+            };
+            let Some(name) = item
+                .file_name()
+                .to_str()
+                .ok()
+                .and_then(|n| n.strip_suffix(INFO_SUFFIX))
+            else {
+                continue;
+            };
+            let Ok(Some(entry)) = self.describe(name) else {
+                continue;
+            };
+            if found.len() == limit {
+                return Ok((found, true));
+            }
+            found.push(entry);
+        }
+        Ok((found, false))
+    }
+
+    /// The entry named `name`, if it has both its `files/` entry and its `.trashinfo`.
+    pub fn entry(&self, name: &str) -> Result<Option<TrashEntry>, GuardError> {
+        self.check()?;
+        self.describe(name)
+    }
+
+    fn describe(&self, name: &str) -> Result<Option<TrashEntry>, GuardError> {
+        if !valid_trash_name(name) {
+            return Ok(None);
+        }
+        let info_name = format!("{name}{INFO_SUFFIX}");
+        let (Some(entry), Some(info), Some(entry_meta)) = (
+            stamp(&self.files, name)?,
+            stamp(&self.info, &info_name)?,
+            entry_meta(&self.files, name)?,
+        ) else {
+            return Ok(None);
+        };
+        let (path, deleted) = self.read_info(&info_name).unwrap_or((None, None));
+        let original = path.map(|bytes| {
+            let path = PathBuf::from(OsStr::from_bytes(&bytes));
+            match &self.relative_to {
+                Some(top) if path.is_relative() => top.join(path),
+                _ => path,
+            }
+        });
+        Ok(Some(TrashEntry {
+            trashed: Trashed {
+                name: name.to_owned(),
+                stamps: TrashStamps {
+                    entry: entry.ident,
+                    entry_born: entry.born,
+                    info: info.ident,
+                    info_born: info.born,
+                },
+                matched: true,
+                durable: true,
+            },
+            original,
+            deleted,
+            kind: entry_meta.kind,
+            size: entry_meta.size,
+        }))
+    }
+
+    /// The `Path=` and `DeletionDate=` of a `.trashinfo`: a regular file, read up to `MAX_INFO`.
+    fn read_info(
+        &self,
+        info_name: &str,
+    ) -> Result<(Option<Vec<u8>>, Option<CivilDateTime>), GuardError> {
+        let fd = openat(&self.info, info_name, READ_FLAGS, Mode::empty()).map_err(errno)?;
+        if meta(&fstat(&fd).map_err(errno)?).kind != Kind::File {
+            return Err(GuardError::NotAFile);
+        }
+        let mut body = String::new();
+        File::from(fd)
+            .take(MAX_INFO)
+            .read_to_string(&mut body)
+            .map_err(|e| io_error(&e))?;
+        Ok(parse_info(&body))
+    }
+
+    /// Deletes for good the entry `trashed` names, then its `.trashinfo` (ADR-007 §6, D58):
+    /// only while `files/<name>` is still that very entry. It first moves, without replacing,
+    /// to `expunged/` (as GLib does), out of every path a user knows, and is checked again
+    /// there. A directory goes with everything below it, on this mount only and never through
+    /// a symlink; on a mount boundary or past `MAX_DEPTH` it moves back with its `.trashinfo`
+    /// kept. The `.trashinfo` goes only while it is still the one listed.
+    #[allow(clippy::disallowed_methods, reason = "own trash only (D58)")]
+    pub fn purge(&self, trashed: &Trashed) -> Result<(), GuardError> {
+        self.check()?;
+        let name = trashed.name.as_str();
+        if !valid_trash_name(name) {
+            return Err(GuardError::NotAFile);
+        }
+        let stamps = trashed.stamps;
+        let current = stamp(&self.files, name)?.ok_or(GuardError::NotFound)?;
+        if !same(current, stamps.entry, stamps.entry_born) {
+            return Err(GuardError::Raced);
+        }
+        let (expunged, _) = private_dir(&self.dir, EXPUNGED)?;
+        let staged = generated_name()?;
+        rename_flags(
+            &self.files,
+            name,
+            &expunged,
+            &staged,
+            RenameFlags::NOREPLACE,
+        )?;
+        let back = || {
+            rename_flags(
+                &expunged,
+                &staged,
+                &self.files,
+                name,
+                RenameFlags::NOREPLACE,
+            )
+        };
+        let moved = stamp(&expunged, &staged)?;
+        if !moved.is_some_and(|st| same(st, stamps.entry, stamps.entry_born)) {
+            // Not the listed entry: it goes back; a failed move back reports itself.
+            back()?;
+            return Err(GuardError::Raced);
+        }
+        if let Err(e) = remove_entry(&expunged, &staged, stamps.entry, mount_id(&self.dir)?) {
+            back()?;
+            return Err(e);
+        }
+        let info_name = format!("{name}{INFO_SUFFIX}");
+        if stamp(&self.info, &info_name)?.is_some_and(|st| same(st, stamps.info, stamps.info_born))
+        {
+            unlink_if_inode(&self.info, &info_name, stamps.info)?;
+        }
+        Ok(())
+    }
+
+    /// Finishes purges a stopped process left in `expunged/`: only names this layer gives there.
+    pub fn clean_expunged(&self) -> Result<usize, GuardError> {
+        self.check()?;
+        let Some(expunged) = entry_meta(&self.dir, EXPUNGED)? else {
+            return Ok(0);
+        };
+        if expunged.kind != Kind::Dir {
+            return Ok(0);
+        }
+        let (dir, _) = private_dir(&self.dir, EXPUNGED)?;
+        let mut names = Vec::new();
+        let mut entries = Dir::read_from(&dir).map_err(errno)?;
+        while let Some(entry) = entries.read() {
+            let entry = entry.map_err(errno)?;
+            if let Ok(name) = entry.file_name().to_str()
+                && name.starts_with("cpfs-trash-")
+            {
+                names.push(name.to_owned());
+            }
+        }
+        drop(entries);
+        let mount = mount_id(&self.dir)?;
+        let mut removed = 0;
+        for name in names {
+            if let Some(st) = stamp(&dir, &name)?
+                && remove_entry(&dir, &name, st.ident, mount).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+/// Where a purge moves an entry before deleting it (GLib's name for it).
+const EXPUNGED: &str = "expunged";
+
+/// Removes `name` in `parent`, still the inode `ident`: a directory with everything below it
+/// (on mount `mount` only), anything else as the entry itself.
+#[allow(clippy::disallowed_methods, reason = "own trash only (D58)")]
+fn remove_entry(parent: &OwnedFd, name: &str, ident: Ident, mount: u64) -> Result<(), GuardError> {
+    let kind = entry_meta(parent, name)?.ok_or(GuardError::NotFound)?.kind;
+    if kind == Kind::Dir {
+        let dir = openat(parent, name, DIR_FLAGS, Mode::empty()).map_err(errno)?;
+        if meta(&fstat(&dir).map_err(errno)?).ident != ident {
+            return Err(GuardError::Raced);
+        }
+        if mount_id(&dir)? != mount {
+            return Err(GuardError::MountBoundary);
+        }
+        empty_tree(&dir, mount, 0)?;
+        unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(errno)
+    } else {
+        // A file, or a link or special entry itself: what it points to is never touched.
+        unlinkat(parent, name, AtFlags::empty()).map_err(errno)
+    }
+}
+
+/// Removes everything below the open directory `dir`, on mount `mount` only: entries are
+/// removed through their parent's descriptor, a directory after its content, nothing is
+/// followed. Fails, leaving the rest, on another mount or past `MAX_DEPTH`. One descriptor per
+/// level is open at a time.
+#[allow(clippy::disallowed_methods, reason = "own trash only (D58)")]
+fn empty_tree(dir: &OwnedFd, mount: u64, depth: usize) -> Result<(), GuardError> {
+    if depth >= MAX_DEPTH {
+        return Err(GuardError::Unsupported);
+    }
+    let mut names = Vec::new();
+    let mut entries = Dir::read_from(dir).map_err(errno)?;
+    while let Some(entry) = entries.read() {
+        let entry = entry.map_err(errno)?;
+        let name = entry.file_name();
+        if name != c"." && name != c".." {
+            names.push(name.to_owned());
+        }
+    }
+    drop(entries);
+    for name in names {
+        let st = statx(
+            dir,
+            name.as_c_str(),
+            AtFlags::SYMLINK_NOFOLLOW,
+            StatxFlags::TYPE | StatxFlags::INO | StatxFlags::MNT_ID,
+        )
+        .map_err(errno)?;
+        if st.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+            return Err(GuardError::Unsupported);
+        }
+        if st.stx_mnt_id != mount {
+            return Err(GuardError::MountBoundary);
+        }
+        if FileType::from_raw_mode(st.stx_mode.into()) == FileType::Directory {
+            let child = openat(dir, name.as_c_str(), DIR_FLAGS, Mode::empty()).map_err(errno)?;
+            if fstat(&child).map_err(errno)?.st_ino != st.stx_ino {
+                return Err(GuardError::Raced);
+            }
+            if mount_id(&child)? != mount {
+                return Err(GuardError::MountBoundary);
+            }
+            empty_tree(&child, mount, depth + 1)?;
+            drop(child);
+            unlinkat(dir, name.as_c_str(), AtFlags::REMOVEDIR).map_err(errno)?;
+        } else {
+            unlinkat(dir, name.as_c_str(), AtFlags::empty()).map_err(errno)?;
+        }
+    }
+    Ok(())
 }
 
 impl<P: Profile> GuardedRoot<P> {
@@ -648,6 +984,16 @@ impl<P: Profile> GuardedRoot<P> {
         if !same(entry, stamps.entry, stamps.entry_born) {
             return Err(GuardError::Raced);
         }
+        // What comes back into a root meets what `trash` asks of what leaves one: a file, or a
+        // directory with no other root or mount below it (security review of D58, L3).
+        match entry_meta(&bin.files, &trashed.name)?
+            .ok_or(GuardError::NotFound)?
+            .kind
+        {
+            Kind::File => {}
+            Kind::Dir => self.check_subtree(open_child_dir(&bin.files, &trashed.name)?)?,
+            Kind::Symlink | Kind::Other => return Err(GuardError::NotAFile),
+        }
         rename_flags(
             &bin.files,
             &trashed.name,
@@ -713,6 +1059,34 @@ mod tests {
         assert_eq!(
             (ok.name(), ok.stamps(), ok.matched()),
             ("a.txt.2", stamps, true)
+        );
+    }
+
+    #[test]
+    fn trashinfo_values_are_read_back_strictly() {
+        assert_eq!(
+            unescape("/home/u/T%C3%A0i%20li%E1%BB%87u/a%20b%25.txt").as_deref(),
+            Some("/home/u/Tài liệu/a b%.txt".as_bytes())
+        );
+        for bad in ["%", "%2", "%zz", "a%g1"] {
+            assert_eq!(unescape(bad), None, "{bad}");
+        }
+        let at = CivilDateTime::new(2026, 1, 2, 3, 4, 5).unwrap();
+        assert_eq!(parse_date(&deletion_date(at)), Some(at));
+        for bad in [
+            "2026-01-02 03:04:05",
+            "2026-01-02T03:04",
+            "2026-02-30T00:00:00",
+            "2026-01-02T03:04:05Z",
+            "+026-01-02T03:04:05",
+        ] {
+            assert_eq!(parse_date(bad), None, "{bad}");
+        }
+        let (path, date) =
+            parse_info("[Trash Info]\nPath=/a%20b\nDeletionDate=2026-01-02T03:04:05\n");
+        assert_eq!(
+            (path.as_deref(), date),
+            (Some(b"/a b".as_slice()), Some(at))
         );
     }
 

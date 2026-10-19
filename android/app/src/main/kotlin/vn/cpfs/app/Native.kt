@@ -13,7 +13,14 @@ object Native {
     @JvmStatic
     external fun showKey(config: String): String
 
-    /** Checks the configuration; the local UI's address with its access token. */
+    /** Checks the configuration; throws what is wrong with it. */
+    @JvmStatic
+    external fun check(config: String): String
+
+    /**
+     * Where the UI of the agent in this process listens, with its access token; throws while
+     * it does not (the port changes at each start).
+     */
     @JvmStatic
     external fun uiAddress(config: String): String
 

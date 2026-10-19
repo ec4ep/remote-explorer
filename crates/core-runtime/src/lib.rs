@@ -6,6 +6,8 @@
 
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 mod agent;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod app_trash;
 mod bootstrap;
 mod config;
 mod disk;
@@ -26,6 +28,8 @@ pub use agent::{
     Agent, AgentStatus, DEVICE_KEY, ItemStatus, MemberView, UI_TOKEN, claim_item_root, init_root,
     load_or_create_identity, load_or_create_ui_token, public_hex,
 };
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use app_trash::{KEEP_DAYS, Swept, TrashItem};
 pub use bootstrap::{
     HEAD_EVERY, fetch_fleet_key, fetch_item_key, follow_heads, follow_trust, publish_fleet_key,
     publish_head, publish_item_key, publish_trust_list,

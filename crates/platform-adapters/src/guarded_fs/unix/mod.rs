@@ -19,7 +19,7 @@ use std::{
     os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
 };
-pub use trash::{Restored, TrashBin, TrashStamps, Trashed};
+pub use trash::{Restored, TrashBin, TrashEntry, TrashStamps, Trashed};
 pub use write::{Displaced, Failure, Held, Placed, Rollback, Scratch, Staged};
 
 /// `ELOOP` from `O_NOFOLLOW` means a symlink; the rest maps by meaning, never by text.

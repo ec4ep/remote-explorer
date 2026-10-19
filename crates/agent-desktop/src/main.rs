@@ -87,7 +87,7 @@ mod agent {
             Command::InitRoot => init_root(&config(path)?),
             Command::Ui => {
                 let config = config(path)?;
-                say!("{}", ui_address(&config)?);
+                say!("{}", ui_address(&config, config.ui_port)?);
                 Ok(())
             }
             command => {
@@ -119,7 +119,8 @@ mod agent {
         if let Command::Run = command {
             let interval = config.interval;
             let shared = Arc::new(Shared::default());
-            start_ui(&config, &shared).await;
+            // The configured port, already known to the shell and the browser.
+            let _ui: Option<u16> = start_ui(&config, &shared).await;
             let start = || Agent::start(config.clone(), clock());
             return tokio::select! {
                 result = serve(start, interval, None, &shared) => result,
@@ -351,13 +352,16 @@ mod tests {
         .unwrap();
         init_root(&root_config).unwrap();
         // The local UI's address: this port, and the same private token every time.
-        let address = ui_address(&root_config).unwrap();
+        let address = ui_address(&root_config, root_config.ui_port).unwrap();
         let token = address
             .strip_prefix(&format!("http://127.0.0.1:{}/#token=", root_config.ui_port))
             .unwrap()
             .to_owned();
         assert_eq!(token.len(), 64);
-        assert_eq!(ui_address(&root_config).unwrap(), address);
+        assert_eq!(
+            ui_address(&root_config, root_config.ui_port).unwrap(),
+            address
+        );
         init_root(&phone_config).unwrap();
         let route = || loopback_route(port).unwrap();
         let mut root = Agent::start_with(root_config.clone(), route(), clock())

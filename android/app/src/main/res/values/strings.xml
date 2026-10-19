@@ -12,6 +12,8 @@
     <string name="storage_title">Cần quyền truy cập tệp</string>
     <string name="storage_text">Agent đọc và ghi các thư mục đồng bộ trong bộ nhớ chung, nên cần quyền \"Truy cập mọi tệp\". Không có quyền này agent không chạy, để không coi các tệp không thấy là đã bị xóa.</string>
     <string name="storage_grant">Mở cài đặt quyền</string>
+    <string name="ui_waiting">Đang chờ agent mở giao diện…</string>
+    <string name="ui_failed">Agent chưa mở được giao diện. Xem lại cấu hình, hoặc mở lại app.</string>
     <string name="menu_config">Sửa cấu hình</string>
     <string name="menu_stop">Dừng đồng bộ</string>
     <string name="notify_channel">Đồng bộ</string>

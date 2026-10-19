@@ -318,7 +318,8 @@ fn a_root_on_another_mount_uses_the_topdir_trash() {
     let verdict = fs::read_to_string(base.path().join(".topdir-result")).unwrap();
     assert_eq!(
         verdict,
-        "trashed:.Trash-0:Path=root/a.txt;dir-with-mount:fs.mount_boundary"
+        "trashed:.Trash-0:Path=root/a.txt;dir-with-mount:fs.mount_boundary;\
+         purge-mount:fs.mount_boundary:true"
     );
 }
 
@@ -378,7 +379,24 @@ fn topdir_probe_inside_namespace() {
                     .trash(&bin, &vp("d"), d, at())
                     .err()
                     .map_or("trashed", |e| e.code());
-                format!("trashed:{dir}:{path};dir-with-mount:{nested}")
+                // Purge never empties another mount found inside a trashed directory (D58).
+                let inside = top.join(&dir).join("files").join(t.name());
+                mv(&inside, &top.join("kept-a.txt"));
+                fs::create_dir_all(inside.join("m")).unwrap();
+                let mounted = Command::new("mount")
+                    .args(["-t", "tmpfs", "none"])
+                    .arg(inside.join("m"))
+                    .status()
+                    .unwrap();
+                assert!(mounted.success());
+                put(&inside.join("m/precious.txt"), "x");
+                let (entries, _) = bin.entries(10).unwrap();
+                let purged = bin
+                    .purge(&entries[0].trashed)
+                    .err()
+                    .map_or("purged", |e| e.code());
+                let kept = inside.join("m/precious.txt").exists();
+                format!("trashed:{dir}:{path};dir-with-mount:{nested};purge-mount:{purged}:{kept}")
             }
         },
     };
@@ -445,4 +463,232 @@ fn a_directory_hiding_another_root_stays() {
 fn mv(from: &Path, to: &Path) {
     let status = Command::new("mv").arg(from).arg(to).status().unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn the_trash_lists_what_its_trashinfo_files_describe() {
+    let s = setup();
+    let bin = s.bin();
+    let file = s.file("Tài liệu a.txt", "one");
+    s.root
+        .trash(&bin, &vp("Tài liệu a.txt"), file, at())
+        .unwrap();
+    s.root.create_dir(&vp("dir")).unwrap();
+    s.file("dir/inner.txt", "in");
+    let dir = s.root.stat(&vp("dir")).unwrap().unwrap().ident;
+    s.root.trash(&bin, &vp("dir"), dir, at()).unwrap();
+    // Not entries: a .trashinfo without its entry, an entry without one, another name.
+    put(
+        &s.trash.join("info/ghost.trashinfo"),
+        "[Trash Info]\nPath=/x\n",
+    );
+    put(&s.trash.join("files/stray.txt"), "x");
+    put(&s.trash.join("info/notes.txt"), "x");
+    let (mut entries, more) = bin.entries(10).unwrap();
+    assert!(!more);
+    entries.sort_by(|a, b| a.trashed.name().cmp(b.trashed.name()));
+    let names: Vec<_> = entries.iter().map(|e| e.trashed.name()).collect();
+    assert_eq!(names, ["Tài liệu a.txt", "dir"]);
+    assert_eq!(
+        entries[0].original,
+        Some(s.root_path.join("Tài liệu a.txt"))
+    );
+    assert_eq!(entries[0].deleted, Some(at()));
+    assert_eq!(
+        (entries[0].size, entries[1].kind),
+        (3, cpfs_platform_adapters::guarded_fs::Kind::Dir)
+    );
+    let (cut, more) = bin.entries(1).unwrap();
+    assert!(more && cut.len() == 1);
+}
+
+#[test]
+fn a_damaged_trashinfo_gives_no_path_and_no_date() {
+    let s = setup();
+    let bin = s.bin();
+    for (name, body) in [
+        (
+            "a",
+            "[Trash Info]\nPath=%zz\nDeletionDate=2026-13-01T00:00:00\n".to_owned(),
+        ),
+        (
+            "b",
+            format!(
+                "[Trash Info]\nDeletionDate=yesterday\n{}",
+                "x".repeat(20_000)
+            ),
+        ),
+        (
+            "c",
+            "[Trash Info]\nPath=rel%2Fpath\nDeletionDate=2026-10-15T09:30:00\n".to_owned(),
+        ),
+    ] {
+        put(&s.trash.join("files").join(name), "x");
+        put(
+            &s.trash.join("info").join(format!("{name}.trashinfo")),
+            &body,
+        );
+    }
+    let (mut entries, _) = bin.entries(10).unwrap();
+    entries.sort_by(|a, b| a.trashed.name().cmp(b.trashed.name()));
+    assert_eq!(
+        (entries[0].original.clone(), entries[0].deleted),
+        (None, None)
+    );
+    assert_eq!(
+        (entries[1].original.clone(), entries[1].deleted),
+        (None, None)
+    );
+    // The home trash records absolute paths; a relative one is kept as written, and a
+    // restore checks it against a root anyway.
+    assert_eq!(entries[2].original, Some(PathBuf::from("rel/path")));
+    assert_eq!(entries[2].deleted, Some(at()));
+}
+
+#[test]
+fn purge_removes_exactly_the_listed_entry_and_never_follows_links() {
+    let s = setup();
+    let bin = s.bin();
+    let outside = s.base.path().join("outside.txt");
+    put(&outside, "keep me");
+    s.root.create_dir(&vp("dir")).unwrap();
+    s.root.create_dir(&vp("dir/sub")).unwrap();
+    s.file("dir/sub/deep.txt", "deep");
+    symlink(&outside, s.root_path.join("dir/sub/link")).unwrap();
+    symlink(s.base.path(), s.root_path.join("dir/up")).unwrap();
+    let dir = s.root.stat(&vp("dir")).unwrap().unwrap().ident;
+    s.root.trash(&bin, &vp("dir"), dir, at()).unwrap();
+    let file = s.file("a.txt", "one");
+    s.root.trash(&bin, &vp("a.txt"), file, at()).unwrap();
+    let (entries, _) = bin.entries(10).unwrap();
+    for entry in &entries {
+        bin.purge(&entry.trashed).unwrap();
+    }
+    assert_eq!(fs::read_dir(s.trash.join("files")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(s.trash.join("info")).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "keep me");
+    assert!(s.base.path().join("root").is_dir());
+    // Gone already: nothing to purge.
+    assert_eq!(
+        bin.purge(&entries[0].trashed).err(),
+        Some(GuardError::NotFound)
+    );
+}
+
+#[test]
+fn purge_refuses_an_entry_that_changed_and_keeps_a_trashinfo_that_is_not_its_own() {
+    let s = setup();
+    let bin = s.bin();
+    let file = s.file("a.txt", "one");
+    let trashed = s.root.trash(&bin, &vp("a.txt"), file, at()).unwrap();
+    let (entries, _) = bin.entries(10).unwrap();
+    // Someone put another file under the same name: it is not the listed one.
+    let files = s.trash.join("files");
+    mv(&files.join(trashed.name()), &s.base.path().join("moved"));
+    put(&files.join(trashed.name()), "other");
+    assert_eq!(
+        bin.purge(&entries[0].trashed).err(),
+        Some(GuardError::Raced)
+    );
+    assert_eq!(
+        fs::read_to_string(files.join(trashed.name())).unwrap(),
+        "other"
+    );
+    // The entry is the listed one again, but its .trashinfo was replaced: the entry goes, the
+    // replacement stays.
+    mv(&files.join(trashed.name()), &s.base.path().join("other"));
+    mv(&s.base.path().join("moved"), &files.join(trashed.name()));
+    let info = s
+        .trash
+        .join("info")
+        .join(format!("{}.trashinfo", trashed.name()));
+    mv(&info, &s.base.path().join("old.trashinfo"));
+    put(&info, "[Trash Info]\n");
+    bin.purge(&entries[0].trashed).unwrap();
+    assert!(!files.join(trashed.name()).exists());
+    assert!(info.exists());
+}
+
+#[test]
+fn purge_stops_at_the_depth_limit_and_keeps_the_rest() {
+    let s = setup();
+    let bin = s.bin();
+    s.root.create_dir(&vp("deep")).unwrap();
+    let dir = s.root.stat(&vp("deep")).unwrap().unwrap().ident;
+    let trashed = s.root.trash(&bin, &vp("deep"), dir, at()).unwrap();
+    let mut path = s.trash.join("files").join(trashed.name());
+    for _ in 0..300 {
+        path.push("d");
+    }
+    fs::create_dir_all(&path).unwrap();
+    put(&path.join("last.txt"), "x");
+    let (entries, _) = bin.entries(10).unwrap();
+    assert_eq!(
+        bin.purge(&entries[0].trashed).err(),
+        Some(GuardError::Unsupported)
+    );
+    // It moved back from expunged/, partly emptied, with its record.
+    assert_eq!(fs::read_dir(s.trash.join("expunged")).unwrap().count(), 0);
+    assert!(s.trash.join("files").join(trashed.name()).exists());
+    assert!(
+        s.trash
+            .join("info")
+            .join(format!("{}.trashinfo", trashed.name()))
+            .exists()
+    );
+}
+
+#[test]
+fn purge_goes_through_expunged_and_leftovers_there_are_finished() {
+    let s = setup();
+    let bin = s.bin();
+    let file = s.file("a.txt", "one");
+    let trashed = s.root.trash(&bin, &vp("a.txt"), file, at()).unwrap();
+    let entry = bin.entry(trashed.name()).unwrap().unwrap();
+    assert_eq!(entry.original, Some(s.root_path.join("a.txt")));
+    assert!(bin.entry("missing").unwrap().is_none());
+    assert!(bin.entry("../x").unwrap().is_none());
+    bin.purge(&entry.trashed).unwrap();
+    let expunged = s.trash.join("expunged");
+    assert_eq!(fs::read_dir(&expunged).unwrap().count(), 0);
+    // What a stopped purge left there goes; anything else there stays.
+    fs::create_dir_all(expunged.join("cpfs-trash-0123/sub")).unwrap();
+    put(&expunged.join("cpfs-trash-0123/sub/x"), "x");
+    put(&expunged.join("cpfs-trash-4567"), "y");
+    put(&expunged.join("not-ours"), "z");
+    assert_eq!(bin.clean_expunged().unwrap(), 2);
+    let left: Vec<_> = fs::read_dir(&expunged)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["not-ours"]);
+}
+
+#[test]
+fn untrash_brings_back_only_what_trash_would_take() {
+    let s = setup();
+    let bin = s.bin();
+    let file = s.file("a.txt", "one");
+    let trashed = s.root.trash(&bin, &vp("a.txt"), file, at()).unwrap();
+    // Planted in the trash under the same record: a symlink, then a folder holding a root.
+    let files = s.trash.join("files");
+    mv(&files.join(trashed.name()), &s.base.path().join("kept"));
+    symlink("/etc/hostname", files.join(trashed.name())).unwrap();
+    let planted = bin.entry(trashed.name()).unwrap().unwrap();
+    assert_eq!(
+        s.root.untrash(&bin, &planted.trashed, &vp("b.txt")).err(),
+        Some(GuardError::NotAFile)
+    );
+    mv(&files.join(trashed.name()), &s.base.path().join("link"));
+    fs::create_dir(files.join(trashed.name())).unwrap();
+    put(
+        &files.join(trashed.name()).join(MARKER),
+        &SyncItemId::from_bytes([3; 16]).to_string(),
+    );
+    let planted = bin.entry(trashed.name()).unwrap().unwrap();
+    assert_eq!(
+        s.root.untrash(&bin, &planted.trashed, &vp("b")).err(),
+        Some(GuardError::NestedRoot)
+    );
+    assert!(!s.root_path.join("b").exists() && !s.root_path.join("b.txt").exists());
 }

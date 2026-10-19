@@ -103,6 +103,11 @@ main.grid {
 }
 @media (max-width: 720px) {
   .explorer { grid-template-columns: 1fr; }
+  /* A phone (D57): no "Sửa lúc" column, and the actions wrap instead of leaving the screen. */
+  #entries th:nth-child(3), #entries td:nth-child(3) { display: none; }
+  #entries td { padding: 4px; }
+  #entries td.actions { white-space: normal; }
+  #entries td.actions button.small { margin: 2px 0 2px 4px; }
 }
 
 #tree {

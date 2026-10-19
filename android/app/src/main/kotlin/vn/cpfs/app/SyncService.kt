@@ -49,6 +49,7 @@ class SyncService : Service() {
             Agent.log("agent not started", e)
         } finally {
             pump.finish()
+            onStopped?.invoke()
             stopSelf()
         }
     }
@@ -109,6 +110,10 @@ class SyncService : Service() {
     }
 
     companion object {
+        /** Told when the agent's run ends, so a page of its UI does not stay open. */
+        @Volatile
+        var onStopped: (() -> Unit)? = null
+
         private const val CHANNEL = "sync"
         private const val NOTIFICATION = 1
         private const val PUMP_MS = 2_000L

@@ -305,6 +305,10 @@ impl Ui {
                     None => error(StatusCode::SERVICE_UNAVAILABLE, "ui.not_ready"),
                 }
             }
+            (_, ["trash", ..]) => match shared.remote() {
+                Some(remote) => trash_api(method, &route, body, &remote),
+                None => error(StatusCode::SERVICE_UNAVAILABLE, "ui.not_ready"),
+            },
             _ => error(StatusCode::NOT_FOUND, "ui.not_found"),
         }
     }
@@ -324,6 +328,57 @@ fn object(body: &[u8]) -> Option<serde_json::Map<String, Value>> {
         Value::Object(map) => Some(map),
         _ => None,
     }
+}
+
+/// The app's trash on Android (D58): list, restore, purge one or all. Purging is final: the page
+/// asks the user first.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn trash_api(method: &Method, route: &[&str], body: &[u8], remote: &Remote) -> Reply {
+    let name =
+        || object(body).and_then(|r| r.get("name").and_then(Value::as_str).map(str::to_owned));
+    let swept = |s: cpfs_core_runtime::Swept| ok(&json!({ "purged": s.purged, "left": s.left }));
+    match (method, route) {
+        (&Method::GET, ["trash"]) => match remote.trash_list() {
+            Ok((items, more)) => ok(&json!({
+                "keep_days": cpfs_core_runtime::KEEP_DAYS,
+                "more": more,
+                "entries": items.iter().map(|i| json!({
+                    "name": i.name,
+                    "path": i.original.as_ref().map(|p| p.display().to_string()),
+                    "deleted": i.deleted.map(|d| {
+                        let (y, m, day, h, min, s) = d.parts();
+                        format!("{y:04}-{m:02}-{day:02} {h:02}:{min:02}:{s:02}")
+                    }),
+                    "dir": i.dir,
+                    "size": i.size,
+                })).collect::<Vec<_>>(),
+            })),
+            Err(code) => refused(code),
+        },
+        (&Method::POST, ["trash", "restore"]) => match name() {
+            Some(name) => match remote.trash_restore(&name) {
+                Ok(path) => ok(&json!({ "restored": path })),
+                Err(code) => refused(code),
+            },
+            None => refused("ui.body"),
+        },
+        (&Method::POST, ["trash", "purge"]) => {
+            let all = object(body)
+                .and_then(|r| r.get("all").and_then(Value::as_bool))
+                .unwrap_or(false);
+            match (name(), all) {
+                (Some(name), false) => remote.trash_purge(Some(&name)).map_or_else(refused, swept),
+                (None, true) => remote.trash_purge(None).map_or_else(refused, swept),
+                _ => refused("ui.body"),
+            }
+        }
+        _ => error(StatusCode::NOT_FOUND, "ui.not_found"),
+    }
+}
+
+#[cfg(windows)]
+fn trash_api(_: &Method, _: &[&str], _: &[u8], _: &Remote) -> Reply {
+    refused("trash.not_managed")
 }
 
 /// A stamp as a listing gave it to the page (`dev:ino:size:mtime_ns`).
@@ -867,6 +922,8 @@ fn status_json(shared: &Shared) -> Value {
                 "findings": e.findings,
             })))
             .collect::<Vec<_>>(),
+            "app_trash": st.kind == DeviceKind::Android,
+            "trash_error": st.trash_error,
         })
     });
     let remote = s.remote.as_ref().map(|r| {
@@ -1167,6 +1224,7 @@ mod tests {
             root: me,
             primary: (state, SyncItemId::from_bytes([9; 16])),
             trash: &state.join("trash"),
+            app_trash: false,
             clock: std::sync::Arc::new(cpfs_core_types::SystemClock::new(|_| Ok(0))),
         })
         .unwrap()
@@ -1551,6 +1609,152 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_app_trash_is_listed_restored_and_purged_from_the_page() {
+        use std::io::Write;
+        let (ui, shared) = (ui(), Shared::default());
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let (state, folder, trash) = (
+            base.join("state"),
+            base.join("CPFS"),
+            base.join(".cpfs-trash"),
+        );
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let identity = cpfs_core_runtime::load_or_create_identity(&base.join("key")).unwrap();
+        let key = cpfs_core_runtime::public_hex(&identity.public());
+        let item = SyncItemId::from_bytes([4; 16]);
+        let config = cpfs_core_runtime::parse_agent_config(&format!(
+            "kind = android\nstate_dir = {}\ndepot_host = depot.example.org\ndepot_key = {key}\n\
+             root = {key}\nitem = {item}\nitem_root = {}\nhome_trash = {}\n",
+            state.display(),
+            folder.display(),
+            trash.display(),
+        ))
+        .unwrap();
+        cpfs_core_runtime::claim_item_root(&config).unwrap();
+        let me = DeviceId::from_bytes([1; 32]);
+        let open = |app_trash| {
+            Remote::open(cpfs_core_runtime::RemoteSetup {
+                state_dir: &state,
+                me,
+                root: me,
+                primary: (&folder, item),
+                trash: &trash,
+                app_trash,
+                clock: std::sync::Arc::new(cpfs_core_types::SystemClock::new(|_| Ok(0))),
+            })
+            .unwrap()
+        };
+        shared.attach(Arc::new(open(false)));
+        let (_, value) = send(&ui, Method::GET, "/api/v1/trash", "", &shared);
+        assert_eq!(value["error"], "trash.not_managed");
+        shared.detach();
+        shared.attach(Arc::new(open(true)));
+        // Empty at first (and made on first use).
+        let (status, value) = send(&ui, Method::GET, "/api/v1/trash", "", &shared);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            (
+                value["entries"].as_array().map(Vec::len),
+                &value["keep_days"]
+            ),
+            (Some(0), &json!(30))
+        );
+        // An entry as sync leaves it: the file and its record.
+        let put = |path: std::path::PathBuf, text: &str| {
+            std::fs::File::create_new(path)
+                .unwrap()
+                .write_all(text.as_bytes())
+                .unwrap();
+        };
+        put(trash.join("files/a.txt"), "old");
+        put(
+            trash.join("info/a.txt.trashinfo"),
+            &format!(
+                "[Trash Info]\nPath={}/docs/a.txt\nDeletionDate=2026-10-01T09:00:00\n",
+                folder.display()
+            ),
+        );
+        put(trash.join("files/b.txt"), "b");
+        put(trash.join("info/b.txt.trashinfo"), "[Trash Info]\n");
+        let (_, value) = send(&ui, Method::GET, "/api/v1/trash", "", &shared);
+        let first = &value["entries"][0];
+        assert_eq!(
+            (
+                &first["name"],
+                &first["deleted"],
+                &first["size"],
+                &first["dir"]
+            ),
+            (
+                &json!("a.txt"),
+                &json!("2026-10-01 09:00:00"),
+                &json!(3),
+                &json!(false)
+            )
+        );
+        assert_eq!(first["path"], format!("{}/docs/a.txt", folder.display()));
+        let (status, value) = send(
+            &ui,
+            Method::POST,
+            "/api/v1/trash/restore",
+            r#"{"name": "a.txt"}"#,
+            &shared,
+        );
+        assert_eq!(
+            (status, &value["restored"]),
+            (StatusCode::OK, &json!("docs/a.txt"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join("docs/a.txt")).unwrap(),
+            "old"
+        );
+        let (_, value) = send(
+            &ui,
+            Method::POST,
+            "/api/v1/trash/restore",
+            r#"{"name": "b.txt"}"#,
+            &shared,
+        );
+        assert_eq!(value["error"], "trash.no_origin");
+        let (_, value) = send(
+            &ui,
+            Method::POST,
+            "/api/v1/trash/purge",
+            r#"{"name": "a.txt"}"#,
+            &shared,
+        );
+        assert_eq!(value["error"], "trash.not_found");
+        let (_, value) = send(&ui, Method::POST, "/api/v1/trash/purge", r#"{}"#, &shared);
+        assert_eq!(value["error"], "ui.body");
+        let (_, value) = send(
+            &ui,
+            Method::POST,
+            "/api/v1/trash/purge",
+            r#"{"all": true}"#,
+            &shared,
+        );
+        assert_eq!((&value["purged"], &value["left"]), (&json!(1), &json!(0)));
+        let (_, value) = send(
+            &ui,
+            Method::POST,
+            "/api/v1/trash/purge",
+            r#"{"name": "b.txt"}"#,
+            &shared,
+        );
+        assert_eq!(value["error"], "trash.not_found");
+        let (_, value) = send(&ui, Method::POST, "/api/v1/trash/restore", "", &shared);
+        assert_eq!(value["error"], "ui.body");
+        let (status, _) = send(&ui, Method::GET, "/api/v1/trash/nothing", "", &shared);
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        shared.detach();
+        let (status, _) = send(&ui, Method::GET, "/api/v1/trash", "", &shared);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
     #[test]
     fn sync_items_are_listed_made_and_attached_from_the_page() {
         let (ui, shared) = (ui(), Shared::default());
@@ -1666,6 +1870,7 @@ mod tests {
                 pending: 2,
                 findings: vec!["1 version(s) left under a temp name".into()],
                 extras: Vec::new(),
+                trash_error: None,
             },
             Some("channel.network".into()),
         );

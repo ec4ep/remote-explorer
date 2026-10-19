@@ -25,37 +25,40 @@ pub fn show_key(text: &str) -> Result<String, String> {
     ))
 }
 
-/// The local UI's address with its access token, for a browser on this machine.
-pub fn ui_address(config: &AgentConfig) -> Result<String, String> {
+/// The local UI's address on `port` with its access token, for a browser on this machine.
+pub fn ui_address(config: &AgentConfig, port: u16) -> Result<String, String> {
     let token = load_or_create_ui_token(&config.state_dir)?;
-    Ok(format!(
-        "http://127.0.0.1:{}/#token={token}",
-        config.ui_port
-    ))
+    Ok(format!("http://127.0.0.1:{port}/#token={token}"))
 }
 
-/// The local UI on 127.0.0.1; without it (port taken, no token) the agent still syncs.
-pub async fn start_ui(config: &AgentConfig, shared: &Arc<Shared>) {
+/// The local UI on 127.0.0.1; without it (port taken, no token) the agent still syncs. The port
+/// it listens on (`ui_port`, or one the system picks when that is 0), or `None` when it is off.
+pub async fn start_ui(config: &AgentConfig, shared: &Arc<Shared>) -> Option<u16> {
     let token = match load_or_create_ui_token(&config.state_dir) {
         Ok(t) => t,
         Err(e) => {
             say_err!("ui: {e}; the local UI is off");
-            return;
+            return None;
         }
     };
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", config.ui_port)).await {
         Ok(l) => l,
         Err(e) => {
             say_err!("ui: 127.0.0.1:{} {e}; the local UI is off", config.ui_port);
-            return;
+            return None;
         }
     };
-    let ui = Arc::new(Ui {
-        token,
-        port: config.ui_port,
-    });
-    say!("ui: http://127.0.0.1:{}/", config.ui_port);
+    let port = match listener.local_addr() {
+        Ok(address) => address.port(),
+        Err(e) => {
+            say_err!("ui: {e}; the local UI is off");
+            return None;
+        }
+    };
+    let ui = Arc::new(Ui { token, port });
+    say!("ui: http://127.0.0.1:{port}/");
     tokio::spawn(ui::serve(ui, shared.clone(), listener));
+    Some(port)
 }
 
 /// How often the remote features come back while something is going on (ADR-010 §2).
@@ -197,20 +200,31 @@ mod tests {
         drop(free);
         let shared = Arc::new(Shared::default());
         let config = windows(base.path(), &base.path().join("state"), port);
-        start_ui(&config, &shared).await;
+        assert_eq!(start_ui(&config, &shared).await, Some(port));
         // The UI holds the port now.
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
         assert!(
-            ui_address(&config)
+            ui_address(&config, port)
                 .unwrap()
                 .starts_with(&format!("http://127.0.0.1:{port}/#token="))
         );
         // The port is taken now: a second UI stays off, and nothing fails.
-        start_ui(&config, &shared).await;
+        assert_eq!(start_ui(&config, &shared).await, None);
+        // Port 0: the system picks one, and that is the one reported.
+        let mut any = config.clone();
+        any.ui_port = 0;
+        let picked = start_ui(&any, &shared).await.unwrap();
+        assert!(picked != 0 && std::net::TcpListener::bind(("127.0.0.1", picked)).is_err());
+        assert_eq!(
+            ui_address(&config, picked).unwrap(),
+            ui_address(&config, port)
+                .unwrap()
+                .replace(&port.to_string(), &picked.to_string())
+        );
         // No token without a state folder (a file stands in its place): the UI stays off.
         std::fs::File::create_new(base.path().join("file")).unwrap();
         let broken = windows(base.path(), &base.path().join("file"), port);
-        start_ui(&broken, &shared).await;
-        assert!(ui_address(&broken).is_err());
+        assert_eq!(start_ui(&broken, &shared).await, None);
+        assert!(ui_address(&broken, port).is_err());
     }
 }
