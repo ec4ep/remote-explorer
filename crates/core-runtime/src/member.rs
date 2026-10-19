@@ -63,6 +63,13 @@ enum Kept {
 /// Version of the `kept` record; an older one is kept aside, unread (`KEPT_UNREADABLE`).
 const KEPT_VERSION: u8 = 2;
 const KEPT_UNREADABLE: &str = "kept.unreadable";
+/// Mark holding the content hashes of the files of the last scan, with the size and
+/// modification time they were taken at (P3): a restart hashes only what changed since.
+const HASHES: &str = "hashes";
+const HASHES_VERSION: u8 = 1;
+/// Bytes of one file in the `hashes` mark: dev, ino, size, mtime (ns), SHA-256.
+const HASH_RECORD: usize = 8 + 8 + 8 + 16 + 32;
+
 /// Finding: an entry whose name this disk cannot hold stays out of this device (ADR-006 §3).
 const UNREPRESENTABLE: &str = "name.unrepresentable";
 /// Finding: a file at a temporary name that no entry knows (the index was lost meanwhile).
@@ -231,6 +238,8 @@ pub struct Member<C, D: Disk> {
     keyed: BTreeMap<Option<FileId>, BTreeMap<NameKey, BTreeSet<FileId>>>,
     /// Content hash of each file, with the size and mtime it was computed for.
     hashes: BTreeMap<FileId, (u64, i128, Sha256)>,
+    /// The `hashes` mark as last saved.
+    hashes_saved: Vec<u8>,
     /// Entries moved aside to free a place, with the place they still logically have.
     staged: BTreeMap<FileId, (Option<FileId>, Name)>,
     seg_name: Option<ObjectName>,
@@ -281,6 +290,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
             places: BTreeMap::new(),
             keyed: BTreeMap::new(),
             hashes: BTreeMap::new(),
+            hashes_saved: Vec::new(),
             staged: BTreeMap::new(),
             unknown: BTreeSet::new(),
             held_until: BTreeMap::new(),
@@ -305,6 +315,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
     /// the rest are removed (each only while its name still holds that very file).
     fn resume(&mut self, store: &Store) -> Result<(), RuntimeError> {
         let saved = store.load_member(self.item())?;
+        // A record this version cannot read is only a cache: the files are hashed again.
+        if let Some(bytes) = saved.marks.get(HASHES)
+            && let Some(hashes) = decode_hashes(bytes)
+        {
+            self.hashes = hashes;
+            self.hashes_saved.clone_from(bytes);
+        }
         let Some(bytes) = saved.marks.get(KEPT) else {
             return Ok(());
         };
@@ -404,6 +421,24 @@ impl<C: Channel, D: Disk> Member<C, D> {
         Ok(())
     }
 
+    /// The hashes of the files as the scans found them; only real modification times, never
+    /// the placeholder of a file sync just wrote (hashed again at the next scan).
+    fn save_hashes(&mut self, store: &mut Store) -> Result<(), RuntimeError> {
+        let bytes = encode_hashes(&self.hashes);
+        if bytes == self.hashes_saved {
+            return Ok(());
+        }
+        store.commit_member(
+            self.item(),
+            &MemberWrite {
+                marks: &[(HASHES, &bytes)],
+                ..MemberWrite::default()
+            },
+        )?;
+        self.hashes_saved = bytes;
+        Ok(())
+    }
+
     /// Everything that survives a restart, from the store. Also run after a failed round: the
     /// round's changes in memory (applied events, settled proposals, new mappings) were not
     /// committed and must not be taken as done (review of R3c, C1).
@@ -486,8 +521,9 @@ impl<C: Channel, D: Disk> Member<C, D> {
         clock: &dyn Clock,
     ) -> Result<bool, RuntimeError> {
         let result = self.round(store, fleet, clock).await;
-        // Also after a failed round: its cut transfers are what a restart resumes.
-        let kept = self.save_kept(store);
+        // Also after a failed round: its cut transfers are what a restart resumes, and the
+        // hashes it took stay true of the files.
+        let kept = self.save_kept(store).and_then(|()| self.save_hashes(store));
         if result.is_err() {
             self.restore(store)?;
         }
@@ -1732,6 +1768,8 @@ impl<C: Channel, D: Disk> Member<C, D> {
         };
         match created {
             Ok(id) => {
+                // The time the file got as written: the next scan need not read it again (P3).
+                let mtime = self.disk.written_mtime(id).unwrap_or(-1);
                 self.view_insert(
                     id,
                     Node {
@@ -1739,11 +1777,11 @@ impl<C: Channel, D: Disk> Member<C, D> {
                         name: state.name.clone(),
                         dir: size.is_none(),
                         size: size.unwrap_or(0),
-                        mtime_ns: -1,
+                        mtime_ns: mtime,
                     },
                 );
                 if let (Some(size), Some(content)) = (size, state.content) {
-                    self.hashes.insert(id, (size, -1, content.sha256));
+                    self.hashes.insert(id, (size, mtime, content.sha256));
                 }
                 self.map(id, entry);
                 self.set_synced(entry, Some(Synced::of(state)));
@@ -1987,6 +2025,44 @@ impl<C: Channel, D: Disk> Member<C, D> {
     }
 }
 
+fn encode_hashes(hashes: &BTreeMap<FileId, (u64, i128, Sha256)>) -> Vec<u8> {
+    let mut out = vec![HASHES_VERSION];
+    for (id, (size, mtime, sha)) in hashes.iter().filter(|(_, (_, m, _))| *m >= 0) {
+        out.extend(id.dev.to_be_bytes());
+        out.extend(id.ino.to_be_bytes());
+        out.extend(size.to_be_bytes());
+        out.extend(mtime.to_be_bytes());
+        out.extend(sha.as_bytes());
+    }
+    out
+}
+
+fn decode_hashes(bytes: &[u8]) -> Option<BTreeMap<FileId, (u64, i128, Sha256)>> {
+    let (&version, rest) = bytes.split_first()?;
+    if version != HASHES_VERSION || rest.len() % HASH_RECORD != 0 {
+        return None;
+    }
+    let mut out = BTreeMap::new();
+    for record in rest.chunks(HASH_RECORD) {
+        let (dev, record) = record.split_first_chunk::<8>()?;
+        let (ino, record) = record.split_first_chunk::<8>()?;
+        let (size, record) = record.split_first_chunk::<8>()?;
+        let (mtime, record) = record.split_first_chunk::<16>()?;
+        let sha: [u8; 32] = record.try_into().ok()?;
+        let id = FileId {
+            dev: u64::from_be_bytes(*dev),
+            ino: u64::from_be_bytes(*ino),
+        };
+        let entry = (
+            u64::from_be_bytes(*size),
+            i128::from_be_bytes(*mtime),
+            Sha256::from_bytes(sha),
+        );
+        out.insert(id, entry);
+    }
+    Some(out)
+}
+
 /// `leaf`, then "stem (khôi phục).ext", "stem (khôi phục 2).ext"…
 fn recovered(leaf: &str, attempt: u32) -> String {
     if attempt == 0 {
@@ -2011,6 +2087,32 @@ fn disk_error(e: DiskError) -> RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashes_survive_a_restart_and_a_damaged_record_is_dropped() {
+        let mut hashes = BTreeMap::new();
+        hashes.insert(
+            FileId { dev: 1, ino: 2 },
+            (3, 4_000_000_005, Sha256::from_bytes([6; 32])),
+        );
+        hashes.insert(
+            FileId { dev: 1, ino: 9 },
+            (0, -1, Sha256::from_bytes([7; 32])),
+        );
+        let bytes = encode_hashes(&hashes);
+        // The placeholder of a file sync just wrote is not kept.
+        assert_eq!(bytes.len(), 1 + HASH_RECORD);
+        let back = decode_hashes(&bytes).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(
+            back.get(&FileId { dev: 1, ino: 2 }),
+            hashes.get(&FileId { dev: 1, ino: 2 })
+        );
+        assert!(decode_hashes(&bytes[..bytes.len() - 1]).is_none());
+        assert!(decode_hashes(&[2]).is_none());
+        assert!(decode_hashes(&[]).is_none());
+        assert_eq!(decode_hashes(&[HASHES_VERSION]).unwrap().len(), 0);
+    }
 
     #[test]
     fn the_record_of_working_files_reads_back_and_refuses_anything_else() {

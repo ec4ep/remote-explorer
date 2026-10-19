@@ -54,4 +54,19 @@ Mục tiêu độ trễ đã chốt: desktop ≤ 1 phút; Android chạy nền k
 - **RAM đỉnh của cả tiến trình:** 560 MiB, gần hết là ciphertext 512 MiB do **depot trong bộ nhớ** giữ (cùng tiến trình); phía máy thành viên chỉ giữ vài chunk ≤ 16 MiB. Trước R6 file này không đồng bộ được (trần 256 MiB, đọc cả file vào RAM).
 - **Chưa đo:** đĩa thật (fsync), đường mạng thật, RAM riêng của agent khi depot ở máy khác.
 
+### P3 — Thư mục kiểu Music, khởi động lại (2026-10-19)
+
+- **Lệnh:** `TMPDIR=target/perf-tmp target/release/examples/sync_probe music 200 8 3` (200 file × 8 MiB byte giả ngẫu nhiên = 1,6 GB, 50 file/thư mục, trên đĩa thật `/home` thay vì tmpfs; depot trong bộ nhớ). Đo thêm vòng đầu tiên của cả hai máy sau khi cả hai khởi động lại. Baseline: cùng probe build trên commit trước (`cf1aa51`, worktree riêng).
+- **Máy:** như P1.
+- **Phát hiện:** bảng băm (kích thước, mtime → SHA-256) chỉ nằm trong RAM, nên mỗi lần agent khởi động phải đọc và băm lại cả thư mục. Trên Android, job nền khởi động agent khoảng mỗi 15 phút, tức đọc lại toàn bộ Music mỗi lần. Thêm nữa, file do đồng bộ ghi được ghi nhận với mtime giả nên lần quét sau đọc lại.
+
+| Thay đổi | Đồng bộ lần đầu (median / p95) | Vòng rảnh | Vòng đầu sau khởi động lại |
+|---|---|---|---|
+| Baseline | 14 742 / 14 933 ms | 5,1 ms | **2 916 ms** |
+| Lưu bảng băm trong index (mark `hashes`, có phiên bản; bản hỏng thì băm lại) + mtime thật của file vừa ghi (`Disk::written_mtime`, lấy từ handle trước khi rename) | 14 070 / 14 281 ms | 5,2 ms | **8,5 ms** |
+
+- **Kết luận:** vòng đầu sau khởi động lại nhanh hơn khoảng 340 lần ở 1,6 GB (cache trang đang ấm; với cache nguội hay trên điện thoại, mức chênh lớn hơn nhiều vì baseline phải đọc đĩa). Đồng bộ lần đầu nhanh hơn khoảng 4,5% (khoảng min–max hai bên không chồng nhau), vì bên nhận không đọc lại file vừa nhận.
+- **Đồng bộ lần đầu chủ yếu tốn CPU:** 11,0 s user + 2,4 s sys trên 20 s, 66% CPU một luồng. Mỗi byte còn đi qua SHA-256 nhiều lần (quét, niêm phong, digest khi gửi, kiểm khi nhận, giải mã). Đó là hướng tối ưu kế tiếp, chưa làm.
+- **Giới hạn:** bảng băm tin (inode, kích thước, mtime) như trong một tiến trình; một sửa đổi giữ nguyên cả ba (ghi tại chỗ rồi đặt lại mtime) không được thấy cho tới lần đổi kế tiếp (test `a_restart_reads_again_only_what_changed`). Trên Windows chưa dùng mtime của file vừa ghi, vì handle chỉ cho mtime sau khi rename.
+
 - **Còn lại / chưa đo (P1):** CPU và RAM đỉnh; đường mạng thật (proxy + tunnel, H8 chờ đồng ý); vòng rảnh vẫn tuyến tính theo số file (quét + đối chiếu mọi entry) — chấp nhận ở cỡ hiện tại.

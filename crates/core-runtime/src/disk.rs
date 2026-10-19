@@ -157,6 +157,12 @@ pub trait Disk {
     fn holds(&self, _name: &Name) -> bool {
         true
     }
+    /// The modification time of file `id` as this disk wrote it with `create_file`, taken from
+    /// the written file itself before it became visible (P3): a later change by anyone moves
+    /// it on. `None` when not known; the file is then hashed again at the next scan.
+    fn written_mtime(&self, _id: FileId) -> Option<i128> {
+        None
+    }
     /// Never replaces an entry already there (`Exists`).
     fn create_file(
         &mut self,
@@ -282,6 +288,9 @@ mod guarded {
         scan: Scan,
         paths: BTreeMap<FileId, RelPath>,
         metas: BTreeMap<FileId, Meta>,
+        /// Files `create_file` wrote, with the modification time read from the file handle
+        /// before the rename made it visible.
+        written: BTreeMap<FileId, i128>,
     }
 
     impl<P: Profile> GuardedDisk<P> {
@@ -293,6 +302,7 @@ mod guarded {
                 scan: Scan::default(),
                 paths: BTreeMap::new(),
                 metas: BTreeMap::new(),
+                written: BTreeMap::new(),
             }
         }
 
@@ -373,6 +383,8 @@ mod guarded {
         type Reader = File;
 
         fn scan(&mut self) -> Result<&Scan, DiskError> {
+            // What the last round wrote has been taken up by now; the scan tells the rest.
+            self.written.clear();
             let mut scan = Scan::default();
             let mut paths = BTreeMap::new();
             let mut metas = BTreeMap::new();
@@ -515,7 +527,15 @@ mod guarded {
             let id = id_of(&placed.meta);
             self.paths.insert(id, path.relative().clone());
             self.metas.insert(id, placed.meta);
+            // Linux takes the time from the handle before the rename; Windows only after it.
+            if cfg!(unix) {
+                self.written.insert(id, placed.meta.mtime_ns);
+            }
             Ok(id)
+        }
+
+        fn written_mtime(&self, id: FileId) -> Option<i128> {
+            self.written.get(&id).copied()
         }
 
         fn replace(

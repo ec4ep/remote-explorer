@@ -376,6 +376,34 @@ async fn a_restarted_member_resumes_without_repeating() {
     assert_eq!(w.tree(0).len(), 2);
 }
 
+/// P3: a restart hashes only files whose identity, size or modification time changed. An edit
+/// that keeps all three (written in place, the time set back) is not read again: the hash
+/// taken before the restart is trusted, as within one process.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restart_reads_again_only_what_changed() {
+    let mut w = world();
+    let a = w.devices[0].root.join("a.txt");
+    put(&a, "one");
+    put(&w.devices[0].root.join("b.txt"), "bee");
+    w.settle().await;
+    let stamp = w.devices[0].root.with_file_name("stamp");
+    put(&stamp, "");
+    sh(&["touch", "-r", a.to_str().unwrap(), stamp.to_str().unwrap()]);
+    w.reopen(0);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .write_all(b"two")
+        .unwrap();
+    sh(&["touch", "-r", stamp.to_str().unwrap(), a.to_str().unwrap()]);
+    // b.txt changes the usual way: read again and sent.
+    edit(&w.devices[0].root.join("b.txt"), "bees");
+    w.settle().await;
+    assert_eq!(w.tree(1).get("a.txt"), Some(&Some("one".to_owned())));
+    assert_eq!(w.tree(1).get("b.txt"), Some(&Some("bees".to_owned())));
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_directory_delete_and_a_name_swap() {
     let mut w = world();

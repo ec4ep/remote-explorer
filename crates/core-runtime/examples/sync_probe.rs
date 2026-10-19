@@ -1,11 +1,13 @@
 //! `cargo run --release -p cpfs-core-runtime --example sync_probe -- <files> <runs> [<big MiB>]`
+//! `cargo run --release -p cpfs-core-runtime --example sync_probe -- music <files> <MiB each> <runs>`
 //!
 //! PERF.md "Quét ban đầu" / "Quét lại khi không thay đổi": one device holds `<files>` small
 //! files (50 per directory) in a temporary directory; a second device and the hub run on the
 //! in-memory depot. Prints, per run, the time until both disks agree and the time of one idle
 //! round of both members, then median and p95. With `<big MiB>`, the files are instead one file
 //! of that size (pseudo-random bytes): PERF.md "Truyền file lớn". Fake data only, nothing leaves
-//! the machine.
+//! the machine. `music` makes `<files>` files of `<MiB each>` pseudo-random bytes (a music
+//! folder), and also times the first round of both members after they start again (P3).
 //! Linux only: it runs on the Linux disk of the bounded path layer.
 
 #[cfg(target_os = "linux")]
@@ -64,15 +66,20 @@ mod probe {
         member: Member<MemoryChannel, LinuxDisk>,
     }
 
-    fn side(depot: &MemoryDepot, base: &Path, n: usize) -> Result<Side, String> {
+    fn side(depot: &MemoryDepot, base: &Path, n: usize, fresh: bool) -> Result<Side, String> {
         let dir = base.join(format!("device-{n}"));
         let (root, state) = (dir.join("root"), dir.join("state"));
         let trash = dir.join("home/.local/share/Trash");
         for d in [&root, &state, &dir.join("home/.local/share")] {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        let guarded = GuardedRoot::init(&root, std::slice::from_ref(&root), ITEM)
-            .map_err(|e| e.to_string())?;
+        let allow = std::slice::from_ref(&root);
+        let guarded = if fresh {
+            GuardedRoot::init(&root, allow, ITEM)
+        } else {
+            GuardedRoot::open(&root, allow, ITEM)
+        }
+        .map_err(|e| e.to_string())?;
         let bin = guarded.open_trash(&trash).map_err(|e| e.to_string())?;
         let store = Store::open(&state).map_err(|e| e.to_string())?;
         let device = identity(n).public().device_id();
@@ -97,9 +104,9 @@ mod probe {
     }
 
     /// Pseudo-random bytes (xorshift), written in 1 MiB pieces: no memory in proportion to the file.
-    fn big_file(path: &Path, mib: usize) -> Result<(), String> {
+    fn big_file(path: &Path, mib: usize, seed: u64) -> Result<(), String> {
         let mut file = fs::File::create_new(path).map_err(|e| e.to_string())?;
-        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15 ^ seed.wrapping_mul(0x2545_f491_4f6c_dd1d);
         let mut piece = vec![0u8; 1 << 20];
         for _ in 0..mib {
             for chunk in piece.chunks_mut(8) {
@@ -113,15 +120,28 @@ mod probe {
         Ok(())
     }
 
+    /// What one run measured: time until both disks agree, one idle round of both members,
+    /// the first round of both after they start again (music only), and the rounds it took.
+    struct Measured {
+        settle: Duration,
+        idle: Duration,
+        restart: Option<Duration>,
+        rounds: usize,
+    }
+
     async fn run(
         files: usize,
         big: Option<usize>,
+        each: Option<usize>,
         clock: &SystemClock,
-    ) -> Result<(Duration, Duration, usize), String> {
+    ) -> Result<Measured, String> {
         let base = tempfile::tempdir().map_err(|e| e.to_string())?;
         let depot = MemoryDepot::new(identity(0).public().device_id());
         let fleet = fleet()?;
-        let mut sides = vec![side(&depot, base.path(), 0)?, side(&depot, base.path(), 1)?];
+        let mut sides = vec![
+            side(&depot, base.path(), 0, true)?,
+            side(&depot, base.path(), 1, true)?,
+        ];
         let hub_dir = base.path().join("hub");
         fs::create_dir(&hub_dir).map_err(|e| e.to_string())?;
         let mut hub_store = Store::open(&hub_dir).map_err(|e| e.to_string())?;
@@ -140,15 +160,22 @@ mod probe {
         .map_err(|e| e.to_string())?;
         let root0 = base.path().join("device-0/root");
         if let Some(mib) = big {
-            big_file(&root0.join("big.bin"), mib)?;
+            big_file(&root0.join("big.bin"), mib, 0)?;
         }
         for d in 0..files.div_ceil(50) {
             let dir = root0.join(format!("d{d}"));
             fs::create_dir(&dir).map_err(|e| e.to_string())?;
             for f in 0..50.min(files - d * 50) {
-                fs::File::create_new(dir.join(format!("f{f}.txt")))
-                    .and_then(|mut file| file.write_all(format!("{d}-{f}").as_bytes()))
-                    .map_err(|e| e.to_string())?;
+                match each {
+                    Some(mib) => big_file(
+                        &dir.join(format!("track{f}.mp3")),
+                        mib,
+                        (d * 50 + f + 1) as u64,
+                    )?,
+                    None => fs::File::create_new(dir.join(format!("f{f}.txt")))
+                        .and_then(|mut file| file.write_all(format!("{d}-{f}").as_bytes()))
+                        .map_err(|e| e.to_string())?,
+                }
             }
         }
         let start = clock.mono();
@@ -181,7 +208,30 @@ mod probe {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        Ok((settle, since(clock, start), rounds))
+        let idle = since(clock, start);
+        let mut restart = None;
+        if each.is_some() {
+            // Both stop and start again: the first round finds every file as it was.
+            drop(sides);
+            sides = vec![
+                side(&depot, base.path(), 0, false)?,
+                side(&depot, base.path(), 1, false)?,
+            ];
+            let start = clock.mono();
+            for s in &mut sides {
+                s.member
+                    .sync(&mut s.store, &fleet, clock)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            restart = Some(since(clock, start));
+        }
+        Ok(Measured {
+            settle,
+            idle,
+            restart,
+            rounds,
+        })
     }
 
     fn summary(label: &str, mut values: Vec<f64>) {
@@ -197,15 +247,17 @@ mod probe {
     }
 
     pub fn main() -> ExitCode {
-        let args: Vec<usize> = std::env::args()
-            .skip(1)
-            .filter_map(|a| a.parse().ok())
-            .collect();
-        let (files, runs, big) = match args.as_slice() {
-            [f, r] if *f > 0 && *r > 0 => (*f, *r, None),
-            [f, r, b] if *r > 0 && *b > 0 => (*f, *r, Some(*b)),
+        let words: Vec<String> = std::env::args().skip(1).collect();
+        let music = words.first().is_some_and(|w| w == "music");
+        let args: Vec<usize> = words.iter().filter_map(|a| a.parse().ok()).collect();
+        let (files, runs, big, each) = match (music, args.as_slice()) {
+            (false, [f, r]) if *f > 0 && *r > 0 => (*f, *r, None, None),
+            (false, [f, r, b]) if *r > 0 && *b > 0 => (*f, *r, Some(*b), None),
+            (true, [f, m, r]) if *f > 0 && *m > 0 && *r > 0 => (*f, *r, None, Some(*m)),
             _ => {
-                say_err!("usage: sync_probe <files> <runs> [<big MiB>]");
+                say_err!(
+                    "usage: sync_probe <files> <runs> [<big MiB>] | music <files> <MiB each> <runs>"
+                );
                 return ExitCode::from(2);
             }
         };
@@ -217,17 +269,20 @@ mod probe {
                 return ExitCode::FAILURE;
             }
         };
-        let (mut settle, mut idle) = (Vec::new(), Vec::new());
+        let (mut settle, mut idle, mut restart) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..runs {
-            match runtime.block_on(run(files, big, &clock)) {
-                Ok((s, d, rounds)) => {
+            match runtime.block_on(run(files, big, each, &clock)) {
+                Ok(m) => {
                     say!(
-                        "run {i}: settle {:.1} ms in {rounds} rounds, idle round {:.1} ms",
-                        ms(s),
-                        ms(d)
+                        "run {i}: settle {:.1} ms in {} rounds, idle round {:.1} ms, restart round {:?} ms",
+                        ms(m.settle),
+                        m.rounds,
+                        ms(m.idle),
+                        m.restart.map(ms)
                     );
-                    settle.push(ms(s));
-                    idle.push(ms(d));
+                    settle.push(ms(m.settle));
+                    idle.push(ms(m.idle));
+                    restart.extend(m.restart.map(ms));
                 }
                 Err(e) => {
                     say_err!("run {i}: {e}");
@@ -235,9 +290,12 @@ mod probe {
                 }
             }
         }
-        say!("files {files}, big {big:?} MiB, runs {runs}");
+        say!("files {files}, big {big:?} MiB, each {each:?} MiB, runs {runs}");
         summary("settle", settle);
         summary("idle round (both members)", idle);
+        if !restart.is_empty() {
+            summary("first round after a restart (both members)", restart);
+        }
         ExitCode::SUCCESS
     }
 }
