@@ -30,14 +30,17 @@ CHAY NEN TREN ColorOS
   "Thoat" trong giao dien. Khi dong app: moi ~15 phut (hoac lau hon khi may ngu)
   he thong cho app chay 2 vong dong bo roi dung.
 
-THUNG RAC
+THUNG RAC (tab "Thung rac" trong app)
 - Tep bi xoa do dong bo nam o /storage/emulated/0/.cpfs-trash (files/ va info/),
-  co .nomedia de thu vien anh khong quet. Chua co man khoi phuc va chua tu don sau
-  30 ngay: tu chep lai bang trinh quan ly tep neu can.
+  co .nomedia de thu vien anh khong quet. Giu 30 ngay roi app tu xoa han
+  (theo dong ho cua dien thoai, kiem moi gio).
+- "Khoi phuc": dua muc ve cho cu trong thu muc dong bo, khong ghi de file nao;
+  trung ten thi them "(khoi phuc)". Sau do no duoc dong bo lai nhu file moi.
+- "Xoa han..." mot muc, hoac "Don het thung rac...": hoi xac nhan, khong lay lai duoc.
 
-CHUA CO
-- Nut "Tai ve" trong tab Duyet may khac chua luu duoc tep tren Android
-  (WebView khong luu tep blob:). Cach khac: tao thu muc dong bo.
+TAI VE TU MAY KHAC
+- Tab "Duyet may khac" > chon thu muc chia se > "Tai ve": file luu vao
+  Download/CPFS (trung ten thi Android tu them so, khong ghi de).
 
 GIU KHOA KY APP
 - APK duoc ky bang khoa o tools/.platforms/android-release.jks tren may lam viec.

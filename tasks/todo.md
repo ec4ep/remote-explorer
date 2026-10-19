@@ -71,6 +71,7 @@ Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task c
 - [x] S2 — Share, khóa fleet, List, duyệt kiểu Explorer: `ee477f9` (S2a), `a660df5` (S2b), `5b4fe3b` (S2c), `19034a5` (S2d). Review `code-reviewer`: REQUEST CHANGES, sửa hết trong `b5b5e25`.
 - [x] S3 — Thao tác từ xa (tải về, tải lên, tạo thư mục, đổi tên, xóa vào thùng rác, nhật ký): `b5b5e25`. Review `security-auditor` bắt buộc (ADR-010): F1–F8, sửa hết trong `b6be1cc` (D56).
 - [x] S4 — Nhiều thư mục đồng bộ chọn từ giao diện (CreateItem, Attach, member/hub theo item): `b6be1cc`.
+- [x] T-Android — Thùng rác app (liệt kê, khôi phục, xóa hẳn, tự xóa sau 30 ngày) và "Tải về" trong app (D58) `c5ed271`; review `security-auditor` 0 Critical, 1 High, 2 Medium, 8 Low, đã sửa hết.
 - [x] A-Android — App Android (D57): `core-ffi` JNI + vỏ Kotlin `WebView` `5f5b783`; sửa sau khi chạy trên emulator (đánh dấu thư mục khi lưu, thùng rác trên FUSE) `32b81c7`. Chưa chạy trên CPH2743.
 
 ## Ghi chú phiên
@@ -464,3 +465,11 @@ Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task c
 - **Rủi ro/việc mở:** thùng rác app chưa có hạn 30 ngày và màn khôi phục (D15); "Tải về" trong `WebView` chưa lưu được (`blob:`); một vòng với depot không tới được kéo dài lâu (chỉ dừng khi `stop`); đề xuất crate `cpfs-host` thay `#[path]` cần đổi `deny.toml` (chờ duyệt).
 - **Checkpoint:** `tools/check.sh checkpoint` rc=0, không còn SKIP (C11, C12, C14 Android chạy trên máy này; C14 nay nạp `platform-env.sh`).
 - **Tiếp theo:** chủ dự án thử APK trên CPH2743.
+
+### Phiên 2026-10-19 (tiếp): phần không cần điện thoại thật
+
+- **Xong:** D58: thùng rác app Android (tab "Thùng rác", khôi phục không ghi đè, xóa hẳn qua `expunged/` có kiểm inode, tự xóa sau 30 ngày mỗi giờ), "Tải về" trong WebView qua `CpfsAndroid.save` → MediaStore `Download/CPFS`. Review bảo mật bắt buộc: H1 (app khác chiếm cổng UI cố định lấy token) sửa bằng cổng do hệ thống chọn + app chỉ hỏi agent trong process; M1, M2, L1–L8 sửa hết. Bảng duyệt vừa màn hẹp. Tên trong hộp xác nhận hiện ký tự điều khiển/đảo chiều thành "?". Đã đo: vòng với depot không tới được kết thúc ngay (`channel.unavailable`/`channel.network`); lần "treo" trước là do test cũ gọi lặp.
+- **File chính:** `crates/platform-adapters/src/guarded_fs/unix/trash.rs` (`entries`, `entry`, `purge`, `clean_expunged`, `untrash` kiểm loại), `crates/core-runtime/src/app_trash.rs` (mới), `agent.rs` (`sweep_trash`), `remote.rs` (`trash_*`), `crates/agent-desktop/src/{ui.rs, host.rs}` (route `trash`, `start_ui` trả cổng), `ui/*` (tab Thùng rác, `plainName`, CSS), `crates/core-ffi/src/lib.rs` (`check`, cổng UI), `android/.../{Downloads.kt, MainActivity.kt, SyncService.kt, AgentConf.kt}`, `tools/android-app/HUONG-DAN.txt`.
+- **Verify:** `tools/check.sh task` rc=0 trước commit (coverage dòng đổi 93%); test mới: trash 18 (gồm namespace: xóa hẳn dừng ở mount khác, file trong mount còn nguyên), app_trash 4, ui route thùng rác, core-ffi cổng UI, JS 17, Kotlin. **Emulator API 36:** khôi phục từ tab Thùng rác → file về `CPFS/docs/a.txt` và về máy gốc sau 5 s; xóa hẳn có hộp xác nhận, `files/` và `info/` trống; tải về 2 file (5 MB, SHA-256 khớp) vào `Download/CPFS`, tải lần hai thành `bao-cao (1).txt`; tải lên từ bộ chọn file → máy gốc 5 s; service giành quyền chạy từ job nền sau 2 s; UI nghe cổng ngẫu nhiên (41957).
+- **Gói:** APK `target/android-app/cpfs.apk`; Windows `target/windows-app/cpfs-windows-app.zip` SHA-256 `a9b10e1e07935621ffd91d7e3fd9cccc828b7ede145b6728ea9add3417f3bdb4` (Web UI mới).
+- **Rủi ro mở:** trên desktop (Ubuntu, app Windows) UI vẫn nghe cổng cố định 47390: một chương trình khác của cùng máy chiếm cổng trước thì trình duyệt/app vỏ mở trang của nó cùng token trong địa chỉ (giống H1, có từ trước D58; máy cá nhân một người dùng nên rủi ro thấp) — ghi vào `pending-owner.md`. Chưa thử trên CPH2743.
