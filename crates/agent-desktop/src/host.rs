@@ -3,8 +3,8 @@
 //! binary and the Android library (`core-ffi`, through JNI) run this same code.
 use crate::ui::{self, Shared, Ui};
 use cpfs_core_runtime::{
-    Agent, AgentConfig, RuntimeError, load_or_create_identity, load_or_create_ui_token,
-    parse_state_dir, public_hex,
+    Agent, AgentConfig, RuntimeError, hold_ui_live, load_or_create_identity,
+    load_or_create_ui_token, parse_state_dir, public_hex,
 };
 use cpfs_core_types::{Classify, Clock, ErrorClass, SystemClock};
 use std::{io::Write, sync::Arc, time::Duration};
@@ -55,9 +55,21 @@ pub async fn start_ui(config: &AgentConfig, shared: &Arc<Shared>) -> Option<u16>
             return None;
         }
     };
+    // Held while the UI listens: `cpfs-agent ui` opens it only then (D60).
+    let live = match hold_ui_live(&config.state_dir) {
+        Ok(live) => Some(live),
+        Err(e) => {
+            say_err!("ui: {e}");
+            None
+        }
+    };
     let ui = Arc::new(Ui { token, port });
     say!("ui: http://127.0.0.1:{port}/");
-    tokio::spawn(ui::serve(ui, shared.clone(), listener));
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let _live = live;
+        ui::serve(ui, shared, listener).await;
+    });
     Some(port)
 }
 
@@ -201,8 +213,12 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let config = windows(base.path(), &base.path().join("state"), port);
         assert_eq!(start_ui(&config, &shared).await, Some(port));
-        // The UI holds the port now.
+        // The UI holds the port now, and its lock says so.
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
+        assert_eq!(
+            cpfs_core_runtime::ui_is_live(&base.path().join("state")),
+            Ok(true)
+        );
         assert!(
             ui_address(&config, port)
                 .unwrap()

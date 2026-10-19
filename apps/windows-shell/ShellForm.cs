@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -103,6 +105,16 @@ internal sealed class ShellForm : Form
             MessageBox.Show("Máy chưa có Microsoft Edge WebView2 Runtime (Windows 11 có sẵn).", "cpfs");
             return;
         }
+        // The token goes only to a server that proves it holds it: another program sitting on
+        // the port first would otherwise receive it with the address (D60).
+        if (!await ProvesTokenAsync())
+        {
+            MessageBox.Show(
+                $"Một chương trình khác đang giữ {settings.Origin}, không phải agent của cpfs.\n" +
+                "Giao diện không mở để không lộ mã truy cập. Tắt chương trình đó rồi mở lại cpfs.",
+                "cpfs");
+            return;
+        }
         CoreWebView2 core = view.CoreWebView2;
         core.Settings.AreDevToolsEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
@@ -169,12 +181,39 @@ internal sealed class ShellForm : Form
         }
     }
 
+    /// <summary>
+    /// Whether the server on the UI's port answers a fresh challenge with the HMAC only the
+    /// holder of the token can make (the agent's <c>/proof</c>, D60).
+    /// </summary>
+    private async Task<bool> ProvesTokenAsync()
+    {
+        byte[] challenge = RandomNumberGenerator.GetBytes(32);
+        string hex = Convert.ToHexString(challenge).ToLowerInvariant();
+        try
+        {
+            string answer = (await http.GetStringAsync($"{settings.Origin}proof?c={hex}")).Trim();
+            byte[] message = [.. Encoding.ASCII.GetBytes("cpfs-ui-proof/1\n"), .. challenge];
+            byte[] expected = HMACSHA256.HashData(Encoding.ASCII.GetBytes(settings.ReadToken()), message);
+            byte[] given = Encoding.ASCII.GetBytes(answer);
+            byte[] wanted = Encoding.ASCII.GetBytes(Convert.ToHexString(expected).ToLowerInvariant());
+            return CryptographicOperations.FixedTimeEquals(given, wanted);
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException)
+        {
+            return false;
+        }
+    }
+
     private async Task ExitAsync()
     {
         exiting = true;
         tray.Visible = false;
         try
         {
+            if (!await ProvesTokenAsync())
+            {
+                throw new IOException("the server on the UI's port is not the agent");
+            }
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{settings.Origin}api/v1/shutdown");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ReadToken());
             using var response = await http.SendAsync(request);

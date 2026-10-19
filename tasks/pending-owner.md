@@ -57,7 +57,6 @@ Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39
 | ~~Thử sớm đường đi (chỉ đọc) qua quick tunnel~~ (xong 2026-10-15: GET qua proxy công ty tới `trycloudflare.com` thành công với `--protocol http2`, ADR-009) | D42 | Xong |
 | Tạo tài khoản Cloudflare (miễn phí) và, nếu muốn địa chỉ cố định, một tên miền (khoảng 10 USD/năm, mua ở Cloudflare Registrar hay nơi khác rồi trỏ về Cloudflare) | D42 | Trước khi chạy depot thật (H6) |
 | Cài `target/android-app/cpfs.apk` lên CPH2743 theo `tools/android-app/HUONG-DAN.txt`, kết nạp bằng máy Ubuntu, thử với thư mục `/storage/emulated/0/CPFS` và file giả; báo lại (hoặc cắm điện thoại, bật USB debugging để agent đọc logcat) | D34, D57 | **APK đã sẵn sàng** |
-| (Tùy chọn) Trên desktop, UI dùng cổng cố định 47390: chương trình khác chiếm cổng trước có thể lấy token. Đề xuất: app Windows và lệnh `cpfs-agent ui` chỉ mở trang sau khi agent xác nhận chính nó giữ cổng (như đã làm trên Android, D58) | Review D58, H1 | Khi chủ dự án muốn |
 | Sao lưu khóa ký APK `tools/.platforms/android-release.*` của máy làm việc (mất khóa thì không cập nhật được app) | D57 | Khi tiện |
 
 Các kiểm thẩm định bên ngoài chưa chạy sẽ ghi rõ là chưa kiểm chứng, không đổi thành PASS để coi kế hoạch hoàn thành.

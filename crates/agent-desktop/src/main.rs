@@ -31,7 +31,7 @@ mod ui;
 mod agent {
     use super::host::{clock, report, serve, show_key, start_ui, ui_address};
     use super::ui::Shared;
-    use cpfs_core_runtime::{Agent, AgentConfig, init_root, parse_agent_config};
+    use cpfs_core_runtime::{Agent, AgentConfig, init_root, parse_agent_config, ui_is_live};
     use cpfs_core_types::{DeviceId, DeviceKind};
     use std::{io::Write, sync::Arc};
 
@@ -87,6 +87,14 @@ mod agent {
             Command::InitRoot => init_root(&config(path)?),
             Command::Ui => {
                 let config = config(path)?;
+                // Only the address of a UI this agent serves now: another program on the same
+                // port would get the token with it (D60).
+                if !ui_is_live(&config.state_dir)? {
+                    return Err(format!(
+                        "the local UI is off: start the agent (run), or free port {}",
+                        config.ui_port
+                    ));
+                }
                 say!("{}", ui_address(&config, config.ui_port)?);
                 Ok(())
             }
@@ -279,6 +287,32 @@ mod tests {
             dir.join("Sync").display(),
             dir.join("home/.local/share/Trash").display(),
         )
+    }
+
+    #[test]
+    fn the_ui_command_gives_the_address_only_while_this_agent_serves_it() {
+        let base = tempfile::tempdir().unwrap();
+        let key = public_hex(
+            &load_or_create_identity(&base.path().join("k"))
+                .unwrap()
+                .public(),
+        );
+        let path = base.path().join("agent.conf");
+        fs::File::create_new(&path)
+            .unwrap()
+            .write_all(config_text(base.path(), "pc", "windows", &key, &key).as_bytes())
+            .unwrap();
+        let path = path.to_str().unwrap();
+        let off = super::agent::main(path, Command::Ui).unwrap_err();
+        assert!(off.starts_with("the local UI is off"), "{off}");
+        let state = base.path().join("pc/state");
+        fs::create_dir_all(&state).unwrap();
+        let live = cpfs_core_runtime::hold_ui_live(&state).unwrap();
+        // Held once: a second agent of the same state cannot claim it.
+        assert!(cpfs_core_runtime::hold_ui_live(&state).is_err());
+        assert!(super::agent::main(path, Command::Ui).is_ok());
+        drop(live);
+        assert!(super::agent::main(path, Command::Ui).is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -17,6 +17,8 @@ pub use pairing::{
     PairCode, TrustedBootstrap, VerifiedJoin, create_invitation, create_join, verify_invitation,
     verify_join,
 };
+mod mac;
+pub use mac::hmac_sha256;
 mod wrap;
 pub use stream::{
     BLOB_CLAIM_LEN, BlobDigest, CHUNK_SIZE, MAX_PLAINTEXT, claimed_blob_domain, decrypt_blob,

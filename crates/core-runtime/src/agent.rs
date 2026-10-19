@@ -197,6 +197,63 @@ pub fn load_or_create_ui_token(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// The file the agent holds locked while its local UI listens (D60): a client that finds it
+/// locked knows the UI on the configured port is this agent's, not another program's.
+pub const UI_LIVE: &str = "ui.live";
+
+/// The lock on [`UI_LIVE`], held as long as this value lives (the file is only kept open).
+#[derive(Debug)]
+pub struct UiLive {
+    _locked: fs::File,
+}
+
+fn open_ui_live(dir: &Path) -> Result<fs::File, String> {
+    let path = dir.join(UI_LIVE);
+    match fs::OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            create_key_file(&path).map_err(|e| e.replace(DEVICE_KEY, UI_LIVE))
+        }
+        Err(e) => Err(format!("{UI_LIVE}: {e}")),
+    }
+}
+
+/// Takes the lock on [`UI_LIVE`] once the UI listens; refused while another process holds it.
+pub fn hold_ui_live(dir: &Path) -> Result<UiLive, String> {
+    let file = open_ui_live(dir)?;
+    match file.try_lock() {
+        Ok(()) => Ok(UiLive { _locked: file }),
+        Err(fs::TryLockError::WouldBlock) => Err(format!("{UI_LIVE}: held by another agent")),
+        Err(fs::TryLockError::Error(e)) => Err(format!("{UI_LIVE}: {e}")),
+    }
+}
+
+/// Whether an agent of this state folder holds [`UI_LIVE`], that is, serves its UI now.
+pub fn ui_is_live(dir: &Path) -> Result<bool, String> {
+    let file = match fs::File::open(dir.join(UI_LIVE)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("{UI_LIVE}: {e}")),
+    };
+    match file.try_lock_shared() {
+        // Nobody holds it: no UI of ours (the lock goes with `file`).
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(e)) => Err(format!("{UI_LIVE}: {e}")),
+    }
+}
+
+/// The local UI's answer to `challenge`: HMAC-SHA256 under its token, as hex. Only a server
+/// that holds the token gives it, so a client checks it before handing the token over (D60).
+pub fn ui_proof(token: &str, challenge: &[u8]) -> String {
+    let mut message = b"cpfs-ui-proof/1\n".to_vec();
+    message.extend_from_slice(challenge);
+    cpfs_channel::proto::hex(&cpfs_identity_crypto::hmac_sha256(
+        token.as_bytes(),
+        &message,
+    ))
+}
+
 /// A member of the trust list, as the local UI shows it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MemberView {

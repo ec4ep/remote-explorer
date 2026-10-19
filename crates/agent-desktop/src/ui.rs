@@ -281,6 +281,21 @@ impl Ui {
                     return reply(StatusCode::OK, "text/javascript; charset=utf-8", FORMAT);
                 }
                 "/style.css" => return reply(StatusCode::OK, "text/css; charset=utf-8", STYLE),
+                // Proof that this server holds the token, for a client that is about to hand it
+                // over: no token needed, none shown (D60).
+                "/proof" => {
+                    return match query
+                        .and_then(|q| param(q, "c"))
+                        .and_then(|c| challenge(&c))
+                    {
+                        Some(c) => reply(
+                            StatusCode::OK,
+                            "text/plain; charset=utf-8",
+                            cpfs_core_runtime::ui_proof(&self.token, &c),
+                        ),
+                        None => error(StatusCode::BAD_REQUEST, "ui.challenge"),
+                    };
+                }
                 _ => {}
             }
         }
@@ -425,6 +440,18 @@ fn op_kind(request: &serde_json::Map<String, Value>) -> Result<OpKind, &'static 
         },
         _ => return Err("ui.body"),
     })
+}
+
+/// A client's challenge: 32 bytes as 64 hex digits.
+fn challenge(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(text.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
 }
 
 /// A number from the query string, 0 when absent.
@@ -1179,6 +1206,49 @@ mod tests {
             );
             assert_eq!(r.status(), StatusCode::NOT_FOUND, "{origin}");
         }
+    }
+
+    #[test]
+    fn the_server_proves_it_holds_the_token_without_showing_it() {
+        let (ui, shared) = (ui(), Shared::default());
+        let host = ("host", "127.0.0.1:47390");
+        let c = "0f".repeat(32);
+        let reply = ui.respond(
+            &Method::GET,
+            &format!("/proof?c={c}"),
+            &headers(&[host]),
+            b"",
+            &shared,
+        );
+        assert_eq!(reply.status(), StatusCode::OK);
+        let proof = String::from_utf8(futures_body(reply)).unwrap();
+        assert_eq!(proof, cpfs_core_runtime::ui_proof(&ui.token, &[0x0f; 32]));
+        // The value the Windows shell computes (HMAC-SHA256, key = the token's ASCII, message =
+        // "cpfs-ui-proof/1\n" then the 32 bytes), made independently with Python's hmac.
+        assert_eq!(
+            proof,
+            "4ac5a7f6244c1dfc294820630dfdd571fef058458d13725c7ae2e2364292644f"
+        );
+        assert!(!proof.contains(&ui.token));
+        for bad in ["", "c=12", "c=zz", &format!("c={}", "é".repeat(32))] {
+            let reply = ui.respond(
+                &Method::GET,
+                &format!("/proof?{bad}"),
+                &headers(&[host]),
+                b"",
+                &shared,
+            );
+            assert_eq!(reply.status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+        // Another host name: refused before anything (DNS rebinding).
+        let reply = ui.respond(
+            &Method::GET,
+            &format!("/proof?c={c}"),
+            &headers(&[("host", "evil.example:47390")]),
+            b"",
+            &shared,
+        );
+        assert_eq!(reply.status(), StatusCode::MISDIRECTED_REQUEST);
     }
 
     #[test]

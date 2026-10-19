@@ -17,9 +17,13 @@ D53, D54, ADR-010. Agent phục vụ một API JSON và một Web UI **chỉ tr�
 - **Trang tĩnh:** `/`, `/app.js`, `/style.css` không cần mã, vì không chứa dữ liệu gì.
   - Có `Content-Security-Policy: default-src 'self'` và `X-Frame-Options: DENY`.
   - Trang đọc mã từ phần `#token=…` của địa chỉ, giữ trong `sessionStorage`, rồi xóa khỏi thanh địa chỉ.
+- **Chống chương trình khác chiếm cổng (D60):** mã chỉ được đưa cho server chứng minh được là nó giữ mã.
+  - `GET /proof?c=<64 hex>` không cần mã, trả hex của `HMAC-SHA256(khóa = mã dạng ASCII, "cpfs-ui-proof/1\n" ‖ 32 byte của c)`; c sai dạng → `400`.
+  - Agent khóa file `state_dir/ui.live` suốt lúc UI đang nghe.
+  - App Android: UI nghe cổng do hệ thống chọn mỗi lần chạy, app chỉ lấy địa chỉ từ agent trong chính process (D58).
 - **Cách mở giao diện:**
-  - `cpfs-agent --config <file> ui` in địa chỉ `http://127.0.0.1:<cổng>/#token=<mã>`;
-  - app vỏ Windows tự đọc mã và mở.
+  - `cpfs-agent --config <file> ui` in địa chỉ `http://127.0.0.1:<cổng>/#token=<mã>`, chỉ khi `ui.live` đang bị agent khóa; nếu không thì báo UI đang tắt;
+  - app vỏ Windows tự đọc mã, kiểm `/proof` với một thử thách ngẫu nhiên rồi mới mở (và trước khi gửi lệnh dừng).
 - **Log:** mỗi request một dòng (phương thức, đường dẫn API không có tham số, status, thời gian). Không log mã truy cập, tên file hay path.
 
 ## CA2. Dữ liệu và lệnh (v1)
