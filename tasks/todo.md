@@ -489,3 +489,5 @@ Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task c
 - **Chưa kiểm chứng:** phần `/proof` của app vỏ Windows chưa chạy trên Windows thật (C# build sạch, công thức ghim bằng vector Python); CPH2743.
 - **Còn mở:** G3b (thùng rác dự phòng trên Windows + journal ý định) cần Windows thật để kiểm; tối ưu SHA-256 lặp trên đường truyền (PERF.md P3); đề xuất crate `cpfs-host` (cần duyệt `deny.toml`).
 - **Tiếp (cùng ngày):** P4 `364c438` mã hóa/giải mã chunk tại chỗ (giải mã +11%, đầu-cuối −2,6%); hai ý tưởng đo không có lợi đã bỏ và ghi ở PERF.md P4. D66: G3b đóng.
+- **D67** `261f57c`: đề xuất stale sau khi mất index được nhận lại thay vì treo cờ "rebuild" (tìm bởi lượt sâu 10 000 ca). Checkpoint rc=0.
+- **Gói mới nhất:** APK `dc08f33ac6e9c300c1d62be38d6d63dc8d9621f55f47e0dfd7700aa55c712250`; Windows zip `f94279da235d07e0cf5b9154fdda26f54dd3e0ccfaf4289bdfe1bd40b25a625e`.
