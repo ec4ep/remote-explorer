@@ -101,3 +101,20 @@ Không thêm crate mới ngoài các bản đã duyệt trong workspace; cùng p
 | dev: tempfile 3.27.0 | depot | Thư mục tạm cho test mở lại file |
 
 `cargo deny` qua; chiều phụ thuộc mới (depot → identity-crypto, depot → channel) đã được chủ dự án duyệt (commit `fc73805`).
+
+## core-ffi (D57) — 2026-10-19
+
+Chủ dự án duyệt lớp JNI viết tay (crate `jni`, MIT/Apache) thay UniFFI (MPL) ngày 2026-10-19. Owner lấy từ crates.io `/owners` qua proxy cùng ngày. Các crate khác của `core-ffi` (tokio, hyper, hyper-util, http-body-util, serde_json) cùng pin với `agent-desktop`.
+
+| Crate / pin | Kéo vào bởi | Owner | Vai trò |
+|---|---|---|---|
+| jni 0.22.4, MIT OR Apache-2.0, không default features | core-ffi | `jrobsonchase`, `stanislav-tkach`, `dmitry-timofeev`, `rib` | Kiểu JNI an toàn: `EnvUnowned::with_env` bắt panic, lỗi thành `RuntimeException` |
+| jni-sys 0.4.1, jni-sys-macros 0.4.1 | jni | `sfackler`, `rib` | Định nghĩa C của JNI |
+| jni-macros 0.22.4 | jni | `rib` | Macro của jni |
+| simd_cesu8 1.2.0, simdutf8 0.1.5 | jni | `seancroach` (simd_cesu8) | Chuyển chuỗi Modified UTF-8 của JVM |
+| combine 4.6.9 | jni | `Marwes` | Parser chữ ký kiểu JNI |
+| log 0.4.34 | jni | rust-lang | Log nội bộ của jni (không có logger nào được cài) |
+| build: walkdir 2.5.0, same-file 1.0.6 | build script của jni | `BurntSushi` | Chỉ chạy lúc build |
+| dev: jni feature `invocation` → java-locator 0.1.9 (MIT/Apache-2.0), libloading 0.8.9 (ISC) | test của core-ffi | `astonbitecode`; `nagisa` | Test khởi động một JVM (tìm qua `JAVA_HOME` hoặc `java` trên PATH) và gọi các hàm JNI như Java gọi |
+
+`cargo deny check` qua (chỉ còn cảnh báo `duplicate` có từ trước).

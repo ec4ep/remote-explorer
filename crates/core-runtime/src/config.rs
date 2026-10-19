@@ -15,7 +15,8 @@
 //! root = <128 hex>
 //! item = <26 base32>
 //! item_root = /home/me/Sync
-//! # Linux only (Windows and Android keep their trash in the root)
+//! # the trash on the item's own mount: the freedesktop one on Ubuntu, the app's on Android
+//! # (`/storage/emulated/0/.cpfs-trash`, ADR-007, D57); Windows keeps its trash in the root
 //! home_trash = /home/me/.local/share/Trash
 //! interval_secs = 30
 //! # the local UI and its API, on 127.0.0.1 only (SPEC-control-api CA1)
@@ -167,11 +168,14 @@ pub fn parse_agent_config(text: &str) -> Result<AgentConfig, String> {
         root: public(get("root")?, "root")?,
         item: SyncItemId::parse(get("item")?).map_err(|_| "item: 26 base32 characters")?,
         item_root: PathBuf::from(get("item_root")?),
-        // The freedesktop trash of Linux; Windows and Android keep their own in the root.
+        // The freedesktop trash of Linux, the app's trash on Android (D57); Windows keeps its
+        // own in the root.
         home_trash: match (values.get("home_trash"), kind) {
             (Some(path), _) => PathBuf::from(path),
-            (None, DeviceKind::Ubuntu) => return Err("missing home_trash".into()),
-            (None, DeviceKind::Windows | DeviceKind::Android) => PathBuf::new(),
+            (None, DeviceKind::Ubuntu | DeviceKind::Android) => {
+                return Err("missing home_trash".into());
+            }
+            (None, DeviceKind::Windows) => PathBuf::new(),
         },
         interval: Duration::from_secs(interval),
         ui_port,
@@ -271,7 +275,8 @@ mod tests {
             (Some(8787), Duration::from_secs(5))
         );
         assert!(w.connector().is_ok());
-        // Windows keeps its trash in the root: no home trash needed there, but on Ubuntu.
+        // Windows keeps its trash in the root: no home trash needed there, but on Ubuntu and
+        // Android.
         let no_trash = |kind: &str, net: &str| {
             text(kind, net).replace("home_trash = /home/me/.local/share/Trash\n", "")
         };
@@ -279,6 +284,12 @@ mod tests {
         assert_eq!(w.home_trash, PathBuf::new());
         assert!(
             parse_agent_config(&no_trash("ubuntu", "proxy = http://p.example.com:80\n"))
+                .err()
+                .unwrap_or_default()
+                .contains("missing home_trash")
+        );
+        assert!(
+            parse_agent_config(&no_trash("android", ""))
                 .err()
                 .unwrap_or_default()
                 .contains("missing home_trash")

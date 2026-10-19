@@ -124,7 +124,8 @@ fi
 if [ -d android ] && { [ "$stage" = checkpoint ] || { [ "$stage" = task ] && touches '^android/'; }; }; then
   step "C11-C12 Android lint and unit tests"
   if [ -n "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" ] || [ -f android/local.properties ]; then
-    run C11-C12 bash -c 'cd android && ./gradlew --no-daemon testDebugUnitTest lint'
+    # The pinned JDK and SDK of tools/.platforms, where this machine has them.
+    run C11-C12 bash -c '{ [ ! -f tools/platform-env.sh ] || source tools/platform-env.sh; } && cd android && ./gradlew --no-daemon testDebugUnitTest lint'
   else
     failed+=(C11-C12); echo "FAIL: android/ needs checking but this machine has no Android SDK: run it on the 26.04 machine"
   fi

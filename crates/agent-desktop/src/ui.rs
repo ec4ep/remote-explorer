@@ -93,6 +93,11 @@ impl Shared {
         self.stop.notified().await;
     }
 
+    /// Asks the agent's loop to stop; a request made before it waits is kept for it.
+    pub fn request_stop(&self) {
+        self.stop.notify_one();
+    }
+
     /// The started agent's shares and remote operations.
     pub fn attach(&self, remote: Arc<Remote>) {
         self.with(|s| s.remote = Some(remote));
@@ -287,7 +292,7 @@ impl Ui {
             (&Method::GET, ["status"]) => json_reply(StatusCode::OK, &status_json(shared)),
             (&Method::GET, ["devices"]) => json_reply(StatusCode::OK, &devices_json(shared)),
             (&Method::POST, ["shutdown"]) => {
-                shared.stop.notify_one();
+                shared.request_stop();
                 json_reply(StatusCode::OK, &json!({ "stopping": true }))
             }
             (&Method::GET, ["local", "dirs"]) => match local_dirs(query) {

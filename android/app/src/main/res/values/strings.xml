@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CPFS</string>
+    <string name="setup_title">Thiết lập máy này</string>
+    <string name="setup_key">Khóa của điện thoại này. Đưa nó cho máy gốc để kết nạp (admit … android):</string>
+    <string name="setup_copy">Chép khóa</string>
+    <string name="setup_copied">Đã chép khóa</string>
+    <string name="setup_config">Cấu hình agent (dán từ máy gốc; state_dir do app tự điền):</string>
+    <string name="setup_save">Lưu và chạy</string>
+    <string name="setup_no_key">Chưa đọc được khóa: %1$s</string>
+    <string name="setup_bad">Cấu hình chưa đúng: %1$s</string>
+    <string name="storage_title">Cần quyền truy cập tệp</string>
+    <string name="storage_text">Agent đọc và ghi các thư mục đồng bộ trong bộ nhớ chung, nên cần quyền \"Truy cập mọi tệp\". Không có quyền này agent không chạy, để không coi các tệp không thấy là đã bị xóa.</string>
+    <string name="storage_grant">Mở cài đặt quyền</string>
+    <string name="menu_config">Sửa cấu hình</string>
+    <string name="menu_stop">Dừng đồng bộ</string>
+    <string name="notify_channel">Đồng bộ</string>
+    <string name="notify_running">Đang đồng bộ</string>
+</resources>

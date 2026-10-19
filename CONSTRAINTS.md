@@ -157,7 +157,7 @@ Ghi số hiện tại và chiều được phép đi (ratchet). Mỗi lần đo 
 | ID | Số đo | Hiện tại | Chiều | Lệnh |
 |---|---|---|---|---|
 | M1 | Coverage dòng của cả workspace Rust | chưa có (chưa có code; đo lần đầu ở S0) | không giảm, dung sai tối đa 0.5 điểm | `cargo llvm-cov report --summary-only` |
-| M2 | Cảnh báo Android lint | chưa có (chưa có `android/`) | không tăng | `./gradlew lint`, đọc `app/build/reports/lint-results-debug.xml` |
+| M2 | Cảnh báo Android lint | 6 (2026-10-19, D57): `ScopedStorage` (quyền truy cập mọi tệp, chủ ý), `ChromeOsAbiSupport` (chỉ arm64-v8a, chủ ý), `SetJavaScriptEnabled` (Web UI cần JavaScript; `WebView` chỉ mở trang của agent trên 127.0.0.1), và 3 cảnh báo "có bản mới" (`OldTargetApi`, `GradleDependency`, `AndroidGradlePluginVersion`) do SPEC ghim phiên bản; nhóm sau tăng theo thời gian mà code không đổi | không tăng, trừ cảnh báo "có bản mới" | `./gradlew lint`, đọc `app/build/reports/lint-results-debug.xml` |
 | M3 | Crate trùng phiên bản | chưa có. Spike `rust-proxy-ws` (đã xóa): 1 (`getrandom`) | không tăng | `cargo deny check bans`, cảnh báo `duplicate` |
 
 ## 9. Câu hỏi còn mở

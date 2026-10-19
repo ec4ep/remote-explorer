@@ -21,7 +21,7 @@
 | `platform-adapters` | Giữ | |
 | (chưa có) | Thêm **`core-runtime`** | Vòng điều phối dùng chung cho desktop và Android. Không có module này thì logic điều phối bị viết hai lần |
 | `agent-desktop` | Giữ | Host chạy trên Ubuntu/Windows kèm Web UI |
-| (chưa có) | Thêm **`core-ffi`** | Lớp UniFFI mỏng, để `core-runtime` không bị gắn với UniFFI |
+| (chưa có) | Thêm **`core-ffi`** | Lớp JNI mỏng (D57), để `core-runtime` không bị gắn với JNI |
 | `android-app` | Giữ | |
 | (chưa có) | Thêm **`sim-harness`** (chỉ dùng trong test) | Mô phỏng 3 thiết bị với đồng hồ, mạng và filesystem giả, như HANDOFF mục 5.2 yêu cầu. Không có code sản phẩm nào phụ thuộc vào nó |
 
@@ -42,9 +42,9 @@
 | `browse` | Mỗi máy **tự cấu hình** thư mục chia sẻ và quyền của từng thư mục; đẩy snapshot cây (đã mã hóa) lên depot; nhận và thực hiện lệnh từ xa đã ký (tải về, tải lên, tạo thư mục, đổi tên, xóa vào thùng rác, gắn sync item) qua lớp path có giới hạn của chính máy đó; tạo sync item từ cây (ADR-010) | `index`, `transfer`, `channel`, `identity-crypto`, `path-model` | D16, D54, ADR-010 |
 | `core-runtime` | Vòng điều phối: scanner → sync-engine → transfer; lịch chạy theo nền tảng (vòng lặp liên tục trên desktop, các lượt chạy có giới hạn trên Android); chọn vai trò hub; mô hình cấu hình (sync item, root, proxy tường minh); health và metric | tất cả module lõi ở trên | D5', A3, A4, CLAUDE.md (proxy tường minh) |
 | `agent-desktop` | Host trên Ubuntu (`systemd --user` + linger) và Windows (process của user lúc logon); file cấu hình; Web UI chỉ bind `127.0.0.1` (trạng thái, conflict, thùng rác, browse, pairing, đăng nhập OAuth loopback) | `core-runtime` | A2, D6, B4, B5, `03` mục 4 và 5 |
-| `core-ffi` | Lớp UniFFI bọc `core-runtime` cho Kotlin | `core-runtime` | D10, `04` mục 2.1 (UniFFI chạy trên máy thật) |
+| `core-ffi` | Lớp JNI viết tay (crate `jni`) bọc agent cho Kotlin: khóa thiết bị, kiểm cấu hình, chạy/dừng vòng sync kèm Web UI local, log; dùng lại `host.rs`/`ui.rs` của `agent-desktop` | `core-runtime` | D10, D57 |
 | `windows-shell` *(ngoài workspace Rust, `apps/windows-shell`)* | Vỏ Windows: cửa sổ WinForms + WebView2 hiển thị Web UI của agent, biểu tượng khay hệ thống, chạy và giữ tiến trình `cpfs-agent.exe`; không tự chạm file đồng bộ hay mạng ngoài `127.0.0.1` | Web UI của `agent-desktop` qua HTTP cục bộ | D53 |
-| `android-app` | App Kotlin/Compose: WorkManager periodic, UIDT "Sync ngay", FGS ngắn (**không** có service thường trú); hướng dẫn cấp All files access và chỉnh cài đặt ColorOS; OAuth trên Android; hiển thị "lần sync cuối"; xử lý window insets | `core-ffi` | D10, A2, A3, A6, B1–B3, R8, `04` mục 2 |
+| `android-app` | App Kotlin vỏ `WebView` quanh Web UI của agent (D57): job `JobScheduler` định kỳ, FGS `dataSync` khi app mở (**không** có service thường trú); hướng dẫn cấp All files access và chỉnh cài đặt ColorOS; OAuth trên Android; hiển thị "lần sync cuối"; xử lý window insets | `core-ffi` | D10, A2, A3, A6, B1–B3, R8, `04` mục 2 |
 | `sim-harness` | *(chỉ dùng trong test)* Mô phỏng 3 thiết bị với clock, network và FS giả; sinh chuỗi thao tác ngẫu nhiên; kiểm các bất biến I1–I5 | `sync-engine`, `index`, `path-model`, cùng bản giả của `channel` và `platform-adapters`; từ S-OQ7 (duyệt 2026-10-16, D48) cả `scanner`, `transfer`, `core-runtime`, `identity-crypto` thật | HANDOFF 5.2 |
 
 ## 3. Đồ thị phụ thuộc (chỉ một chiều, không có vòng)

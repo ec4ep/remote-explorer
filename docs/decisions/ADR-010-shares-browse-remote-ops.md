@@ -97,7 +97,7 @@
   - không bật CORS.
 - **Windows:** app vỏ (`apps/windows-shell`, WinForms + WebView2) chạy `cpfs-agent.exe`, đọc mã truy cập và mở Web UI trong cửa sổ của nó.
 - **Ubuntu:** `cpfs-agent ui` in ra địa chỉ có mã để mở trong trình duyệt.
-- **Android:** cùng các chức năng, viết bằng Compose, gọi thẳng `core-ffi`.
+- **Android (D57):** app Kotlin mở cùng Web UI trong `WebView`; agent chạy trong `core-ffi` (JNI), có foreground service khi app mở và job nền định kỳ.
 
 ### 6. Nhiều thư mục đồng bộ (D56)
 

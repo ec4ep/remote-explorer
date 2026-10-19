@@ -1,0 +1,46 @@
+[package]
+name = "cpfs-core-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The agent for the Android app, behind a narrow JNI surface (CAPABILITY-MAP core-ffi, D57)."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cpfs-core-types.workspace = true
+cpfs-core-runtime.workspace = true
+tokio = { version = "=1.53.1", default-features = false, features = ["rt", "net", "time", "macros", "sync"] }
+hyper = { version = "=1.11.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
+http-body-util = "=0.1.4"
+serde_json = "=1.0.151"
+jni = { version = "=0.22.4", default-features = false }
+
+[dev-dependencies]
+cpfs-core-types = { workspace = true, features = ["testing"] }
+# The tests start a JVM to call the entry points as Java does.
+jni = { version = "=0.22.4", default-features = false, features = ["invocation"] }
+tempfile = "=3.27.0"
+
+# CONSTRAINTS §3.2: the workspace table, with unsafe_code at "deny" (JNI entry points are
+# `#[unsafe(no_mangle)]`), each allowed where it is with a reason.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+let_underscore_must_use = "deny"
+unused_result_ok = "deny"
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"
+disallowed_methods = "deny"

@@ -23,17 +23,17 @@ const USAGE: &str = "usage: cpfs-agent --config <file> \
     show-key | init-root | once | run | ui | admit <key hex> <ubuntu|windows|android> | revoke <device id>";
 
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
+mod host;
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 mod ui;
 
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 mod agent {
-    use super::ui::{self, Shared, Ui};
-    use cpfs_core_runtime::{
-        Agent, AgentConfig, RuntimeError, init_root, load_or_create_identity,
-        load_or_create_ui_token, parse_agent_config, parse_state_dir, public_hex,
-    };
-    use cpfs_core_types::{Classify, Clock, DeviceId, DeviceKind, ErrorClass, SystemClock};
-    use std::{io::Write, sync::Arc, time::Duration};
+    use super::host::{clock, report, serve, show_key, start_ui, ui_address};
+    use super::ui::Shared;
+    use cpfs_core_runtime::{Agent, AgentConfig, init_root, parse_agent_config};
+    use cpfs_core_types::{DeviceId, DeviceKind};
+    use std::{io::Write, sync::Arc};
 
     /// A command line, checked before anything starts.
     pub enum Command {
@@ -77,22 +77,6 @@ mod agent {
         parse_agent_config(&text)
     }
 
-    /// Wall clock in UTC: conflict names carry UTC time (no time zone source is read).
-    fn clock() -> Arc<dyn Clock> {
-        Arc::new(SystemClock::new(|_| Ok(0)))
-    }
-
-    /// The key lines, from a configuration file that may not be complete yet: the root's own key
-    /// is not known until it is shown here.
-    pub fn show_key(text: &str) -> Result<String, String> {
-        let identity = load_or_create_identity(&parse_state_dir(text)?)?;
-        Ok(format!(
-            "key {}\ndevice {}",
-            public_hex(&identity.public()),
-            identity.public().device_id()
-        ))
-    }
-
     pub fn main(path: &str, command: Command) -> Result<(), String> {
         match command {
             Command::ShowKey => {
@@ -117,15 +101,6 @@ mod agent {
         }
     }
 
-    /// The local UI's address with its access token, for a browser on this machine.
-    pub fn ui_address(config: &AgentConfig) -> Result<String, String> {
-        let token = load_or_create_ui_token(&config.state_dir)?;
-        Ok(format!(
-            "http://127.0.0.1:{}/#token={token}",
-            config.ui_port
-        ))
-    }
-
     /// Returns when the system asks the process to end (SIGTERM, as `systemctl stop` sends);
     /// never elsewhere, where Ctrl-C and the UI's stop request remain.
     async fn terminated() {
@@ -138,30 +113,6 @@ mod agent {
             }
         }
         std::future::pending::<()>().await;
-    }
-
-    /// The local UI on 127.0.0.1; without it (port taken, no token) the agent still syncs.
-    async fn start_ui(config: &AgentConfig, shared: &Arc<Shared>) {
-        let token = match load_or_create_ui_token(&config.state_dir) {
-            Ok(t) => t,
-            Err(e) => {
-                say_err!("ui: {e}; the local UI is off");
-                return;
-            }
-        };
-        let listener = match tokio::net::TcpListener::bind(("127.0.0.1", config.ui_port)).await {
-            Ok(l) => l,
-            Err(e) => {
-                say_err!("ui: 127.0.0.1:{} {e}; the local UI is off", config.ui_port);
-                return;
-            }
-        };
-        let ui = Arc::new(Ui {
-            token,
-            port: config.ui_port,
-        });
-        say!("ui: http://127.0.0.1:{}/", config.ui_port);
-        tokio::spawn(ui::serve(ui, shared.clone(), listener));
     }
 
     async fn run(config: AgentConfig, command: Command) -> Result<(), String> {
@@ -210,117 +161,6 @@ mod agent {
             Command::ShowKey | Command::InitRoot | Command::Run | Command::Ui => {
                 Err(super::USAGE.into())
             }
-        }
-    }
-
-    /// How often the remote features come back while something is going on (ADR-010 §2).
-    const REMOTE_EVERY: Duration = Duration::from_secs(3);
-
-    /// Starts (again after a failure that may clear by itself) and runs rounds every `interval`;
-    /// `limit` rounds at most (tests), forever otherwise. Between two sync rounds run the rounds
-    /// of the remote features: every `REMOTE_EVERY` while busy, at once when the UI queued
-    /// something.
-    pub async fn serve<F, Fut>(
-        mut start: F,
-        interval: Duration,
-        limit: Option<usize>,
-        shared: &Shared,
-    ) -> Result<(), String>
-    where
-        F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = Result<Agent, String>>,
-    {
-        let clock = clock();
-        let mut remote_error: Option<String> = None;
-        let mut rounds = 0;
-        while limit.is_none_or(|l| rounds < l) {
-            let mut agent = match start().await {
-                Ok(a) => a,
-                Err(e) => {
-                    say_err!("start: {e}");
-                    shared.start_failed(e);
-                    rounds += 1;
-                    tokio::time::sleep(interval).await;
-                    continue;
-                }
-            };
-            say!("started: device {}", agent.device_id().short());
-            match agent.remote() {
-                Some(remote) => shared.attach(remote),
-                None => say_err!(
-                    "remote features off: {}",
-                    agent.remote_error().unwrap_or("unknown")
-                ),
-            }
-            while limit.is_none_or(|l| rounds < l) {
-                let round = agent.round().await;
-                rounds += 1;
-                // Anything but a passing network problem: start again from the index.
-                let restart = round
-                    .as_ref()
-                    .is_err_and(|e| e.class() != ErrorClass::Retryable);
-                let line = report(&agent, &round);
-                shared.round(
-                    agent.status(),
-                    round.as_ref().err().map(|e| e.code().to_owned()),
-                );
-                if round.is_ok() {
-                    say!("{line}");
-                } else {
-                    say_err!("{line}");
-                }
-                if restart {
-                    tokio::time::sleep(interval).await;
-                    break;
-                }
-                let next = clock.mono().checked_add(interval);
-                loop {
-                    let remote = agent.remote_round().await;
-                    let code = remote
-                        .as_ref()
-                        .err()
-                        .map(|e| e.code().to_owned())
-                        .or_else(|| agent.remote_error().map(str::to_owned));
-                    // One line when the remote features start failing or recover, not each try.
-                    if code != remote_error {
-                        match &code {
-                            Some(c) => say_err!("remote error={c}"),
-                            None => say!("remote ok"),
-                        }
-                        remote_error.clone_from(&code);
-                    }
-                    shared.remote_round(code);
-                    let left = next
-                        .and_then(|n| n.since(clock.mono()))
-                        .unwrap_or(Duration::ZERO);
-                    let wait = if remote.unwrap_or(false) {
-                        REMOTE_EVERY.min(left)
-                    } else {
-                        left
-                    };
-                    if wait.is_zero() {
-                        break;
-                    }
-                    tokio::select! {
-                        () = tokio::time::sleep(wait) => {}
-                        () = shared.woken() => {}
-                    }
-                }
-            }
-            shared.detach();
-        }
-        Ok(())
-    }
-
-    /// One line per round: counts and error codes, never a name or a path.
-    fn report(agent: &Agent, round: &Result<bool, RuntimeError>) -> String {
-        match round {
-            Ok(busy) => format!(
-                "round busy={busy} pending={} findings={}",
-                agent.pending(),
-                agent.findings().len()
-            ),
-            Err(e) => format!("round error={} class={:?}", e.code(), e.class()),
         }
     }
 }
@@ -399,7 +239,8 @@ mod tests {
         }
     }
 
-    use super::agent::{execute, serve, show_key, ui_address};
+    use super::agent::execute;
+    use super::host::{serve, show_key, ui_address};
     use super::ui::Shared;
     use cpfs_core_runtime::{
         Agent, init_root, load_or_create_identity, loopback_route, parse_agent_config, public_hex,

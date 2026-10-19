@@ -21,6 +21,7 @@ ARTIFACTS = [
     ('platform-tools', GOOGLE+'platform-tools_r37.0.1-linux.zip', 'sha1', '477254aa5f903c15cf51001717bdf347fb6b53e0'),
     ('ndk/28.2.13676358', GOOGLE+'android-ndk-r28c-linux.zip', 'sha1', 'a7b54a5de87fecd125a17d54f73c446199e72a64'),
     ('gradle', 'https://downloads.gradle.org/distributions/gradle-9.6.0-bin.zip', 'sha256', 'bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01'),
+    ('jdk-21', 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12.1_1.tar.gz', 'sha256', 'ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94'),
     ('llvm-mingw', 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261006/llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64.tar.xz', 'sha256', '5f9c6ed95b2d4bdb2869a488c5fd5857fbdabcf288a0aa3eb1da43f6a08d8ab4'),
 ]
 
@@ -80,7 +81,7 @@ def unpack(archive, destination):
 def install(row):
     name, url, algorithm, checksum = row
     archive = checked_download(url, algorithm, checksum)
-    destination = BASE/name if name in ('gradle', 'llvm-mingw') else BASE/'sdk'/name
+    destination = BASE/name if name in ('gradle', 'jdk-21', 'llvm-mingw') else BASE/'sdk'/name
     unpack(archive, destination)
     print('Ready: '+name, flush=True)
 

@@ -55,8 +55,8 @@ Chỉ có một người dùng là chủ dự án, trên ba thiết bị:
 | F7 | Kênh trao đổi là Google Drive cá nhân, theo kiểu store-and-forward và hỏi định kỳ (polling). Mọi thứ đưa lên Drive đều được mã hóa đầu-cuối trước khi rời máy, kể cả tên file | D13, A1 |
 | F8 | Ubuntu là hub logic: giữ index chuẩn và phân xử. Khi Ubuntu offline, Windows ↔ Android tạm dừng và xếp hàng thay đổi | D5', A4 |
 | F9 | Máy Ubuntu chỉ gọi ra qua proxy được khai báo tường minh trong file config, và **không bao giờ** thử kết nối thẳng | D6, D17 |
-| F10 | UI: trên desktop là Web UI local chỉ bind `127.0.0.1`; trên Android là Jetpack Compose. UI có trạng thái sync, conflict, thùng rác, browse, pairing và đăng nhập Google | A2 |
-| F11 | Android chạy bằng WorkManager periodic, UIDT cho "Sync ngay" và FGS ngắn hạn, **không** có service thường trú. App luôn hiện "lần sync cuối" | A3, B1 |
+| F10 | UI: trên desktop là Web UI local chỉ bind `127.0.0.1`; trên Android là chính Web UI đó trong `WebView` của app (D57). UI có trạng thái sync, conflict, thùng rác, browse, pairing và đăng nhập Google | A2 |
+| F11 | Android chạy bằng job định kỳ của `JobScheduler` (D57), FGS `dataSync` khi app mở ("Sync ngay"), **không** có service thường trú. App luôn hiện "lần sync cuối" | A3, B1 |
 
 ### 1.4 Ngoài phạm vi
 
@@ -77,8 +77,8 @@ Chỉ có một người dùng là chủ dự án, trên ba thiết bị:
  │ + Web UI 127.0.0.1     │  (D17)         │ hóa đầu-cuối (A1): blob │  HTTPS  └──────────────────┘
  └────────────────────────┘                │ dữ liệu, thông điệp,    │◀────────┌──────────────────┐
                                            │ snapshot cho browse     │         │ android-app      │
-                                           └─────────────────────────┘         │ (WorkManager,    │
-                                                                               │  UIDT, FGS ngắn) │
+                                           └─────────────────────────┘         │ (JobScheduler,   │
+                                                                               │  FGS, WebView)   │
                                                                                └──────────────────┘
 ```
 
@@ -101,7 +101,7 @@ Viết theo thứ tự build trong CAPABILITY-MAP §4. Mỗi spec được duy�
 | 5 | `sync-engine`, `sim-harness` | — | Chưa viết. `sim-harness` chờ S-OQ7 |
 | 6 | `scanner`, `transfer` | `SPEC-transfer.md` (T1–T4) | `transfer`: đã có (D43); `scanner`: chưa viết |
 | 7 | `core-runtime` → `agent-desktop` | `SPEC-core-runtime.md` (R1–R3) | R1 hub, R2 liên kết thành viên: đã có (D44); R3 đĩa, `agent-desktop`: chưa viết |
-| 8 | `core-ffi` → `android-app` | — | Chưa viết. `android-app` chờ lượt đo chạy nền A/B (G1.2) |
+| 8 | `core-ffi` → `android-app` | — | Đã viết (D57): JNI + vỏ `WebView`. Chưa chạy trên CPH2743; lượt đo chạy nền A/B (G1.2) còn mở |
 | 9 | `browse` | — | Chưa viết |
 
 ## 2. Tech Stack
@@ -114,8 +114,8 @@ Viết theo thứ tự build trong CAPABILITY-MAP §4. Mỗi spec được duy�
 | Thùng rác desktop | Crate `trash` 5.2.9, có lớp bọc riêng để xử lý giới hạn tên dài và file rỗng sót lại khi restore lỗi | 04 §1, ADR-007 |
 | Mã hóa đầu-cuối | Thư viện đã được kiểm định, chọn ở ADR-005 | A1 |
 | Lưu index | Chọn ở ADR-008 | — |
-| Android | Kotlin + Jetpack Compose. AGP 9.4.0, Gradle 9.6.0, JDK ≥ 17, minSdk 34, targetSdk 36, chỉ build arm64-v8a, NDK r28c, WorkManager 2.12.0 | A2; 04 §2 |
-| Rust ↔ Kotlin | UniFFI 0.32.x với JNA ≥ 5.12, build bằng `cargo-ndk` 4.1.2 | 04 §2 |
+| Android | Kotlin (Kotlin có sẵn của AGP), `WebView` của nền tảng, không AndroidX. AGP 9.4.1, Gradle 9.6.0, JDK 21 (Temurin, ghim trong `tools/.platforms`), minSdk 34, targetSdk 36, chỉ build arm64-v8a, NDK r28c, `JobScheduler` | A2; 04 §2; D57 |
+| Rust ↔ Kotlin | JNI viết tay, crate `jni` 0.22.4; build bằng `cargo-ndk` 4.1.2 (`tools/build-android.sh`) | 04 §2; D57 |
 | Test | `cargo test`, `proptest`, Docker + Squid; JUnit và AndroidX Test cho Android. Có thể thêm LazyFS *(đề xuất, mục 6.1)*. Không dùng `cargo-mutants` (D18) | mục 6 |
 
 Các phiên bản ở đây là điểm xuất phát lấy từ spike. Thêm hay nâng dependency là việc *Ask first* (mục 7). Khi dùng một crate thì đọc docs đúng phiên bản trong `Cargo.lock` (skill `source-driven-development`).
@@ -206,7 +206,7 @@ cross-platform-file-sharing/
   - `unsafe_code = "forbid"`;
   - `clippy::unwrap_used = "deny"` và `clippy::expect_used = "deny"`, kèm `clippy.toml` cho phép trong test.
   - Muốn dùng `expect` cho một bất biến cục bộ thì phải ghi `#[allow(clippy::expect_used, reason = "…")]` ngay tại chỗ đó.
-  - Chỉ `platform-adapters` (gọi Win32) và `core-ffi` (UniFFI) được dùng `unsafe`. Hai crate này tự khai báo bảng lint riêng, và mỗi khối `unsafe` phải có comment `// SAFETY:`.
+  - Chỉ `platform-adapters` (gọi Win32) và `core-ffi` (JNI, D57) được dùng `unsafe`. Hai crate này tự khai báo bảng lint riêng, và mỗi khối `unsafe` phải có comment `// SAFETY:`.
 - **Parse, don't validate:**
   - Dữ liệu từ đĩa, từ Drive hay từ máy khác phải đi qua hàm parse trả về newtype (`RelPath`, `DeviceId`…). Code bên trong chỉ nhận newtype, không nhận `String` hay `&[u8]` thô.
   - Một path chỉ được nối vào root của hệ điều hành sau khi đã qua kiểm tra theo đích, dưới dạng kiểu `ValidPath` (SPEC-path-model PM12).
@@ -256,7 +256,7 @@ fn reserved_device_names_are_rejected_in_any_case_and_with_any_extension() {
 }
 ```
 
-**Kotlin:** theo Kotlin coding conventions chính thức, Android lint không có lỗi. Màn hình Compose có đủ các trạng thái loading, empty, error và success. Chi tiết ở SPEC-android-app.
+**Kotlin:** theo Kotlin coding conventions chính thức, Android lint không có lỗi. Màn hình của app (thiết lập, xin quyền, `WebView`) có trạng thái lỗi rõ ràng; trạng thái loading/empty/error/success của nội dung nằm ở Web UI (D53, D57).
 
 ## 6. Testing Strategy
 
@@ -345,7 +345,7 @@ mtime trong FS giả lấy từ đồng hồ giả của từng máy. Kịch b�
 **Lịch chạy:**
 - desktop chạy liên tục;
 - Android chỉ chạy trong các cửa sổ cách nhau ≥ 15 phút, có lúc bị Doze hoãn lâu hơn, có lúc bị cắt ngang giữa lúc truyền;
-- WorkManager và UIDT chạy chồng lên nhau;
+- job nền và foreground service cùng muốn chạy agent (D57: một lần chạy mỗi lúc, service xin job dừng rồi chạy);
 - một agent thứ hai mở cùng index thì phải bị khóa từ chối;
 - Ubuntu có những khoảng offline (A4).
 
