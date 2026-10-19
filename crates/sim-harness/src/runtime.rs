@@ -18,7 +18,7 @@ use cpfs_identity_crypto::{
     EpochKey, Identity, Member as TrustMember, MemberStatus, Scope, TrustState, sign_trust_list,
 };
 use cpfs_index::{Sha256, Store};
-use cpfs_path_model::Name;
+use cpfs_path_model::{Android, Linux, Name, RelPath, RootLength, Windows, validate};
 use std::{
     collections::BTreeMap,
     io::{Cursor, Read},
@@ -49,17 +49,45 @@ fn fs_error(e: FsError) -> DiskError {
 }
 
 /// A `Disk` over a fake file system: content is the 4-byte version tag, and the tag stands for
-/// the mtime too (an edit always changes it).
+/// the mtime too (an edit always changes it). Names follow the rules of the device's file
+/// system: Windows and Android refuse FAT-style names (ADR-006 §3).
 pub struct SimDisk {
     pub fs: FakeFs,
     scan: Scan,
+    kind: DeviceKind,
 }
 
 impl SimDisk {
-    pub fn new(fold: Fold) -> Self {
+    pub fn new(kind: DeviceKind) -> Self {
+        let fold = match kind {
+            DeviceKind::Ubuntu => Fold::Exact,
+            DeviceKind::Windows | DeviceKind::Android => Fold::Upcase,
+        };
         Self {
             fs: FakeFs::new(fold),
             scan: Scan::default(),
+            kind,
+        }
+    }
+
+    /// `name` is one this device's file system can hold.
+    fn valid(&self, name: &str) -> bool {
+        let Ok(path) = RelPath::parse(name) else {
+            return false;
+        };
+        let errors = match self.kind {
+            DeviceKind::Ubuntu => validate::<Linux>(path, RootLength::ZERO).errors().len(),
+            DeviceKind::Windows => validate::<Windows>(path, RootLength::ZERO).errors().len(),
+            DeviceKind::Android => validate::<Android>(path, RootLength::ZERO).errors().len(),
+        };
+        errors == 0
+    }
+
+    fn checked(&self, name: &Name) -> Result<(), DiskError> {
+        if self.valid(name.as_str()) {
+            Ok(())
+        } else {
+            Err(DiskError::Name)
         }
     }
 
@@ -137,7 +165,12 @@ impl Disk for SimDisk {
         Ok(None)
     }
 
+    fn holds(&self, name: &Name) -> bool {
+        self.valid(name.as_str())
+    }
+
     fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError> {
+        self.checked(name)?;
         self.fs
             .create(inode_of(parent), name.as_str(), None)
             .map(id_of)
@@ -150,6 +183,7 @@ impl Disk for SimDisk {
         name: &Name,
         data: &mut dyn Read,
     ) -> Result<FileId, DiskError> {
+        self.checked(name)?;
         let tag = Self::take_tag(data)?;
         self.fs
             .create(inode_of(parent), name.as_str(), Some(tag))
@@ -177,6 +211,7 @@ impl Disk for SimDisk {
     }
 
     fn rename(&mut self, id: FileId, parent: Option<FileId>, name: &Name) -> Result<(), DiskError> {
+        self.checked(name)?;
         self.fs
             .rename(id.ino, inode_of(parent), name.as_str())
             .map_err(fs_error)
@@ -278,16 +313,12 @@ impl RuntimeWorld {
         for (n, kind) in kinds.iter().enumerate() {
             let state = dir.path().join(format!("device-{n}"));
             std::fs::create_dir(&state).map_err(fail)?;
-            let fold = match kind {
-                DeviceKind::Ubuntu => Fold::Exact,
-                DeviceKind::Windows | DeviceKind::Android => Fold::Upcase,
-            };
             devices.push(RtDevice {
                 kind: *kind,
                 state,
                 store: None,
                 member: None,
-                disk: Some(SimDisk::new(fold)),
+                disk: Some(SimDisk::new(*kind)),
             });
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -338,6 +369,15 @@ impl RuntimeWorld {
     pub fn fs(&mut self, n: usize) -> Option<&mut FakeFs> {
         let d = self.devices.get_mut(n)?;
         Some(&mut d.member.as_mut()?.disk_mut().fs)
+    }
+
+    /// What device `n`'s member hands to the user, sorted.
+    pub fn findings(&self, n: usize) -> Vec<String> {
+        self.devices
+            .get(n)
+            .and_then(|d| d.member.as_ref())
+            .map(|m| m.findings.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Applies a user operation; `false` when the disk refused it.

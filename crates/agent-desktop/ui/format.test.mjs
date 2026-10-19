@@ -15,6 +15,7 @@ import {
   deviceLine,
   formatSize,
   formatTime,
+  findingText,
   itemMessage,
   plainName,
   trashLine,
@@ -189,4 +190,9 @@ test("names in dialogs cannot hide or reverse text", () => {
   assert.equal(plainName("Bài hát.mp3"), "Bài hát.mp3");
   assert.equal(plainName("a\nOK\u202Etxt.exe"), "a?OK?txt.exe");
   assert.equal(plainName("\u2066x\u2069\u200F"), "?x??");
+});
+
+test("findings read as sentences, unknown ones as they are", () => {
+  assert.match(findingText("name.unrepresentable"), /không tạo được/);
+  assert.equal(findingText("rebuild"), "rebuild");
 });

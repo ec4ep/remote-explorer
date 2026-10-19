@@ -28,7 +28,11 @@ use cpfs_channel::{
 };
 use cpfs_core_types::{DeviceKind, SyncItemId};
 use cpfs_identity_crypto::PublicIdentity;
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
@@ -183,7 +187,39 @@ pub fn parse_agent_config(text: &str) -> Result<AgentConfig, String> {
     // Checked now, before anything starts: a company machine without its proxy, or one that
     // tries the loopback route, is a configuration error (D17).
     config.connector_checked()?;
+    if config.kind == DeviceKind::Android
+        && let Some(why) = android_root_refused(&config.item_root)
+    {
+        return Err(format!("item_root: {why}"));
+    }
     Ok(config)
+}
+
+/// Why `path` cannot be a sync folder on Android (ADR-006 §13): inside `Android/data` or
+/// `Android/obb` (other apps' private folders, removed with them), or a whole storage volume.
+/// Shared storage ignores case, and so does this check.
+pub fn android_root_refused(path: &Path) -> Option<&'static str> {
+    let names: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    if names
+        .windows(2)
+        .any(|w| w[0] == "android" && (w[1] == "data" || w[1] == "obb"))
+    {
+        return Some("not inside Android/data or Android/obb");
+    }
+    let volume = match names.as_slice() {
+        [storage, emulated, _user] => storage == "storage" && emulated == "emulated",
+        [storage, _id] => storage == "storage",
+        [one] => one == "sdcard" || one == "storage",
+        [] => true,
+        _ => false,
+    };
+    volume.then_some("a folder inside the storage, not the whole storage")
 }
 
 /// The route to a depot on `127.0.0.1:port`, for the machine that runs it and for tests that hand
@@ -300,6 +336,47 @@ mod tests {
                 .connector()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn android_sync_folders_stay_out_of_app_folders_and_whole_volumes() {
+        for bad in [
+            "/storage/emulated/0/Android/data/x",
+            "/storage/emulated/0/android/OBB",
+            "/storage/emulated/0/Android/data",
+            "/storage/emulated/0",
+            "/storage/emulated/0/",
+            "/storage/1234-ABCD",
+            "/sdcard",
+            "/",
+        ] {
+            assert!(android_root_refused(Path::new(bad)).is_some(), "{bad}");
+        }
+        for good in [
+            "/storage/emulated/0/CPFS",
+            "/storage/emulated/0/Music",
+            "/storage/1234-ABCD/Sync",
+            "/storage/emulated/0/Android/media/x",
+            "/storage/emulated/0/Documents/data",
+        ] {
+            assert_eq!(android_root_refused(Path::new(good)), None, "{good}");
+        }
+        let phone = text("android", "").replace(
+            "item_root = /home/me/Sync",
+            "item_root = /storage/emulated/0/Android/data/vn.cpfs.app/files",
+        );
+        assert!(
+            parse_agent_config(&phone)
+                .err()
+                .unwrap_or_default()
+                .starts_with("item_root: not inside Android/data")
+        );
+        // Only the Android kind is held to it.
+        let desk = text("windows", "loopback_port = 8787\n").replace(
+            "item_root = /home/me/Sync",
+            "item_root = /storage/emulated/0",
+        );
+        assert!(parse_agent_config(&desk).is_ok());
     }
 
     #[test]

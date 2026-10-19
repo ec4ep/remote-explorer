@@ -63,6 +63,8 @@ enum Kept {
 /// Version of the `kept` record; an older one is kept aside, unread (`KEPT_UNREADABLE`).
 const KEPT_VERSION: u8 = 2;
 const KEPT_UNREADABLE: &str = "kept.unreadable";
+/// Finding: an entry whose name this disk cannot hold stays out of this device (ADR-006 §3).
+const UNREPRESENTABLE: &str = "name.unrepresentable";
 
 fn encode_kept(kept: &BTreeMap<Vec<u8>, Kept>) -> Vec<u8> {
     let mut out = vec![KEPT_VERSION];
@@ -511,6 +513,9 @@ impl<C: Channel, D: Disk> Member<C, D> {
         };
         self.progress = false;
         self.dirty.clear();
+        // Every live entry is looked at again below: this finding holds only while one still
+        // has a name this disk cannot hold.
+        self.findings.remove(UNREPRESENTABLE);
         self.release_holds(mono, round.held_until);
         self.refresh()?;
         let (events, done) = self.pull(&round).await?;
@@ -1084,6 +1089,24 @@ impl<C: Channel, D: Disk> Member<C, D> {
         false
     }
 
+    /// Whether this disk can hold `state` and every folder above it.
+    fn holdable(&self, state: &EntryState) -> bool {
+        if !self.disk.holds(&state.name) {
+            return false;
+        }
+        let mut at = state.parent;
+        for _ in 0..=255 {
+            let Some(parent) = at.and_then(|p| self.replica.entry(&p)) else {
+                return true;
+            };
+            if !self.disk.holds(&parent.name) {
+                return false;
+            }
+            at = parent.parent;
+        }
+        true
+    }
+
     fn depth(&self, entry: EntryId) -> usize {
         let mut depth = 0;
         let mut at = self.replica.entry(&entry).and_then(|s| s.parent);
@@ -1546,6 +1569,15 @@ impl<C: Channel, D: Disk> Member<C, D> {
         proposals: &mut Vec<Proposal>,
     ) -> Result<(), RuntimeError> {
         let name_seq = self.synced.get(&entry).map_or(0, |s| s.name_seq);
+        // A name this disk cannot hold is never fetched nor made: the entry stays out here and
+        // the user is told, until the name changes at its source (ADR-006 §3).
+        if matches!(step, ContentStep::Fetch { .. } | ContentStep::MakeDir)
+            && !self.file_of.contains_key(&entry)
+            && canonical.is_some_and(|state| !self.holdable(state))
+        {
+            self.findings.insert(UNREPRESENTABLE.to_owned());
+            return Ok(());
+        }
         self.progress |= !matches!(step, ContentStep::None | ContentStep::Wait);
         match step {
             ContentStep::None | ContentStep::Wait | ContentStep::Remove { .. } => {}
@@ -1777,6 +1809,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
         step: NameStep,
         proposals: &mut Vec<Proposal>,
     ) -> Result<(), RuntimeError> {
+        // Renamed at its source to a name this disk cannot hold: the entry stays here at the
+        // name it had, out of sync, until the name changes again (ADR-006 §3).
+        if matches!(step, NameStep::Relocate { .. }) && canonical.is_some_and(|s| !self.holdable(s))
+        {
+            self.findings.insert(UNREPRESENTABLE.to_owned());
+            return Ok(());
+        }
         self.progress |= !matches!(step, NameStep::None | NameStep::Wait);
         match step {
             NameStep::None | NameStep::Wait => {}

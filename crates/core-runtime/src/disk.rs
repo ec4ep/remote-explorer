@@ -152,6 +152,11 @@ pub trait Disk {
     /// its name no longer holds that very file.
     fn reopen_scratch(&mut self, tag: &[u8]) -> Result<Option<Self::Scratch>, DiskError>;
     fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError>;
+    /// Whether this disk can hold an entry named `name` at all (`a:b.txt` cannot be made on
+    /// Windows or Android, ADR-006 §3). The default: any name.
+    fn holds(&self, _name: &Name) -> bool {
+        true
+    }
     /// Never replaces an entry already there (`Exists`).
     fn create_file(
         &mut self,
@@ -484,6 +489,10 @@ mod guarded {
                 .reopen_scratch(name, ident)
                 .map(|s| s.map(GuardedScratch))
                 .map_err(fs)
+        }
+
+        fn holds(&self, name: &Name) -> bool {
+            RelPath::from_names([name.clone()]).is_ok_and(|path| Self::valid(path).is_ok())
         }
 
         fn create_dir(&mut self, parent: Option<FileId>, name: &Name) -> Result<FileId, DiskError> {

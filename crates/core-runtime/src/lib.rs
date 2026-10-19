@@ -34,7 +34,9 @@ pub use bootstrap::{
     HEAD_EVERY, fetch_fleet_key, fetch_item_key, follow_heads, follow_trust, publish_fleet_key,
     publish_head, publish_item_key, publish_trust_list,
 };
-pub use config::{AgentConfig, UI_PORT, loopback_route, parse_agent_config, parse_state_dir};
+pub use config::{
+    AgentConfig, UI_PORT, android_root_refused, loopback_route, parse_agent_config, parse_state_dir,
+};
 #[cfg(windows)]
 pub use disk::WindowsDisk;
 pub use disk::{ASIDE_PREFIX, Disk, DiskError, FileId, MAX_INLINE, Node, Scan, sha256, sha256_of};

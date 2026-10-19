@@ -244,6 +244,7 @@ const ITEM_MESSAGES = {
   "item.exists": "Mục này đã có.",
   "item.not_found": "Không tìm thấy thư mục này.",
   "op.not_root": "Chỉ máy gốc tạo được thư mục đồng bộ mới.",
+  "item.android_folder": "Trên Android không đồng bộ thư mục trong Android/data, Android/obb hay cả bộ nhớ.",
 };
 
 /** Why something about a sync folder did not work. */
@@ -283,4 +284,15 @@ export function trashMessage(code) {
 /** A name as a dialog may show it: control characters and direction marks as "?" (D58, L8). */
 export function plainName(name) {
   return String(name).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
+}
+
+const FINDINGS = {
+  "name.unrepresentable":
+    "Có file hoặc thư mục mang tên máy này không tạo được (ví dụ có dấu : hay ?): nó không có trên máy này. Đổi tên ở máy gốc của nó thì sẽ đồng bộ.",
+  "disk.name": "Có tên không hợp lệ trên máy này.",
+};
+
+/** A finding of a sync folder, said for the user; the code itself when unknown. */
+export function findingText(code) {
+  return FINDINGS[code] ?? code;
 }

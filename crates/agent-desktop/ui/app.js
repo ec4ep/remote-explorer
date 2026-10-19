@@ -8,6 +8,7 @@ import {
   crumbs,
   deviceLine,
   formatSize,
+  findingText,
   formatTime,
   itemMessage,
   joinLocal,
@@ -142,7 +143,7 @@ function renderStatus(status) {
       el("div", item.path, "path"),
       el("div", `${count(item.pending, "thay đổi đang chờ")} · ${count(item.findings.length, "cảnh báo")}`, "muted"),
     );
-    for (const finding of item.findings) card.append(el("div", finding, "warn"));
+    for (const finding of item.findings) card.append(el("div", findingText(finding), "warn"));
     items.append(card);
   }
 }

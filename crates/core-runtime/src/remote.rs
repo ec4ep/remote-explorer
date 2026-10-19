@@ -971,6 +971,9 @@ impl Remote {
         if path.starts_with(&self.state_dir) || self.state_dir.starts_with(&path) {
             return Err("item.holds_state");
         }
+        if cfg!(target_os = "android") && crate::config::android_root_refused(&path).is_some() {
+            return Err("item.android_folder");
+        }
         let mut book = self.lock();
         if item == self.primary.1 || book.attached.iter().any(|(i, _)| *i == item) {
             return Err("item.attached");

@@ -38,9 +38,12 @@ use std::{
 mod items;
 pub use items::ItemStatus;
 
-/// The path profile of this platform's disks.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+/// The path profile of this platform's disks: on Android the sync folders live in shared
+/// storage, which ignores case and refuses FAT-style names (ADR-006 §3–4, D59).
+#[cfg(target_os = "linux")]
 pub(crate) type Here = cpfs_path_model::Linux;
+#[cfg(target_os = "android")]
+pub(crate) type Here = cpfs_path_model::Android;
 #[cfg(windows)]
 pub(crate) type Here = cpfs_path_model::Windows;
 
