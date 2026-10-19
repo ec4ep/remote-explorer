@@ -416,7 +416,7 @@ proptest! {
         }
         for (exact, original) in &trees {
             // Every order holds the same entries. Without joins the names agree too; with a
-            // join, which entry kept the asked-for name may depend on order (E4c).
+            // join, which entry kept the asked-for name may depend on order (E4c, D64).
             prop_assert_eq!(original, &trees[0].1, "plan {:?}", plan);
             if !joined {
                 prop_assert_eq!(exact, &trees[0].0, "plan {:?}", plan);
@@ -530,6 +530,145 @@ proptest! {
                     prop_assert_eq!(got.as_str(), TARGETS[*t], "plan {:?}", plan);
                 }
             }
+        }
+    }
+}
+
+/// Where a new entry of the nested model goes: the root, the shared folder `d`, or a folder the
+/// same device creates earlier in its batch.
+#[derive(Clone, Debug)]
+enum Under {
+    Root,
+    Shared,
+    Own(usize),
+}
+
+#[derive(Clone, Debug)]
+struct Nested {
+    under: Under,
+    name: usize,
+    dir: bool,
+    content: u8,
+}
+
+fn nested_batches(plan: &[Vec<Nested>; 3], head: u64) -> Vec<Batch> {
+    plan.iter()
+        .zip(DEVICES)
+        .map(|(entries, (dev, _))| {
+            let id = |i: usize| EntryId::from_bytes([dev * 32 + i as u8; 16]);
+            let proposals = entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    let byte = if e.content == 0 {
+                        0
+                    } else {
+                        30 + 3 * dev + e.content
+                    };
+                    Proposal {
+                        id: ProposalId::from_bytes([dev * 32 + i as u8; 32]),
+                        entry: id(i),
+                        op: Op::Create {
+                            parent: match e.under {
+                                Under::Root => None,
+                                Under::Shared => Some(EntryId::from_bytes([9; 16])),
+                                Under::Own(p) => Some(id(p)),
+                            },
+                            name: Name::parse(NAMES[e.name]).unwrap(),
+                            kind: if e.dir {
+                                EntryKind::Dir
+                            } else {
+                                EntryKind::File
+                            },
+                            content: (!e.dir).then(|| content(byte)),
+                            unseen: vec![],
+                        },
+                        base_content: 0,
+                        base_exist: 0,
+                        base_name: 0,
+                    }
+                })
+                .collect();
+            Batch {
+                id: BatchId::from_bytes([dev; 16]),
+                device: device(dev),
+                applied_seq: head,
+                proposals,
+            }
+        })
+        .collect()
+}
+
+/// A batch one disk could send: a folder before what it holds, one key per folder.
+fn arb_nested_device() -> impl Strategy<Value = Vec<Nested>> {
+    let entry = (0u8..3, 0usize..4, 0..NAMES.len(), any::<bool>(), 0u8..3);
+    prop::collection::vec(entry, 0..6).prop_map(|raw| {
+        let mut out: Vec<Nested> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (kind, own, name, dir, content) in raw {
+            let under = match kind {
+                0 => Under::Root,
+                1 => Under::Shared,
+                // Under a folder made earlier in this batch, when there is one.
+                _ => match out
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.dir)
+                    .map(|(i, _)| i)
+                    .nth(own)
+                {
+                    Some(p) => Under::Own(p),
+                    None => Under::Root,
+                },
+            };
+            let place = match under {
+                Under::Root => "/".to_owned(),
+                Under::Shared => "d".to_owned(),
+                Under::Own(p) => format!("own{p}"),
+            };
+            if seen.insert((place, NAMES[name].to_lowercase())) {
+                out.push(Nested {
+                    under,
+                    name,
+                    dir,
+                    content,
+                });
+            }
+        }
+        out
+    })
+}
+
+proptest! {
+    /// E4c, nested folders: folders made concurrently with the same name merge, and what each
+    /// device made inside lands in the merged folder; every arrival order holds the same tree
+    /// of asked-for names (which twin keeps the plain name may vary: ADR-003 §5.2, D64).
+    #[test]
+    fn nested_concurrent_creates_agree_on_the_tree(
+        plan in [arb_nested_device(), arb_nested_device(), arb_nested_device()]
+    ) {
+        let mut trees = Vec::new();
+        for order in ORDERS {
+            let mut state = base_with_dir();
+            let all = nested_batches(&plan, state.head());
+            for i in order {
+                arbitrate(&mut state, &all[i], &members(), time()).unwrap();
+                prop_assert_eq!(state.verify(), Ok(()));
+            }
+            // Nothing a device made is lost: every created file is live, under some name.
+            for (entries, (dev, _)) in plan.iter().zip(DEVICES) {
+                for e in entries.iter().filter(|e| !e.dir && e.content != 0) {
+                    let byte = 30 + 3 * dev + e.content;
+                    let live = state.entries().any(|(_, s)| {
+                        s.status == Status::Live && s.content.is_some_and(|c| c.sha256.as_bytes()[0] == byte)
+                    });
+                    prop_assert!(live, "content {} of plan {:?} order {:?}", byte, plan, order);
+                }
+            }
+            trees.push(tree(&state, true));
+        }
+        for original in &trees {
+            prop_assert_eq!(original, &trees[0], "plan {:?}", plan);
         }
     }
 }
