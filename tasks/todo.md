@@ -473,3 +473,18 @@ Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task c
 - **Verify:** `tools/check.sh task` rc=0 trước commit (coverage dòng đổi 93%); test mới: trash 18 (gồm namespace: xóa hẳn dừng ở mount khác, file trong mount còn nguyên), app_trash 4, ui route thùng rác, core-ffi cổng UI, JS 17, Kotlin. **Emulator API 36:** khôi phục từ tab Thùng rác → file về `CPFS/docs/a.txt` và về máy gốc sau 5 s; xóa hẳn có hộp xác nhận, `files/` và `info/` trống; tải về 2 file (5 MB, SHA-256 khớp) vào `Download/CPFS`, tải lần hai thành `bao-cao (1).txt`; tải lên từ bộ chọn file → máy gốc 5 s; service giành quyền chạy từ job nền sau 2 s; UI nghe cổng ngẫu nhiên (41957).
 - **Gói:** APK `target/android-app/cpfs.apk`; Windows `target/windows-app/cpfs-windows-app.zip` SHA-256 `a9b10e1e07935621ffd91d7e3fd9cccc828b7ede145b6728ea9add3417f3bdb4` (Web UI mới).
 - **Rủi ro mở:** trên desktop (Ubuntu, app Windows) UI vẫn nghe cổng cố định 47390: một chương trình khác của cùng máy chiếm cổng trước thì trình duyệt/app vỏ mở trang của nó cùng token trong địa chỉ (giống H1, có từ trước D58; máy cá nhân một người dùng nên rủi ro thấp) — ghi vào `pending-owner.md`. Chưa thử trên CPH2743.
+
+### Phiên 2026-10-19 (tiếp 2): các việc không cần thiết bị thật (chủ dự án duyệt "làm liên tục tất cả")
+
+- **Xong (mỗi mục một commit, `check.sh task` rc=0 trước commit):**
+  - D59 `e8194a7`: luật tên Android; tên máy không chứa được không bị tải lại mãi (trước: `busy=true` mãi, cả trên Windows); chỗ cấm đặt thư mục đồng bộ trên Android.
+  - D60 `ed0ecd5`: UI desktop chứng minh giữ mã (`/proof`, HMAC) trước khi app vỏ Windows đưa mã; `cpfs-agent ui` chỉ in địa chỉ khi `ui.live` đang bị khóa.
+  - D61 `b598f36`: máy gốc dọn object tính năng từ xa của thiết bị đã thu hồi.
+  - D62 `e85c2a0`: niêm phong file của thao tác từ xa trên thread riêng (trước: chặn vòng và cả Web UI).
+  - D63 `a2fd182`: mô phỏng mất index, hub khởi động lại, crash sau thao tác depot; sửa 3 lỗi khôi phục.
+  - D64 `cf1aa51`: E4c giữ ngoại lệ tên khi gộp; mô hình thứ tự cho thư mục lồng nhau.
+  - D65 `fb9b10a`: bảng băm qua khởi động lại (vòng đầu sau restart 2 916 → 8,5 ms ở 1,6 GB), không đọc lại file vừa nhận; `1647b30`: kiểm ciphertext một lần mỗi tiến trình khi gửi file lớn qua nhiều vòng.
+- **Verify:** `tools/check.sh checkpoint` rc=0, không SKIP. Mô phỏng ngẫu nhiên 2000 ca mỗi bài qua. Emulator API 36 (bộ thử dựng lại vì scratchpad bị dọn): file 20 MiB khớp SHA-256, hai chiều 15 s, khởi động lại bình thường; trước đó đã thử tên `a:b.txt`/`q?.txt` (không tạo, có cảnh báo, `busy=false`).
+- **Gói:** APK SHA-256 `0ed3a70a60486c0cc134716e67c739e1ce5edf8ca7ee46a812d0d3188e5a6c9f`; Windows zip `e00f26dd23f8685a7094a6f48e37c458517612b67f858e90fe6ba1f4efb67616`.
+- **Chưa kiểm chứng:** phần `/proof` của app vỏ Windows chưa chạy trên Windows thật (C# build sạch, công thức ghim bằng vector Python); CPH2743.
+- **Còn mở:** G3b (thùng rác dự phòng trên Windows + journal ý định) cần Windows thật để kiểm; tối ưu SHA-256 lặp trên đường truyền (PERF.md P3); đề xuất crate `cpfs-host` (cần duyệt `deny.toml`).
