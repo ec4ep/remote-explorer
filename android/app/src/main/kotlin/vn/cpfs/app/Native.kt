@@ -17,6 +17,10 @@ object Native {
     @JvmStatic
     external fun uiAddress(config: String): String
 
+    /** Marks the item's folder for the item when it is not yet; another item's is refused. */
+    @JvmStatic
+    external fun markRoot(config: String): String
+
     /**
      * Runs the agent on this thread: [rounds] sync rounds, or until [stop] when 0; with the
      * local UI when [ui]. Returns "done", "stopped", or "busy" when a run is going on already.

@@ -198,6 +198,30 @@ fn trash_base(leaf: &str) -> Result<String, GuardError> {
     }
 }
 
+/// The mode bits a private directory must not have. Android's shared storage is a FUSE file
+/// system that shows every directory with rwx for its group (`media_rw`) and ignores chmod;
+/// access there is the apps' permissions, so only the bits for others count (D57).
+#[cfg(target_os = "android")]
+const NOT_PRIVATE: u32 = 0o007;
+#[cfg(not(target_os = "android"))]
+const NOT_PRIVATE: u32 = 0o077;
+
+/// Group `media_rw` (AID_MEDIA_RW) of Android's shared storage.
+#[cfg(target_os = "android")]
+const MEDIA_RW: u32 = 1023;
+
+/// Whether a directory is this user's. Android's shared storage shows one owner for every entry
+/// (its storage owner, never the app) under group `media_rw`: there that group stands for the
+/// owner (D57).
+#[cfg(target_os = "android")]
+fn own(uid: u32, gid: u32) -> bool {
+    uid == getuid().as_raw() || gid == MEDIA_RW
+}
+#[cfg(not(target_os = "android"))]
+fn own(uid: u32, _gid: u32) -> bool {
+    uid == getuid().as_raw()
+}
+
 /// Opens `name` in `parent` as a private directory, creating it (0700) if missing. Refuses
 /// symlinks and directories owned by someone else, and tightens loose permission bits.
 fn private_dir(parent: &OwnedFd, name: &str) -> Result<(OwnedFd, Ident), GuardError> {
@@ -207,12 +231,12 @@ fn private_dir(parent: &OwnedFd, name: &str) -> Result<(OwnedFd, Ident), GuardEr
     }
     let dir = open_child_dir(parent, name)?;
     let st = fstat(&dir).map_err(errno)?;
-    if st.st_uid != getuid().as_raw() {
+    if !own(st.st_uid, st.st_gid) {
         return Err(GuardError::Denied);
     }
-    if st.st_mode & 0o077 != 0 {
+    if st.st_mode & NOT_PRIVATE != 0 {
         fchmod(&dir, Mode::RWXU).map_err(errno)?;
-        if fstat(&dir).map_err(errno)?.st_mode & 0o077 != 0 {
+        if fstat(&dir).map_err(errno)?.st_mode & NOT_PRIVATE != 0 {
             return Err(GuardError::Denied);
         }
     }

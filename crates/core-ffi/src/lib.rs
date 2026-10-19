@@ -1,8 +1,10 @@
-//! The agent inside the Android app (D57), behind five JNI methods of `vn.cpfs.app.Native`:
+//! The agent inside the Android app (D57), behind six JNI methods of `vn.cpfs.app.Native`:
 //!
 //! - `showKey(config)`: this device's key lines, from a configuration that names at least its
 //!   `state_dir` (the root's key is not known yet when the phone is first set up);
 //! - `uiAddress(config)`: the configuration checked, and the local UI's address with its token;
+//! - `markRoot(config)`: the item's folder marked for the item, when it is not yet (the user
+//!   chose it by saving the configuration);
 //! - `run(config, rounds, ui)`: the agent's loop on the calling thread, `rounds` sync rounds or,
 //!   when 0, until `stop`; with the local UI on 127.0.0.1 when `ui` is true. One run at a time;
 //! - `stop()`: asks the running loop to stop;
@@ -209,6 +211,20 @@ pub extern "system" fn Java_vn_cpfs_app_Native_uiAddress<'local>(
 
 #[allow(unsafe_code, reason = "JNI entry point, named for the JVM (D57)")]
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_vn_cpfs_app_Native_markRoot<'local>(
+    unowned: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    config_text: JString<'local>,
+) -> JString<'local> {
+    answer(unowned, |env| {
+        let config = config(&text(env, &config_text)?)?;
+        cpfs_core_runtime::claim_item_root(&config)?;
+        Ok(String::new())
+    })
+}
+
+#[allow(unsafe_code, reason = "JNI entry point, named for the JVM (D57)")]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_vn_cpfs_app_Native_run<'local>(
     unowned: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -325,6 +341,7 @@ mod tests {
 #[cfg(test)]
 mod jvm {
     use super::*;
+    use cpfs_core_types::SyncItemId;
     use jni::{InitArgsBuilder, JNIVersion, JavaVM, jni_str};
     use std::sync::OnceLock;
 
@@ -381,6 +398,19 @@ mod jvm {
             let input = JString::from_str(env, &phone)?;
             let address = call(env, |u, c| Java_vn_cpfs_app_Native_uiAddress(u, c, input));
             assert!(address.unwrap().starts_with("http://127.0.0.1:1/#token="));
+
+            // The folder is marked once, then found marked; another item's folder is refused.
+            for _ in 0..2 {
+                let input = JString::from_str(env, &phone)?;
+                let marked = call(env, |u, c| Java_vn_cpfs_app_Native_markRoot(u, c, input));
+                assert_eq!(marked.as_deref(), Ok(""));
+            }
+            let other = phone.replace(
+                &SyncItemId::from_bytes([7; 16]).to_string(),
+                &SyncItemId::from_bytes([8; 16]).to_string(),
+            );
+            let input = JString::from_str(env, &other)?;
+            assert!(call(env, |u, c| Java_vn_cpfs_app_Native_markRoot(u, c, input)).is_err());
 
             let input = JString::from_str(env, &phone)?;
             let refused = call(env, |u, c| {

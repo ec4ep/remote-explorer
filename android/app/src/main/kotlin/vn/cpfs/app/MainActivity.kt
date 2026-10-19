@@ -30,6 +30,7 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import java.io.File
 
 /**
  * Three screens: the first setup (this phone's key, the configuration), the request for access
@@ -94,6 +95,9 @@ class MainActivity : Activity() {
             val text = AgentConf.withLocal(edit.text.toString(), stateDir)
             try {
                 Native.uiAddress(text)
+                // Saving is the user's choice of the sync folder: made if missing, then marked.
+                AgentConf.value(text, "item_root")?.let { File(it).mkdirs() }
+                Native.markRoot(text)
                 Agent.save(this, text)
                 show()
             } catch (e: RuntimeException) {

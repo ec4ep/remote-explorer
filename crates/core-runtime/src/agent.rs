@@ -410,6 +410,13 @@ pub fn init_root(config: &AgentConfig) -> Result<(), String> {
     .map_err(|e| format!("item_root: {e}"))
 }
 
+/// The item's folder, marked for the item when it is not yet: in the Android app, saving the
+/// configuration is the user's choice of that folder (D57). Another item's or share's marker is
+/// never replaced (`fs.marker_mismatch`).
+pub fn claim_item_root(config: &AgentConfig) -> Result<(), String> {
+    crate::xfer::claim(&config.item_root, config.item).map_err(|code| format!("item_root: {code}"))
+}
+
 pub struct Agent {
     config: AgentConfig,
     connector: Connector,
