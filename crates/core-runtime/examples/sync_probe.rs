@@ -180,27 +180,39 @@ mod probe {
         }
         let start = clock.mono();
         let mut rounds = 0;
+        // Where the time goes: the sending member, the hub, the receiving member.
+        let mut spent = [Duration::ZERO; 3];
         loop {
             rounds += 1;
             let mut busy = false;
-            for s in &mut sides {
+            for (n, s) in sides.iter_mut().enumerate() {
+                let at = clock.mono();
                 busy |= s
                     .member
                     .sync(&mut s.store, &fleet, clock)
                     .await
                     .map_err(|e| e.to_string())?;
+                spent[n * 2] += since(clock, at);
+                let at = clock.mono();
                 busy |= hub
                     .round(&mut hub_store, &fleet, clock)
                     .await
                     .map_err(|e| e.to_string())?
                     .events
                     > 0;
+                spent[1] += since(clock, at);
             }
             if !busy || rounds > 50 {
                 break;
             }
         }
         let settle = since(clock, start);
+        say!(
+            "  sender {:.0} ms, hub {:.0} ms, receiver {:.0} ms",
+            ms(spent[0]),
+            ms(spent[1]),
+            ms(spent[2])
+        );
         let start = clock.mono();
         for s in &mut sides {
             s.member

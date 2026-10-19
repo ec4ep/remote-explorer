@@ -4,7 +4,7 @@ use crate::{
     wire::{Reader, decode_domain, encode_domain},
 };
 use aead_stream::{DecryptorBE32, EncryptorBE32};
-use chacha20poly1305::{XChaCha20Poly1305, aead::Payload};
+use chacha20poly1305::XChaCha20Poly1305;
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -38,7 +38,13 @@ fn write_frame(output: &mut impl Write, bytes: &[u8], last: bool) -> Result<(), 
         .and_then(|()| output.write_all(bytes))
         .map_err(|_| CryptoError::Io)
 }
-fn read_frame(input: &mut impl Read, size: usize, last: bool) -> Result<Vec<u8>, CryptoError> {
+/// One frame of `size` plaintext bytes (and the tag) into `bytes`, reused from chunk to chunk.
+fn read_frame_into(
+    input: &mut impl Read,
+    size: usize,
+    last: bool,
+    bytes: &mut Vec<u8>,
+) -> Result<(), CryptoError> {
     let mut header = [0; 5];
     input
         .read_exact(&mut header)
@@ -48,11 +54,9 @@ fn read_frame(input: &mut impl Read, size: usize, last: bool) -> Result<Vec<u8>,
     if header[0] != u8::from(last) || length != size + 16 {
         return Err(CryptoError::Malformed);
     }
-    let mut bytes = vec![0; length];
-    input
-        .read_exact(&mut bytes)
-        .map_err(|_| CryptoError::Malformed)?;
-    Ok(bytes)
+    bytes.clear();
+    bytes.resize(length, 0);
+    input.read_exact(bytes).map_err(|_| CryptoError::Malformed)
 }
 fn eof(input: &mut impl Read) -> Result<(), CryptoError> {
     let mut extra = [0; 1];
@@ -88,30 +92,29 @@ pub fn encrypt_blob(
     output.write_all(&prefix).map_err(|_| CryptoError::Io)?;
     let mut hash = Sha256::new();
     let mut remaining = size;
-    let mut buffer = Zeroizing::new(vec![0; CHUNK_SIZE]);
+    // One buffer for every chunk, encrypted in place (P4): no allocation or copy per chunk,
+    // the same bytes out.
+    let mut buffer = Zeroizing::new(Vec::with_capacity(CHUNK_SIZE + 16));
     while remaining > CHUNK_SIZE as u64 {
+        buffer.clear();
+        buffer.resize(CHUNK_SIZE, 0);
         input.read_exact(&mut buffer).map_err(|_| CryptoError::Io)?;
-        hash.update(&*buffer);
-        let encrypted = cipher
-            .encrypt_next(Payload {
-                msg: &buffer,
-                aad: &prefix,
-            })
+        hash.update(&buffer[..]);
+        cipher
+            .encrypt_next_in_place(&prefix, &mut *buffer)
             .map_err(|_| CryptoError::Authentication)?;
-        write_frame(output, &encrypted, false)?;
+        write_frame(output, &buffer, false)?;
         remaining -= CHUNK_SIZE as u64;
     }
-    let tail = &mut buffer[..remaining as usize];
-    input.read_exact(tail).map_err(|_| CryptoError::Io)?;
-    hash.update(&*tail);
+    buffer.clear();
+    buffer.resize(remaining as usize, 0);
+    input.read_exact(&mut buffer).map_err(|_| CryptoError::Io)?;
+    hash.update(&buffer[..]);
     eof(input)?;
-    let encrypted = cipher
-        .encrypt_last(Payload {
-            msg: tail,
-            aad: &prefix,
-        })
+    cipher
+        .encrypt_last_in_place(&prefix, &mut *buffer)
         .map_err(|_| CryptoError::Authentication)?;
-    write_frame(output, &encrypted, true)?;
+    write_frame(output, &buffer, true)?;
     Ok(BlobDigest {
         hash: hash.finalize().into(),
         size,
@@ -176,29 +179,23 @@ pub fn decrypt_blob(
     let mut cipher = DecryptorBE32::<XChaCha20Poly1305>::new((&*derived).into(), (&nonce).into());
     let mut hash = Sha256::new();
     let mut remaining = size;
+    // One buffer for every frame, decrypted in place once its tag checks (P4).
+    let mut buffer = Zeroizing::new(Vec::with_capacity(CHUNK_SIZE + 16));
     while remaining > CHUNK_SIZE as u64 {
-        let frame = read_frame(input, CHUNK_SIZE, false)?;
-        let plain = cipher
-            .decrypt_next(Payload {
-                msg: &frame,
-                aad: &prefix,
-            })
-            .map(Zeroizing::new)
+        read_frame_into(input, CHUNK_SIZE, false, &mut buffer)?;
+        cipher
+            .decrypt_next_in_place(&prefix, &mut *buffer)
             .map_err(|_| CryptoError::Authentication)?;
-        hash.update(&*plain);
-        quarantine.write_all(&plain).map_err(|_| CryptoError::Io)?;
+        hash.update(&buffer[..]);
+        quarantine.write_all(&buffer).map_err(|_| CryptoError::Io)?;
         remaining -= CHUNK_SIZE as u64;
     }
-    let frame = read_frame(input, remaining as usize, true)?;
-    let plain = cipher
-        .decrypt_last(Payload {
-            msg: &frame,
-            aad: &prefix,
-        })
-        .map(Zeroizing::new)
+    read_frame_into(input, remaining as usize, true, &mut buffer)?;
+    cipher
+        .decrypt_last_in_place(&prefix, &mut *buffer)
         .map_err(|_| CryptoError::Authentication)?;
-    hash.update(&*plain);
-    quarantine.write_all(&plain).map_err(|_| CryptoError::Io)?;
+    hash.update(&buffer[..]);
+    quarantine.write_all(&buffer).map_err(|_| CryptoError::Io)?;
     eof(input)?;
     let actual = BlobDigest {
         hash: hash.finalize().into(),

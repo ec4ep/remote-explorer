@@ -70,4 +70,17 @@ Mục tiêu độ trễ đã chốt: desktop ≤ 1 phút; Android chạy nền k
 - **Gửi file lớn qua nhiều vòng:** trước đây mỗi vòng gửi tiếp lại đọc và băm toàn bộ file ciphertext để kiểm nó còn nguyên. Nay chỉ kiểm một lần mỗi tiến trình (khi niêm phong, hoặc lần đầu sau khởi động lại); depot vẫn kiểm digest của thứ nó nhận. Với đường qua proxy công ty đo ở H8 (khoảng 0,28 MiB/s), một file 256 MiB cần khoảng 30 vòng: tiết kiệm khoảng 30 × 256 MiB đọc và băm (0,165 s mỗi lần trên máy này với SHA-NI; trên điện thoại chậm hơn). Probe với depot trong bộ nhớ gửi xong trong một vòng nên không thấy khác biệt (512 MiB: median 4 687 → 4 570 ms, trong biến thiên).
 - **Giới hạn:** bảng băm tin (inode, kích thước, mtime) như trong một tiến trình; một sửa đổi giữ nguyên cả ba (ghi tại chỗ rồi đặt lại mtime) không được thấy cho tới lần đổi kế tiếp (test `a_restart_reads_again_only_what_changed`). Trên Windows chưa dùng mtime của file vừa ghi, vì handle chỉ cho mtime sau khi rename.
 
+### P4 — CPU của đường truyền (2026-10-19)
+
+- **Lệnh:** `target/release/examples/sync_probe music 100 8 5` trên tmpfs (800 MB, không có I/O đĩa nên thấy rõ phần CPU), A/B với bản build từ commit trước trong worktree riêng; probe nay in thời gian của bên gửi, hub, bên nhận. Tốc độ từng primitive đo bằng một chương trình nhỏ ngoài repo (256 MiB trong RAM, 3 lần).
+- **Phân rã (800 MB):** bên gửi ≈ 3,6 s (gồm cả việc depot trong bộ nhớ kiểm digest, ở thật thì việc đó nằm trên máy chạy depot), hub 3 ms, bên nhận ≈ 2,2 s. Primitive: SHA-256 1,9 GiB/s (có SHA-NI); `encrypt_blob` ≈ 600 MiB/s, `decrypt_blob` ≈ 550 MiB/s (cả hai gồm băm bản rõ).
+
+| Thử | Kết quả | Giữ? |
+|---|---|---|
+| Đưa file tạm đã giải mã vào chỗ bằng rename thay vì chép (`stage_scratch`) | Không khác: số block ghi xuống đĩa như nhau (6,63 triệu ở 1,6 GB), thời gian trong biến thiên. Bản cũ xóa file tạm trước khi nó kịp xuống đĩa nên dữ liệu chỉ ghi một lần | Không (bỏ) |
+| Kiểm digest ciphertext ngay trong lượt giải mã thay vì đọc riêng một lượt | Không khác (26,8 s user ở cả hai): lượt đọc từ page cache và SHA-NI rẻ | Không (bỏ) |
+| Mã hóa/giải mã từng chunk tại chỗ với một bộ đệm dùng lại (`*_in_place`), cùng định dạng | `decrypt_blob` 552 → 614 MiB/s (+11%), `encrypt_blob` 601 → 608 (trong biến thiên); đầu-cuối 5 698–5 738 → 5 561–5 585 ms (−2,6%, khoảng min–max không chồng nhau), bên nhận 2,2 → 2,0 s | Có |
+
+- **Còn lại:** phần ChaCha20-Poly1305 chỉ khoảng 900 MiB/s; bên gửi băm bản rõ hai lần (lúc quét, và lúc niêm phong để chắc file không đổi giữa hai bước). Bỏ lần sau cần một cách khác để biết file không đổi, chưa làm.
+
 - **Còn lại / chưa đo (P1):** CPU và RAM đỉnh; đường mạng thật (proxy + tunnel, H8 chờ đồng ý); vòng rảnh vẫn tuyến tính theo số file (quét + đối chiếu mọi entry) — chấp nhận ở cỡ hiện tại.
