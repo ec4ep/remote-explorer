@@ -1111,6 +1111,32 @@ async fn extra_items_survive_a_restart_and_their_keys_move_on_at_a_revocation() 
     assert!(control.get(&wrap(2, phone_device), None).await.is_err());
     t.root.round().await.unwrap();
     assert!(t.root.extra_status().iter().all(|s| s.findings.is_empty()));
+    // What the phone left of the remote features goes from the depot with the root's next
+    // rounds; nothing of sync is touched (D61).
+    let summaries =
+        cpfs_channel::proto::Prefix::parse(&format!("dev/{phone_device}/browse/")).unwrap();
+    let all = cpfs_channel::proto::Prefix::parse(&format!("dev/{phone_device}/")).unwrap();
+    let before = control.list(&all, None).await.unwrap();
+    assert!(!control.list(&summaries, None).await.unwrap().is_empty());
+    for _ in 0..3 {
+        t.root.remote_round().await.unwrap();
+    }
+    assert!(control.list(&summaries, None).await.unwrap().is_empty());
+    let after = control.list(&all, None).await.unwrap();
+    let remote_parts = ["/browse/", "/ops/", "/opres/", "/xfer/"];
+    assert!(
+        after
+            .iter()
+            .all(|e| !remote_parts.iter().any(|p| e.name.as_str().contains(p)))
+    );
+    // Sync objects of the phone stay as they were.
+    let sync = |list: &Vec<cpfs_channel::proto::Entry>| {
+        list.iter()
+            .filter(|e| e.name.as_str().contains("/i/"))
+            .map(|e| e.name.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sync(&after), sync(&before));
 }
 
 /// What the security review of S3 found, each refused now.

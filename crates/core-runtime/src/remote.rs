@@ -52,6 +52,8 @@ const AUDIT_MARK: &str = "remote.audit";
 /// The trust root's list of sync items, and this device's folders of items (ADR-010 §6).
 const ITEMS_MARK: &str = "remote.items";
 const ATTACHED_MARK: &str = "remote.attached";
+/// Revoked devices whose remote objects the root removed from the depot (D61).
+const CLEANED_MARK: &str = "remote.cleaned";
 /// A listing or a change asked for lives this long: the other device answers within it, or is
 /// away.
 pub const LIST_LIFETIME_MS: i64 = 10 * 60 * 1000;
@@ -352,7 +354,10 @@ struct Book {
     /// (trust list, fleet epoch) they waited at; tried again only once one of them grew.
     deferred: Vec<(ObjectName, u64, u32, (u64, u64))>,
     /// This device's objects to remove from the depot; each goes from here only once removed.
+    /// On the root, also those of revoked devices (D61).
     doomed: VecDeque<(ObjectName, Digest)>,
+    /// On the root: revoked devices with nothing of the remote features left on the depot.
+    cleaned: Vec<DeviceId>,
     sending: VecDeque<(Outgoing, Sending)>,
     receiving: VecDeque<(Incoming, Receiving)>,
     /// Downloads asked of this device, sealed one at a time once a place to send is free.
@@ -503,6 +508,18 @@ fn encode_pairs<'a>(
     Ok(out)
 }
 
+fn encode_devices(devices: &[DeviceId]) -> Vec<u8> {
+    devices.iter().flat_map(|d| *d.as_bytes()).collect()
+}
+
+fn decode_devices(bytes: &[u8]) -> Result<Vec<DeviceId>, BrowseError> {
+    let (ids, rest) = bytes.as_chunks::<32>();
+    if !rest.is_empty() {
+        return Err(BrowseError::Malformed);
+    }
+    Ok(ids.iter().map(|id| DeviceId::from_bytes(*id)).collect())
+}
+
 fn decode_pairs(mut bytes: &[u8]) -> Result<Vec<(SyncItemId, String)>, BrowseError> {
     let mut pairs = Vec::new();
     while !bytes.is_empty() {
@@ -590,6 +607,8 @@ pub(crate) struct Round<'a, C, K> {
     pub epoch: u64,
     /// The active members of the trust list besides this device.
     pub others: Vec<DeviceId>,
+    /// The revoked members (D61): on the root, their remote objects leave the depot.
+    pub revoked: Vec<DeviceId>,
     pub now_ms: i64,
     pub mono: MonoTime,
     /// The local time a delete records in the trash.
@@ -674,6 +693,10 @@ impl Remote {
                 .collect(),
             None => Vec::new(),
         };
+        let cleaned = match saved.marks.get(CLEANED_MARK) {
+            Some(bytes) => decode_devices(bytes).map_err(|e| failed(&e))?,
+            None => Vec::new(),
+        };
         let attached = match saved.marks.get(ATTACHED_MARK) {
             Some(bytes) => decode_pairs(bytes).map_err(|e| failed(&e))?,
             None => Vec::new(),
@@ -744,6 +767,7 @@ impl Remote {
                 unsent,
                 deferred: Vec::new(),
                 doomed: VecDeque::new(),
+                cleaned,
                 sending: VecDeque::new(),
                 receiving: VecDeque::new(),
                 waiting: VecDeque::new(),
@@ -1360,6 +1384,7 @@ impl Remote {
         self.retry(at).await?;
         self.transfer(at).await?;
         self.deliver(at).await?;
+        self.clean_revoked(at).await?;
         self.tidy(at).await?;
         let mut book = self.lock();
         if std::mem::take(&mut book.asked) {
@@ -2418,6 +2443,51 @@ impl Remote {
         self.sweep(at).await
     }
 
+    /// On the root: what a revoked device left of the remote features (summaries, operations,
+    /// answers, file content) goes to the queue of objects to remove (D61). Its item content
+    /// stays, since sync history may still need it; replaced blobs go by the hub's own rule
+    /// (D47). A device counts as cleaned once a listing finds nothing left.
+    async fn clean_revoked<C: Channel, K: Keyring>(
+        &self,
+        at: &Round<'_, C, K>,
+    ) -> Result<(), RuntimeError> {
+        if self.me != self.root {
+            return Ok(());
+        }
+        let due: Vec<DeviceId> = {
+            let book = self.lock();
+            at.revoked
+                .iter()
+                .filter(|d| !book.cleaned.contains(d))
+                .copied()
+                .collect()
+        };
+        for device in due {
+            let mut left = Vec::new();
+            for prefix in [
+                summary_prefix(device)?,
+                sent_prefix(device)?,
+                answered_prefix(device)?,
+                xfer_prefix(device)?,
+            ] {
+                left.extend(list_all(at.channel, &prefix).await?);
+            }
+            let mut book = self.lock();
+            if left.is_empty() {
+                book.cleaned.push(device);
+                let bytes = encode_devices(&book.cleaned);
+                book.save(&[(CLEANED_MARK, &bytes)])?;
+                continue;
+            }
+            for found in left {
+                if !book.doomed.iter().any(|(name, _)| *name == found.name) {
+                    book.doomed.push_back((found.name, found.digest));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Removes this device's objects that are due to go, oldest first. One is let go only once
     /// it is gone (or can never be removed); a passing failure keeps the rest for the next
     /// round.
@@ -2530,6 +2600,15 @@ async fn list_all<C: Channel>(channel: &C, prefix: &Prefix) -> Result<Vec<Stored
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleaned_devices_survive_a_restart_and_damage_is_refused() {
+        let devices = [DeviceId::from_bytes([1; 32]), DeviceId::from_bytes([2; 32])];
+        let bytes = encode_devices(&devices);
+        assert_eq!(decode_devices(&bytes).unwrap(), devices);
+        assert!(decode_devices(&bytes[..33]).is_err());
+        assert!(decode_devices(&[]).unwrap().is_empty());
+    }
 
     fn op(n: u8) -> RemoteOp {
         RemoteOp {

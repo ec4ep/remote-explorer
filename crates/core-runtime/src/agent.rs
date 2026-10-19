@@ -881,6 +881,14 @@ impl Agent {
             .filter(|m| m.status == MemberStatus::Active && m.public.device_id() != me)
             .map(|m| m.public.device_id())
             .collect();
+        let revoked = self
+            .fleet
+            .trust()
+            .members()
+            .iter()
+            .filter(|m| m.status == MemberStatus::Revoked)
+            .map(|m| m.public.device_id())
+            .collect();
         let wall = clock.wall().map_err(|_| RuntimeError::Clock)?;
         let at = Round {
             channel: &self.control,
@@ -889,6 +897,7 @@ impl Agent {
             clock: &*clock,
             epoch: self.fleet_epoch,
             others,
+            revoked,
             now_ms: wall.unix_ms(),
             mono: clock.mono(),
             civil: wall.to_local_civil().map_err(|_| RuntimeError::Clock)?,
