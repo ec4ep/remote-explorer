@@ -170,7 +170,7 @@ if [ "$stage" = checkpoint ]; then
     run C13 env PROPTEST_CASES=10000 cargo test --workspace --all-features --release
     step "C14 cross-platform builds"
     if [ -x tools/cross-windows.sh ]; then run C14 tools/cross-windows.sh check; else skip "C14 windows: tools/cross-windows.sh is written at S0"; fi
-    if command -v cargo-ndk >/dev/null; then run C14 cargo ndk -t arm64-v8a check --workspace; else skip "C14 android: cargo-ndk lives on the 26.04 machine"; fi
+    if command -v cargo-ndk >/dev/null; then run C14 bash -c '{ [ ! -f tools/platform-env.sh ] || source tools/platform-env.sh; } && cargo ndk -t arm64-v8a check --workspace'; else skip "C14 android: cargo-ndk lives on the 26.04 machine"; fi
   fi
 fi
 

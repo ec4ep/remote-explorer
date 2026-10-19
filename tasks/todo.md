@@ -71,7 +71,7 @@ Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task c
 - [x] S2 — Share, khóa fleet, List, duyệt kiểu Explorer: `ee477f9` (S2a), `a660df5` (S2b), `5b4fe3b` (S2c), `19034a5` (S2d). Review `code-reviewer`: REQUEST CHANGES, sửa hết trong `b5b5e25`.
 - [x] S3 — Thao tác từ xa (tải về, tải lên, tạo thư mục, đổi tên, xóa vào thùng rác, nhật ký): `b5b5e25`. Review `security-auditor` bắt buộc (ADR-010): F1–F8, sửa hết trong `b6be1cc` (D56).
 - [x] S4 — Nhiều thư mục đồng bộ chọn từ giao diện (CreateItem, Attach, member/hub theo item): `b6be1cc`.
-- [ ] A-Android — App Compose + `core-ffi`: **chờ chủ dự án** (SDK/NDK chưa có trên máy này, giấy phép Android SDK; xem `tasks/pending-owner.md`).
+- [x] A-Android — App Android (D57): `core-ffi` JNI + vỏ Kotlin `WebView` `5f5b783`; sửa sau khi chạy trên emulator (đánh dấu thư mục khi lưu, thùng rác trên FUSE) `32b81c7`. Chưa chạy trên CPH2743.
 
 ## Ghi chú phiên
 
@@ -452,3 +452,15 @@ Các lát dọc tiếp theo được ghi ở `tasks/plan.md` và sẽ có task c
 - **Chưa kiểm chứng:** chưa chạy thật giữa hai máy qua depot Internet (cần chủ dự án chạy gói mới trên Windows và cập nhật agent Ubuntu); lệnh "sửa" mặc định tắt theo từng share.
 - **Rủi ro mở:** niêm phong file lớn vẫn chạy trên luồng của vòng agent (giới hạn 1 file mỗi vòng, tối đa 256 MiB); object của thiết bị đã bị thu hồi không được máy gốc dọn khỏi depot; kiểm tên ngắn 8.3 dựa trên hình dạng tên, chưa so tên dài thật trên Windows.
 - **Tiếp theo:** app Android khi chủ dự án trả lời hai mục trong `pending-owner.md`.
+
+### Phiên 2026-10-19: app Android (D57)
+
+- **Xong:** chủ dự án duyệt cài bộ công cụ Android và JNI. `crates/core-ffi` (6 hàm JNI, dùng lại `host.rs`/`ui.rs` của `agent-desktop`), `android/` (Kotlin không AndroidX: thiết lập, xin quyền truy cập mọi tệp, Web UI trong `WebView`, FGS `dataSync`, job `JobScheduler`), `home_trash` bắt buộc trên Android, `claim_item_root`, luật thư mục riêng trên FUSE của Android. D57, SPEC, CAPABILITY-MAP, ADR-010, dependencies, mốc M2 = 6 cảnh báo lint.
+- **Bộ công cụ (gitignored, `tools/.platforms`, hash trong `provenance.json`):** JDK Temurin 21.0.12.1 (máy chỉ có JRE 25), emulator 37.2.12, system image API 36 google_apis x86_64 r07 (có dịch arm64), AVD `cpfs36`. Emulator chỉ chạy được với `-gpu swangle_indirect` (SwiftShader crash trên máy này).
+- **File chính:** `crates/core-ffi/*`, `crates/agent-desktop/src/host.rs` (tách từ `main.rs`), `ui.rs` (`request_stop`), `crates/core-runtime/src/{agent.rs, config.rs, lib.rs}`, `crates/platform-adapters/src/guarded_fs/unix/trash.rs`, `android/**`, `tools/{build-android.sh, platform-env.sh, check.sh, bootstrap-platforms.py}`, `tools/android-app/HUONG-DAN.txt`.
+- **Verify:** `tools/check.sh task` rc=0 trước mỗi commit (C11 lint 0 lỗi/6 cảnh báo, C12 test Kotlin, coverage dòng đổi 94–100%, C15 qua). Test JNI gọi thật qua JVM (`-Xcheck:jni`). **Chạy trên emulator API 36** với depot + máy gốc cục bộ (harness tạm ngoài repo, dữ liệu giả): khóa hiện đúng; Web UI mở trong `WebView`; root → điện thoại (file 300 KB, SHA-256 khớp) 10 s; điện thoại → root 15 s; xóa ở root → điện thoại dời vào `.cpfs-trash/files` + `info`; job nền ép chạy: 2 vòng, nhận file mới, kết thúc.
+- **APK:** `target/android-app/cpfs.apk` (ký bằng khóa release cục bộ).
+- **Chưa kiểm chứng:** CPH2743/ColorOS thật (pin, Doze, quyền); service giành quyền chạy từ job (`busy`); tải lên từ `WebView`.
+- **Rủi ro/việc mở:** thùng rác app chưa có hạn 30 ngày và màn khôi phục (D15); "Tải về" trong `WebView` chưa lưu được (`blob:`); một vòng với depot không tới được kéo dài lâu (chỉ dừng khi `stop`); đề xuất crate `cpfs-host` thay `#[path]` cần đổi `deny.toml` (chờ duyệt).
+- **Checkpoint:** `tools/check.sh checkpoint` rc=0, không còn SKIP (C11, C12, C14 Android chạy trên máy này; C14 nay nạp `platform-env.sh`).
+- **Tiếp theo:** chủ dự án thử APK trên CPH2743.

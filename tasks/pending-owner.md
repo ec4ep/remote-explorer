@@ -38,7 +38,7 @@ Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39
 |---|---|---|
 | Bảng lint riêng của `platform-adapters` (W1, D51) | Thay `[lints] workspace = true` bằng một bảng y hệt bảng workspace, chỉ khác `unsafe_code = "deny"` thay cho `"forbid"`, đúng như CONSTRAINTS §2 đã viết cho crate này. Mỗi lời gọi Win32/NT có `#[allow(unsafe_code, reason = …)]` và chú thích `// SAFETY:`. Code lớp path Windows nằm trong working tree, chưa commit; phần dời code Linux đã commit `91b6697` | Floor guard báo `rule-removed` cho dòng `workspace = true`, nên phải được duyệt và commit riêng |
 
-## Cần chủ dự án quyết trước khi làm app Android (2026-10-16)
+## ~~Cần chủ dự án quyết trước khi làm app Android (2026-10-16)~~ — đã duyệt 2026-10-19 ("đồng ý"): cài bộ công cụ Android (kể cả chấp nhận giấy phép SDK) và JNI viết tay. Đã làm theo D57; bộ công cụ ở `tools/.platforms` (không dùng `~/Android/Sdk`).
 
 | Mục | Đề xuất của agent | Vì sao cần duyệt |
 |---|---|---|
@@ -56,6 +56,7 @@ Toàn bộ danh sách câu hỏi đã có câu trả lời, ghi thành D30–D39
 | ~~Chọn kênh trung chuyển~~ → **D42 (2026-10-15): depot trên máy Windows ở nhà + Cloudflare Tunnel** | D42 | Xong |
 | ~~Thử sớm đường đi (chỉ đọc) qua quick tunnel~~ (xong 2026-10-15: GET qua proxy công ty tới `trycloudflare.com` thành công với `--protocol http2`, ADR-009) | D42 | Xong |
 | Tạo tài khoản Cloudflare (miễn phí) và, nếu muốn địa chỉ cố định, một tên miền (khoảng 10 USD/năm, mua ở Cloudflare Registrar hay nơi khác rồi trỏ về Cloudflare) | D42 | Trước khi chạy depot thật (H6) |
-| Cắm điện thoại CPH2743, bật USB debugging | D34 | Khi tới lát Android |
+| Cài `target/android-app/cpfs.apk` lên CPH2743 theo `tools/android-app/HUONG-DAN.txt`, kết nạp bằng máy Ubuntu, thử với thư mục `/storage/emulated/0/CPFS` và file giả; báo lại (hoặc cắm điện thoại, bật USB debugging để agent đọc logcat) | D34, D57 | **APK đã sẵn sàng** |
+| Sao lưu khóa ký APK `tools/.platforms/android-release.*` của máy làm việc (mất khóa thì không cập nhật được app) | D57 | Khi tiện |
 
 Các kiểm thẩm định bên ngoài chưa chạy sẽ ghi rõ là chưa kiểm chứng, không đổi thành PASS để coi kế hoạch hoàn thành.

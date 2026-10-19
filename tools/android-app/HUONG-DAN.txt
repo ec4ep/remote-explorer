@@ -1,0 +1,46 @@
+APP cpfs TREN ANDROID (giao dien giong ban Ubuntu va Windows)
+
+Tep: cpfs.apk (agent build tu `tools/build-android.sh`; agent gui SHA-256 qua chat).
+Chi dung thu muc chay thu va file gia cho toi khi xong Phase 5.
+
+CAI DAT
+1. Chep cpfs.apk sang dien thoai (USB, tu gui cho minh...), mo de cai.
+   ColorOS hoi "cai tu nguon khong xac dinh": cho phep cho trinh quan ly tep.
+2. Mo app CPFS. Man "Thiet lap may nay" hien khoa cua dien thoai (dong "key ...").
+   Bam "Chep khoa", gui khoa sang may Ubuntu (may goc).
+3. Tren may Ubuntu, ket nap dien thoai:
+     cpfs-agent --config <file cau hinh may goc> admit <khoa> android
+4. Trong o cau hinh cua app, dien cac dong (lay tu cau hinh may goc):
+     depot_host = <ten mien depot>
+     depot_key  = <khoa depot, 128 ky tu>
+     root       = <khoa may goc, 128 ky tu>
+     item       = <ma item, 26 ky tu>
+     item_root  = /storage/emulated/0/CPFS      (thu muc chay thu, app tu tao)
+     home_trash = /storage/emulated/0/.cpfs-trash
+   kind va state_dir do app tu dien. Khong can dong proxy (dien thoai di thang).
+   Bam "Luu va chay": app tao thu muc neu chua co va danh dau no cho item.
+5. App xin quyen "Truy cap moi tep": bat cho CPFS. Khong co quyen nay agent KHONG
+   chay (de khong tuong cac tep khong thay la da bi xoa).
+6. Cho phep thong bao (app hien "Dang dong bo" khi dang chay).
+
+CHAY NEN TREN ColorOS
+- Cai dat > Pin > CPFS: cho phep chay nen / khong toi uu pin. Neu khong, ColorOS
+  co the hoan lich dong bo nen rat lau.
+- Khi mo app: agent chay kem giao dien toi khi bam menu "Dung dong bo" hoac nut
+  "Thoat" trong giao dien. Khi dong app: moi ~15 phut (hoac lau hon khi may ngu)
+  he thong cho app chay 2 vong dong bo roi dung.
+
+THUNG RAC
+- Tep bi xoa do dong bo nam o /storage/emulated/0/.cpfs-trash (files/ va info/),
+  co .nomedia de thu vien anh khong quet. Chua co man khoi phuc va chua tu don sau
+  30 ngay: tu chep lai bang trinh quan ly tep neu can.
+
+CHUA CO
+- Nut "Tai ve" trong tab Duyet may khac chua luu duoc tep tren Android
+  (WebView khong luu tep blob:). Cach khac: tao thu muc dong bo.
+
+GIU KHOA KY APP
+- APK duoc ky bang khoa o tools/.platforms/android-release.jks tren may lam viec.
+  Ban cap nhat phai ky bang dung khoa nay; mat khoa thi phai go app, ma go app thi
+  mat khoa thiet bi cua dien thoai (phai ket nap lai). Nen sao luu thu muc
+  tools/.platforms/android-release.* ra noi an toan, khong dua len git.
