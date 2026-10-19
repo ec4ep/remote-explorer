@@ -175,6 +175,9 @@ struct Sending<S> {
     cipher: S,
     progress: Progress,
     sealed: Sealed,
+    /// The working file was checked to hold `sealed` in this process (sealed here, or read back
+    /// once after a restart): later rounds of the same upload need not read it all again.
+    checked: bool,
 }
 
 /// Fetched content, ready to be placed.
@@ -373,6 +376,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
                             cipher_digest: Digest::from_bytes(cipher_digest),
                             epoch,
                         },
+                        checked: false,
                     };
                     self.partial_up.insert((file, expect), sending);
                 }
@@ -1376,9 +1380,11 @@ impl<C: Channel, D: Disk> Member<C, D> {
                 pending.blob,
                 &mut pending.cipher,
                 sealed,
+                !pending.checked,
                 &mut pending.progress,
             )
             .await;
+        pending.checked = !matches!(sent, Ok(false));
         match sent {
             // The working file no longer holds what was sealed: seal again next round.
             Ok(false) => {
@@ -1471,6 +1477,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     cipher,
                     progress: Progress::default(),
                     sealed,
+                    checked: true,
                 }))
             }
             Ok(None) => {

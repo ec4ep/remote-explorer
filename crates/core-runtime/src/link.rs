@@ -355,21 +355,24 @@ impl<C: Channel> Link<C> {
     }
 
     /// Uploads the sealed blob `blob` held in `cipher`, resuming `progress` (the open session
-    /// and chunk size) after an earlier attempt that failed. `Ok(false)`, sending nothing, when
-    /// the working file no longer holds the ciphertext sealed (`sealed`: its length and digest),
-    /// e.g. after a crash before it reached the disk: it is to be sealed again.
+    /// and chunk size) after an earlier attempt that failed. With `check`, the working file is
+    /// read back first: `Ok(false)`, sending nothing, when it no longer holds the ciphertext
+    /// sealed (`sealed`: its length and digest), e.g. after a crash before it reached the disk;
+    /// it is to be sealed again. Without, only its length is checked (a file this process
+    /// already checked or wrote); the depot still checks the digest of what arrives.
     pub async fn send_sealed<S: Read + Seek>(
         &self,
         clock: &dyn Clock,
         blob: BlobId,
         cipher: &mut S,
         sealed: (u64, Digest),
+        check: bool,
         progress: &mut Progress,
     ) -> Result<bool, RuntimeError> {
         let local = |_| RuntimeError::Transfer(TransferError::LocalIo);
         let length = cipher.seek(SeekFrom::End(0)).map_err(local)?;
         cipher.seek(SeekFrom::Start(0)).map_err(local)?;
-        let whole = digest_of(cipher)?;
+        let whole = if check { digest_of(cipher)? } else { sealed.1 };
         if (length, whole) != sealed {
             return Ok(false);
         }
