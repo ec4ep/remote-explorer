@@ -4,7 +4,9 @@
 //!   all of it with the segment name and hash (`seg_name`, `seg_prev`) in one transaction.
 //! - `push` reserves the batch position before the upload, so a crash after the upload never
 //!   reuses it (the hub reads names in order); a batch sent twice is harmless, the hub answers
-//!   repeated proposals with verdicts.
+//!   repeated proposals with verdicts. A store without a position (a new device, or one that
+//!   lost its index) takes the one after its last batch on the depot, so a new name never sorts
+//!   before one the hub has read (R3).
 use crate::{Fleet, RuntimeError};
 use cpfs_channel::{
     Channel, ChunkSizer,
@@ -14,9 +16,9 @@ use cpfs_core_types::{Clock, DeviceId, SyncItemId};
 use cpfs_identity_crypto::{CryptoError, Identity, Scope};
 use cpfs_index::{Batch, BatchId, BlobId, Content, Event, MemberWrite, Sha256, Store};
 use cpfs_transfer::{
-    Context, Keyring, Progress, TransferError, Upload, batch_name, blob_name, ciphertext_size,
-    digest_of, fetch_blob, open_blob, open_segment, parse_segment_name, seal_batch, seal_blob,
-    segment_prefix, send_blob,
+    Context, Keyring, Progress, TransferError, Upload, batch_name, batch_prefix, blob_name,
+    ciphertext_size, digest_of, fetch_blob, open_blob, open_segment, parse_batch_name,
+    parse_segment_name, seal_batch, seal_blob, segment_prefix, send_blob,
 };
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
@@ -165,7 +167,7 @@ impl<C: Channel> Link<C> {
     ) -> Result<usize, RuntimeError> {
         let saved = store.load_member(self.item)?;
         let sent = saved.cursors.get(SENT).copied().unwrap_or(0);
-        let pos = saved.cursors.get(BATCH_POS).copied().unwrap_or(0);
+        let known = saved.cursors.get(BATCH_POS).copied();
         let mut pending: Vec<_> = saved
             .outbox
             .into_iter()
@@ -175,6 +177,10 @@ impl<C: Channel> Link<C> {
         if pending.is_empty() {
             return Ok(0);
         }
+        let pos = match known {
+            Some(pos) => pos,
+            None => self.next_pos().await?,
+        };
         let key = fleet
             .key(Scope::Item(self.item), self.epoch)
             .ok_or(RuntimeError::MissingKey)?;
@@ -219,6 +225,26 @@ impl<C: Channel> Link<C> {
             },
         )?;
         Ok(batch.proposals.len())
+    }
+
+    /// The position after this device's last batch of the item on the depot (0 when none):
+    /// for a store that has no position of its own.
+    async fn next_pos(&self) -> Result<u64, RuntimeError> {
+        let prefix = batch_prefix(self.device(), self.item)?;
+        let mut after: Option<ObjectName> = None;
+        let mut next = 0;
+        loop {
+            let page = self.channel.list(&prefix, after.as_ref()).await?;
+            let Some(last) = page.last() else {
+                return Ok(next);
+            };
+            for entry in &page {
+                if let Some((pos, _)) = parse_batch_name(&entry.name, self.device(), self.item) {
+                    next = next.max(pos.saturating_add(1));
+                }
+            }
+            after = Some(last.name.clone());
+        }
     }
 
     /// Encrypts `data` as blob `blob` of this device and uploads it (in chunks, resuming within

@@ -253,6 +253,10 @@ struct RtDevice {
 /// in-memory depot.
 pub struct RuntimeWorld {
     _dir: tempfile::TempDir,
+    /// Where new state folders go (index loss starts a device on a fresh one).
+    base: PathBuf,
+    /// State folders made so far, for fresh names.
+    states: usize,
     pub depot: MemoryDepot,
     fleet: Fleet,
     hub: Hub<MemoryChannel>,
@@ -328,7 +332,10 @@ impl RuntimeWorld {
             WallTime::new(1_760_000_000_000, 0).map_err(fail)?,
             MonoTime::from_elapsed(Duration::ZERO),
         );
+        let base = dir.path().to_path_buf();
         let mut world = Self {
+            states: kinds.len(),
+            base,
             _dir: dir,
             depot,
             fleet,
@@ -366,9 +373,64 @@ impl RuntimeWorld {
         self.start(n)
     }
 
+    /// The device loses its index (state folder gone, disk kept) and starts on a fresh one:
+    /// what it holds must be found again, never taken as deleted (I9).
+    pub fn lose_index(&mut self, n: usize) -> Result<(), String> {
+        self.states += 1;
+        let state = self.base.join(format!("device-{n}-again-{}", self.states));
+        std::fs::create_dir(&state).map_err(fail)?;
+        let d = &mut self.devices[n];
+        let member = d.member.take().ok_or("not running")?;
+        d.disk = Some(member.into_disk());
+        d.store = None;
+        d.state = state;
+        self.start(n)
+    }
+
+    /// The hub's process stops between rounds and starts again from its store.
+    pub fn crash_hub(&mut self) -> Result<(), String> {
+        let hub_dir = self.base.join("hub");
+        let root = identity(0);
+        // A scratch store takes the place of the hub's, so that one closes (its writer lock
+        // goes) before it is opened again.
+        let scratch = self.base.join("hub-scratch");
+        std::fs::create_dir_all(&scratch).map_err(fail)?;
+        self.hub_store = Store::open(&scratch).map_err(fail)?;
+        let store = Store::open(&hub_dir).map_err(fail)?;
+        self.hub = Hub::new(
+            self.depot.handle(root.public().device_id()),
+            root,
+            ITEM,
+            1,
+            1,
+            &self.devices_ids,
+            &store,
+        )
+        .map_err(fail)?;
+        self.hub_store = store;
+        Ok(())
+    }
+
     pub fn fs(&mut self, n: usize) -> Option<&mut FakeFs> {
         let d = self.devices.get_mut(n)?;
         Some(&mut d.member.as_mut()?.disk_mut().fs)
+    }
+
+    /// Each device's tree, pending proposals and findings: what a failure report shows.
+    pub fn describe(&mut self) -> String {
+        let mut out = String::new();
+        for n in 0..self.devices.len() {
+            let tree = self.fs(n).map(|fs| fs.tree()).unwrap_or_default();
+            let (pending, progressed) = self.devices[n]
+                .member
+                .as_ref()
+                .map_or((0, false), |m| (m.pending(), m.progressed()));
+            out.push_str(&format!(
+                "\ndevice {n}: {tree:?} pending {pending} progress {progressed} findings {:?}",
+                self.findings(n)
+            ));
+        }
+        out
     }
 
     /// What device `n`'s member hands to the user, sorted.

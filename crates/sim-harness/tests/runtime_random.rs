@@ -47,6 +47,12 @@ enum Step {
     /// it takes effect.
     Fault(usize, usize, bool, usize),
     Crash(usize),
+    /// The device's next `OPS[op]` takes effect, then its process stops before it learns so.
+    CrashAfter(usize, usize),
+    /// The device loses its index and starts again on its disk as it is (R3, I9).
+    LoseIndex(usize),
+    /// The hub stops between rounds and starts again from its store.
+    CrashHub,
 }
 
 fn step(devices: usize) -> impl Strategy<Value = Step> {
@@ -62,7 +68,10 @@ fn step(devices: usize) -> impl Strategy<Value = Step> {
         2 => Just(Step::Hub),
         1 => (dev.clone(), 0..OPS.len(), any::<bool>(), 0..ERRORS.len())
             .prop_map(|(d, o, after, e)| Step::Fault(d, o, after, e)),
-        1 => dev.prop_map(Step::Crash),
+        1 => dev.clone().prop_map(Step::Crash),
+        1 => (dev.clone(), 0..OPS.len()).prop_map(|(d, o)| Step::CrashAfter(d, o)),
+        1 => dev.prop_map(Step::LoseIndex),
+        1 => Just(Step::CrashHub),
     ]
 }
 
@@ -160,10 +169,19 @@ fn run(kinds: &[DeviceKind], steps: &[Step]) -> Result<(), TestCaseError> {
                 world.fault(*d, OPS[*o], fault);
             }
             Step::Crash(d) => world.crash(*d).map_err(TestCaseError::fail)?,
+            Step::CrashAfter(d, o) => {
+                world.fault(*d, OPS[*o], Fault::After(ChannelError::Network));
+                world.sync(*d).map_err(TestCaseError::fail)?;
+                world.crash(*d).map_err(TestCaseError::fail)?;
+            }
+            Step::LoseIndex(d) => world.lose_index(*d).map_err(TestCaseError::fail)?,
+            Step::CrashHub => world.crash_hub().map_err(TestCaseError::fail)?,
         }
         check(&mut world, &format!("step {i} {step:?}"))?;
     }
-    world.settle(40).map_err(TestCaseError::fail)?;
+    if let Err(e) = world.settle(40) {
+        return Err(TestCaseError::fail(format!("{e}{}", world.describe())));
+    }
     let violations = world.violations();
     prop_assert!(violations.is_empty(), "{violations:?}");
     Ok(())
@@ -228,4 +246,50 @@ fn a_file_crosses_and_a_case_only_twin_is_kept() {
     world.settle(20).unwrap();
     let violations = world.violations();
     assert!(violations.is_empty(), "{violations:?}");
+}
+
+/// Found by the random runs (R3): index loss after a crash on the way of an upload.
+#[test]
+fn found_index_loss_after_a_crash_converges() {
+    use Step::*;
+    let steps = [
+        Create(1, 2, true),
+        CrashAfter(0, 1),
+        Crash(1),
+        Edit(1, 6),
+        Create(0, 5, false),
+        Sync(0),
+        Rename(0, 6, 0),
+        Sync(1),
+        Sync(0),
+        LoseIndex(1),
+        Delete(0, 4),
+        Swap(1, 3, 2),
+        Edit(1, 3),
+        Create(0, 0, true),
+    ];
+    if let Err(e) = run(&[DeviceKind::Ubuntu, DeviceKind::Windows], &steps) {
+        panic!("{e}");
+    }
+}
+
+/// Found by the random runs (R3): an edit between two index losses on the same device.
+#[test]
+fn found_an_edit_between_two_index_losses_converges() {
+    use Step::*;
+    let steps = [
+        Create(2, 0, false),
+        Sync(2),
+        LoseIndex(2),
+        CrashAfter(2, 4),
+        Edit(2, 0),
+        Hub,
+        Sync(2),
+        Sync(2),
+        LoseIndex(2),
+    ];
+    let kinds = [DeviceKind::Ubuntu, DeviceKind::Windows, DeviceKind::Android];
+    if let Err(e) = run(&kinds, &steps) {
+        panic!("{e}");
+    }
 }

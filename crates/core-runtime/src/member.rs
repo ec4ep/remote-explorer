@@ -65,6 +65,8 @@ const KEPT_VERSION: u8 = 2;
 const KEPT_UNREADABLE: &str = "kept.unreadable";
 /// Finding: an entry whose name this disk cannot hold stays out of this device (ADR-006 §3).
 const UNREPRESENTABLE: &str = "name.unrepresentable";
+/// Finding: a file at a temporary name that no entry knows (the index was lost meanwhile).
+const LEFT_ASIDE: &str = "entry left at a temporary name";
 
 fn encode_kept(kept: &BTreeMap<Vec<u8>, Kept>) -> Vec<u8> {
     let mut out = vec![KEPT_VERSION];
@@ -516,6 +518,7 @@ impl<C: Channel, D: Disk> Member<C, D> {
         // Every live entry is looked at again below: this finding holds only while one still
         // has a name this disk cannot hold.
         self.findings.remove(UNREPRESENTABLE);
+        self.findings.remove(LEFT_ASIDE);
         self.release_holds(mono, round.held_until);
         self.refresh()?;
         let (events, done) = self.pull(&round).await?;
@@ -1087,6 +1090,38 @@ impl<C: Channel, D: Disk> Member<C, D> {
             }
         }
         false
+    }
+
+    /// The content of the file `id` in `dir` when another file there, bound to an entry, holds
+    /// the same content.
+    fn held_elsewhere(&self, dir: Option<FileId>, id: FileId, node: &Node) -> Option<Sha256> {
+        if node.dir {
+            return None;
+        }
+        let (_, _, hash) = *self.hashes.get(&id)?;
+        self.children_of(dir)
+            .into_iter()
+            .filter(|other| *other != id && self.entry_of.contains_key(other))
+            .any(|other| self.hashes.get(&other).is_some_and(|(_, _, h)| *h == hash))
+            .then_some(hash)
+    }
+
+    /// A free name in `dir` for a file found at a temporary name nobody knows: the name it
+    /// carries, or "khôi phục <id>", with " (khôi phục)" added while that is taken.
+    fn recovered_name(&self, dir: Option<FileId>, node: &Node) -> Option<Name> {
+        let rest = node.name.as_str().strip_prefix(ASIDE_PREFIX)?;
+        let hex = rest.get(..12)?;
+        let leaf = match rest.get(12..) {
+            Some(tail) if tail.starts_with('-') && tail.len() > 1 => tail[1..].to_owned(),
+            _ => format!("khôi phục {hex}"),
+        };
+        (0..100u32)
+            .filter_map(|attempt| Name::parse(&recovered(&leaf, attempt)).ok())
+            .find(|name| {
+                self.disk.holds(name)
+                    && !name.as_str().starts_with(ASIDE_PREFIX)
+                    && self.occupant(dir, name, None).is_none()
+            })
     }
 
     /// Whether this disk can hold `state` and every folder above it.
@@ -1754,7 +1789,13 @@ impl<C: Channel, D: Disk> Member<C, D> {
         };
         let suffix: [u8; 6] = random().unwrap_or([0; 6]);
         let hex: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
-        let Ok(aside) = Name::parse(&format!("{ASIDE_PREFIX}{hex}")) else {
+        // The real name rides along when it fits: a device that loses its index meanwhile can
+        // still give the entry back its name (R3).
+        let named = Name::parse(&format!("{ASIDE_PREFIX}{hex}-{}", node.name.as_str()))
+            .ok()
+            .filter(|n| self.disk.holds(n));
+        let Some(aside) = named.or_else(|| Name::parse(&format!("{ASIDE_PREFIX}{hex}")).ok())
+        else {
             return;
         };
         if self.rename(occupant, parent, aside) {
@@ -1879,10 +1920,29 @@ impl<C: Channel, D: Disk> Member<C, D> {
                     continue;
                 }
                 // Only sync moves entries to such a name, and it knows them: an unknown one is a
-                // leftover for the user, never a new item to send everywhere.
+                // leftover for the user, never a new item to send everywhere. One whose content
+                // another file of this folder holds for its entry (the index was lost while it
+                // was aside, R3) is a copy: it goes to the trash, kept there (I2).
                 if node.name.as_str().starts_with(ASIDE_PREFIX) {
-                    self.findings
-                        .insert("entry left at a temporary name".into());
+                    if let Some(hash) = self.held_elsewhere(dir, id, &node) {
+                        match self.disk.trash(id, Some(hash), round.now) {
+                            Ok(()) => {
+                                self.view_remove(id);
+                                self.progress = true;
+                                continue;
+                            }
+                            Err(e) => self.note(e),
+                        }
+                    }
+                    // Otherwise it takes back the name it had (or one beside it) and is a file of
+                    // this device like any other.
+                    if let Some(name) = self.recovered_name(dir, &node)
+                        && self.rename(id, dir, name)
+                    {
+                        self.progress = true;
+                        continue;
+                    }
+                    self.findings.insert(LEFT_ASIDE.to_owned());
                     continue;
                 }
                 let parent = match dir {
@@ -1925,6 +1985,23 @@ impl<C: Channel, D: Disk> Member<C, D> {
         }
         Ok(proposals)
     }
+}
+
+/// `leaf`, then "stem (khôi phục).ext", "stem (khôi phục 2).ext"…
+fn recovered(leaf: &str, attempt: u32) -> String {
+    if attempt == 0 {
+        return leaf.to_owned();
+    }
+    let (stem, ext) = match leaf.rfind('.') {
+        Some(dot) if dot > 0 => leaf.split_at(dot),
+        _ => (leaf, ""),
+    };
+    let tag = if attempt == 1 {
+        "khôi phục".to_owned()
+    } else {
+        format!("khôi phục {attempt}")
+    };
+    format!("{stem} ({tag}){ext}")
 }
 
 fn disk_error(e: DiskError) -> RuntimeError {
